@@ -70,6 +70,17 @@ try {
     $defaults = Get-CWNotifyDefaultConfig
     Assert-Notify ((@($config.Targets | ForEach-Object Name) -join ',') -eq (@($defaults.Targets | ForEach-Object Name) -join ',') -and $config.Scope -eq 'WatchedProducts') 'The shipped notify.json must match the built-in defaults.'
     Assert-Notify ((Read-CWNotifyConfig -Path (Join-Path $temp 'missing.json')).Scope -eq 'WatchedProducts') 'A missing config uses the defaults.'
+
+    # A local override (not tracked by Git) replaces the shipped file; omitted fields take the defaults.
+    $install = Join-Path $temp 'install'
+    $installConfig = Join-Path $install 'config'
+    [IO.Directory]::CreateDirectory($installConfig) | Out-Null
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'config/notify.json') -Destination $installConfig
+    Assert-Notify ((Get-CWDefaultNotifyConfigPath -Root $install) -eq (Join-Path $installConfig 'notify.json')) 'Without a local override the shipped notify.json is used.'
+    [IO.File]::WriteAllText((Join-Path $installConfig 'notify.local.json'), '{"Scope":"All","MaxItemsPerMessage":5}')
+    $localPath = Get-CWDefaultNotifyConfigPath -Root $install
+    $localConfig = Read-CWNotifyConfig -Path $localPath
+    Assert-Notify ($localPath -eq (Join-Path $installConfig 'notify.local.json') -and $localConfig.Scope -eq 'All' -and $localConfig.MaxItemsPerMessage -eq 5 -and $localConfig.NotifySourceFailures -eq $true -and @($localConfig.Targets).Count -eq @($defaults.Targets).Count) 'notify.local.json replaces notify.json, and omitted fields take the defaults.'
     foreach ($bad in @(
         '{"Targets":[{"Name":"X","Sources":[],"ProductPatterns":["("]}]}',
         '{"Targets":[{"Name":"X","Sources":["Unknown"],"ProductPatterns":[]}]}',
@@ -213,4 +224,4 @@ finally {
     $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = $previousWebhook
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
-Write-Host 'PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config and transport'
+Write-Host 'PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config, local config override and transport'

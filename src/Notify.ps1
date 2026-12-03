@@ -27,6 +27,16 @@ function Get-CWNotifyDefaultConfig {
     }
 }
 
+# config\notify.local.json is not tracked by Git, so local settings survive git pull.
+# When it exists it replaces config\notify.json; fields it omits take the built-in defaults.
+function Get-CWDefaultNotifyConfigPath {
+    param([Parameter(Mandatory = $true)][string]$Root)
+    $directory = Join-Path $Root 'config'
+    $local = Join-Path $directory 'notify.local.json'
+    if (Test-Path -LiteralPath $local -PathType Leaf) { return $local }
+    return (Join-Path $directory 'notify.json')
+}
+
 function Read-CWNotifyConfig {
     param([string]$Path)
     $config = Get-CWNotifyDefaultConfig

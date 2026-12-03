@@ -10,7 +10,8 @@ source failures to Teams after the collection is saved.
 .PARAMETER NoNotify
 Skip the Teams notification for this run. Skipped runs are sent with the next notified run.
 .PARAMETER NotifyConfigPath
-Notification scope and watched products. Defaults to config\notify.json next to this script.
+Notification scope and watched products. Defaults to config\notify.local.json next to
+this script when it exists, otherwise config\notify.json.
 .PARAMETER InitialLookbackDays
 Initial time window, in days. Later runs use saved per-source checkpoints.
 .PARAMETER Sources
@@ -21,7 +22,7 @@ with a separate OutputDirectory.
 #>
 [CmdletBinding()]
 param(
-    [string]$OutputDirectory=(Join-Path $PSScriptRoot 'data'),
+    [string]$OutputDirectory,
     [ValidateRange(1,3650)][int]$InitialLookbackDays=1,
     [ValidateRange(0,168)][int]$OverlapHours=2,
     [ValidateSet('NVD','RedHat','AmazonLinux2023','OracleMySQL')][string[]]$Sources=@('NVD','RedHat','AmazonLinux2023','OracleMySQL'),
@@ -32,14 +33,15 @@ param(
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
-# Windows PowerShell 5.1 leaves $PSScriptRoot empty in [CmdletBinding()] parameter
-# defaults under -File (as Task Scheduler runs it), so resolve this one here.
-if (-not $NotifyConfigPath) { $NotifyConfigPath = Join-Path (Join-Path $PSScriptRoot 'config') 'notify.json' }
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File
+# (as Task Scheduler runs it), so path defaults are resolved in the script body.
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'data' }
 try {
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
     foreach ($file in @('Core.ps1','Nvd.ps1','RedHat.ps1','Alas.ps1','Oracle.ps1','Notify.ps1')) { . (Join-Path (Join-Path $PSScriptRoot 'src') $file) }
+    if (-not $NotifyConfigPath) { $NotifyConfigPath = Get-CWDefaultNotifyConfigPath -Root $PSScriptRoot }
     $clientState=@{NvdApiKey=$env:NVD_API_KEY;LastNvdRequestUtc=$null;TimeoutSeconds=$RequestTimeoutSeconds}
     # Keep callbacks in this script's scope so they can resolve the dot-sourced
     # helpers. GetNewClosure would bind them to separate dynamic modules.

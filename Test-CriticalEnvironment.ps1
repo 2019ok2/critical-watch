@@ -19,7 +19,7 @@ reported but not a failure; an unreadable webhook or invalid config always fails
 [CmdletBinding()]
 param(
     [ValidatePattern('^[^\\/:*?"<>|\[\]\x00-\x1F]+$')][string]$TaskName = 'CriticalWatch',
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'data'),
+    [string]$OutputDirectory,
     [switch]$RequireTask,
     [switch]$RequireUnattended,
     [switch]$RequireNotification,
@@ -30,10 +30,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-# Windows PowerShell 5.1 leaves $PSScriptRoot empty in [CmdletBinding()] parameter defaults under -File.
-if (-not $NotifyConfigPath) { $NotifyConfigPath = Join-Path (Join-Path $PSScriptRoot 'config') 'notify.json' }
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File,
+# so path defaults are resolved in the script body.
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'data' }
 . (Join-Path $PSScriptRoot 'src/Environment.ps1')
 . (Join-Path $PSScriptRoot 'src/Notify.ps1')
+if (-not $NotifyConfigPath) { $NotifyConfigPath = Get-CWDefaultNotifyConfigPath -Root $PSScriptRoot }
 
 $isWindowsPlatform = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 $runtime = [ordered]@{

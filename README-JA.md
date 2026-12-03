@@ -6,7 +6,16 @@ RHEL、Amazon Linux 2023、RDS for MySQL の資産への影響を自動判定す
 
 ## 1. 最初に実行するコマンド
 
-リポジトリを clone するか ZIP を展開し、`critical-watch` フォルダーで PowerShell を開きます。Windows PowerShell 5.1 と PowerShell 7 で動作を確認しています。追加の PowerShell モジュールは不要です。実行ポリシーを変更・回避する処理はありません。
+[Git for Windows](https://gitforwindows.org/) で clone し、そのフォルダーで PowerShell を開きます。ZIP にまとめる必要はありません。Windows PowerShell 5.1 と PowerShell 7 で動作を確認しています。追加の PowerShell モジュールは不要です。
+
+```powershell
+git clone https://github.com/2019ok2/critical-watch.git
+cd critical-watch
+```
+
+タスクは clone したフォルダーのスクリプトを直接実行し、収集結果も既定でその中の `data` に保存します。後から移動しない場所に clone してください。サインアウト中も動かす構成（第5章）では、タスクの実行アカウントがこのフォルダーを読み書きできる場所（例：`C:\Tools\critical-watch`）を選びます。
+
+clone したファイルにはインターネットから取得した印（Zone.Identifier）が付かないため、実行ポリシーが RemoteSigned ならブロックを解除する手順は不要です。スクリプト自身が実行ポリシーを変更・回避する処理はありません。
 
 ```powershell
 # 実行環境、出力先、4取得元への接続を確認。タスク未登録でも診断できます。
@@ -164,7 +173,12 @@ Webhook URL を知っている人は誰でもチャネルに投稿できます�
 
 ### 通知範囲の変更
 
-`config\notify.json` で変更します。
+`config\notify.json` をコピーして `config\notify.local.json` を作り、そちらを編集します。`notify.local.json` があれば `notify.json` の代わりに使います。Git の管理外なので `git pull` で上書きされません。書かなかった項目は既定値（同梱の `notify.json` と同じ）になります。
+
+```powershell
+Copy-Item .\config\notify.json .\config\notify.local.json
+notepad .\config\notify.local.json
+```
 
 | 項目 | 意味 |
 |---|---|
@@ -235,8 +249,10 @@ API キーなしで NVD を利用できます。NVD へのリクエスト間隔�
 ## 7. 新しい版に更新する
 
 1. タスクを止め、`data` フォルダー全体をバックアップします。
-2. コード（ルートの `.ps1`、`src`、`config`）を差し替えます。clone した場合は `git pull` で更新できます（`data` と `environment-report.json` は Git の管理外です）。`config\notify.json` を変更している場合は、新しい版の内容と比べて設定を引き継ぎます。
-3. 同じ出力先で `.\Collect-Critical.ps1` を手動実行し、全取得元が Success、終了コード0であることを確認してからタスクを再開します。
+2. clone したフォルダーで `git pull` を実行します。`data`、`environment-report.json`、`config\notify.local.json` は Git の管理外なので上書きされません。タスクはこのフォルダーのスクリプトを直接実行するため、登録し直す必要はありません。
+3. `.\Collect-Critical.ps1` を手動実行し、全取得元が Success、終了コード0であることを確認してからタスクを再開します。
+
+`git pull` が「ローカルの変更が上書きされる」と表示して止まった場合は、`git status` で変更したファイルを確認します。`config\notify.json` を直接編集していた場合は、内容を `notify.local.json` に移してから `git checkout -- config/notify.json` で元に戻し、もう一度 `git pull` します。
 
 **`data` や既存の `runs` を上書き・削除しないでください。** チェックポイント・確認状態・メモはそのまま引き継がれます。
 

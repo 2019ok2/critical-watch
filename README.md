@@ -15,9 +15,12 @@ PowerShell scripts for Windows that collect CVSS >= 9.0 or Critical vulnerabilit
 
 ## はじめに
 
-Windows PowerShell 5.1 または PowerShell 7 で動きます。追加のモジュールは不要です。
+Windows PowerShell 5.1 または PowerShell 7 で動きます。追加のモジュールは不要です。[Git for Windows](https://gitforwindows.org/) で clone したフォルダーからそのまま実行します。ZIP にまとめる必要はありません。
 
 ```powershell
+git clone https://github.com/2019ok2/critical-watch.git
+cd critical-watch
+
 .\Test-CriticalWatch.ps1          # オフラインテスト
 .\Test-CriticalEnvironment.ps1    # 実行環境と取得元への接続を確認
 .\Collect-Critical.ps1            # 手動で一度収集
@@ -27,4 +30,4 @@ Windows PowerShell 5.1 または PowerShell 7 で動きます。追加のモジ�
 
 手順・出力ファイル・通知の条件・取得元ごとの限界は **[README-JA.md](README-JA.md)** を、検証した内容は [VALIDATION.md](VALIDATION.md) を参照してください。
 
-ZIP でダウンロードした場合、組織の実行ポリシーによってはスクリプトがブロックされます。`SHA256SUMS.txt` でファイルを確認したうえで、組織の方針に従って解除してください。
+新しい版への更新は、同じフォルダーで `git pull` です。収集データ（`data`）と通知範囲の個別設定（`config\notify.local.json`）は Git の管理外なので、更新で上書きされません。

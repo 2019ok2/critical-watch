@@ -9,3 +9,6 @@ environment-report.json
 
 # Past records kept locally, not published
 _archive/
+
+# Local notification settings; replaces config/notify.json and survives git pull
+config/notify.local.json

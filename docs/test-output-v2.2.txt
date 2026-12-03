@@ -1,4 +1,4 @@
-Critical Watch v2.2 offline validation — 2026-12-04 00:35 +0900
+Critical Watch v2.2 offline validation — 2026-12-04 01:49 +0900
 OS: Windows 11 Pro 10.0.26300
 
 === Windows PowerShell 5.1.26100.9818 : .\Test-CriticalWatch.ps1
@@ -7,7 +7,7 @@ PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpo
 PASS: entry point invoked twice in a clean child process; four real adapters, saved candidates, checkpoints and scope isolation
 PASS: environment assessment, stored collection errors, response diagnostics, and platform guards
 PASS: HTTP byte/string decoding, raw gzip rejection, BOM handling and original exception preservation
-PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config and transport
+PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config, local config override and transport
 NVD adapter tests passed.
 PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures
 PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery
@@ -22,7 +22,7 @@ PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpo
 PASS: entry point invoked twice in a clean child process; four real adapters, saved candidates, checkpoints and scope isolation
 PASS: environment assessment, stored collection errors, response diagnostics, and platform guards
 PASS: HTTP byte/string decoding, raw gzip rejection, BOM handling and original exception preservation
-PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config and transport
+PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config, local config override and transport
 NVD adapter tests passed.
 PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures
 PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery

@@ -10,13 +10,15 @@ If omitted, use the current user's Interactive logon.
 [CmdletBinding(SupportsShouldProcess=$true)]
 param(
     [ValidatePattern('^[^\\/:*?"<>|\[\]\x00-\x1F]+$')][string]$TaskName = 'CriticalWatch',
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot 'data'),
+    [string]$OutputDirectory,
     [datetime]$StartAt = (Get-Date).AddMinutes(1),
     [System.Management.Automation.PSCredential]$Credential
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
+if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'data' }
 if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) { throw 'Task registration must be run on Windows.' }
 . (Join-Path $PSScriptRoot 'src/Environment.ps1')
 
