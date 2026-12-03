@@ -1,6 +1,5 @@
 ﻿. (Join-Path $PSScriptRoot 'Review.ps1')
 . (Join-Path $PSScriptRoot 'Http.ps1')
-. (Join-Path $PSScriptRoot 'Compatibility.ps1')
 
 function ConvertTo-CWHashtable {
     param($Value)
@@ -155,12 +154,7 @@ function Invoke-CriticalWatch {
         $state = @{SchemaVersion=2;Sources=@{}}
         if (Test-Path -LiteralPath $statePath) {
             $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $statePath))
-            if ($state.SchemaVersion -notin @(1,2) -or $state.Sources -isnot [Collections.IDictionary]) { throw 'Unsupported or invalid state.json. Preserve the file and use a different output directory if restarting.' }
-        }
-        if ($state.SchemaVersion -eq 1) {
-            $backup=Join-Path $directory 'state-v1.backup.json'
-            if (-not (Test-Path -LiteralPath $backup)) { Write-CWAtomicText $backup (Get-Content -Encoding UTF8 -Raw -LiteralPath $statePath) }
-            $state.SchemaVersion=2
+            if ($state.SchemaVersion -ne 2 -or $state.Sources -isnot [Collections.IDictionary]) { throw 'Unsupported or invalid state.json (only schema version 2 is supported). Preserve the file and use a different output directory if restarting.' }
         }
         $reviewState=Read-CWReviewState -Directory $directory
         Import-CWReviewRuns -Directory $directory -State $reviewState
@@ -189,16 +183,11 @@ function Invoke-CriticalWatch {
                 if ($null -eq $result -or $null -eq $result.PSObject.Properties['Items']) { throw 'Source did not return an Items collection.' }
                 $sourceEvents = New-Object 'Collections.Generic.List[object]'
                 $unique = @{}
-                $legacyUnchanged=@{}
                 foreach ($rawItem in @($result.Items)) {
                     $rawIdentity=ConvertTo-CWHashtable $rawItem
                     $allowNonMatching=$sourceState.Seen.ContainsKey([string]$rawIdentity['RecordId'])
                     $item = ConvertTo-CWCandidate -Item $rawItem -Source $source -AllowNonMatching:$allowNonMatching
                     if ($null -eq $item) { continue }
-                    if ($allowNonMatching -and -not $sourceState.Seen[$item.RecordId].ContainsKey('Record') -and -not $reviewState.Records.ContainsKey($source+':'+$item.RecordId)) {
-                        $legacyHash=Get-CWLegacyCandidateHash -Item $rawItem -Source $source
-                        if ($legacyHash -and $legacyHash -eq $sourceState.Seen[$item.RecordId].Hash) { $legacyUnchanged[$item.RecordId]=$true }
-                    }
                     $unique[$item.RecordId] = $item
                 }
                 foreach ($id in ($unique.Keys | Sort-Object)) {
@@ -210,7 +199,6 @@ function Invoke-CriticalWatch {
                     $durableRecord=$reviewState.Records[$reviewKey]
                     $durableDifference=$durableRecord -and $durableRecord.Fingerprint -ne (Get-CWValueHash (Get-CWSemanticRecord $item))
                     $changed = $durableDifference -or -not $known -or $sourceState.Seen[$id].Hash -ne $fingerprint -or $reappeared
-                    if ($legacyUnchanged.ContainsKey($id) -and -not $reappeared -and -not $durableDifference) { $changed=$false }
                     $emit = $changed
                     if ($isFirst) {
                         $dates = @()

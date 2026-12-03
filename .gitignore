@@ -6,3 +6,6 @@ environment-report.json
 
 # Temporary files from atomic writes
 *.tmp
+
+# Past records kept locally, not published
+_archive/

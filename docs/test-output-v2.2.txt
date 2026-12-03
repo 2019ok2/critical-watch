@@ -1,9 +1,8 @@
-Critical Watch v2.2 offline validation — 2026-12-03 23:50 +0900
+Critical Watch v2.2 offline validation — 2026-12-04 00:35 +0900
 OS: Windows 11 Pro 10.0.26300
 
 === Windows PowerShell 5.1.26100.9818 : .\Test-CriticalWatch.ps1
 Amazon Linux 2023 advisory extraction tests passed.
-Candidate fingerprint migration tests passed.
 PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, partial failure, locking, corrupt-state handling
 PASS: entry point invoked twice in a clean child process; four real adapters, saved candidates, checkpoints and scope isolation
 PASS: environment assessment, stored collection errors, response diagnostics, and platform guards
@@ -13,13 +12,12 @@ NVD adapter tests passed.
 PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures
 PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery
 Red Hat adapter tests passed.
-PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, v1 migration and locking
+PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data and locking
 PASS: all offline validation suites
 exit code: 0
 
 === PowerShell 7.6.10 : ./Test-CriticalWatch.ps1
 Amazon Linux 2023 advisory extraction tests passed.
-Candidate fingerprint migration tests passed.
 PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, partial failure, locking, corrupt-state handling
 PASS: entry point invoked twice in a clean child process; four real adapters, saved candidates, checkpoints and scope isolation
 PASS: environment assessment, stored collection errors, response diagnostics, and platform guards
@@ -29,6 +27,6 @@ NVD adapter tests passed.
 PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures
 PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery
 Red Hat adapter tests passed.
-PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, v1 migration and locking
+PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data and locking
 PASS: all offline validation suites
 exit code: 0

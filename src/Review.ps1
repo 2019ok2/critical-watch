@@ -168,7 +168,7 @@ function Import-CWReviewRuns {
         $path=Join-Path $run.FullName 'candidates.json'
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
-        if ($payload.SchemaVersion -notin @(1,2) -or -not $payload.ContainsKey('Items')) { throw ('Invalid archived run: '+$run.Name) }
+        if ($payload.SchemaVersion -ne 2 -or -not $payload.ContainsKey('Items')) { throw ('Invalid or unsupported archived run: '+$run.Name) }
         foreach ($event in @($payload.Items)) { Add-CWReviewEvent -State $State -Event $event }
         $State.AppliedRuns[$run.Name]=$true
     }

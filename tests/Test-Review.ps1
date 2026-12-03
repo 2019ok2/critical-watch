@@ -91,20 +91,21 @@ try {
     Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers ([ordered]@{ALAS=$failure}) -NowUtc $now.AddHours(96) | Out-Null
     Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items.Count -eq 3) 'pending work must survive source failure and days without review'
 
-    # Import a genuine v1-shaped immutable output and preserve its checkpoint.
+    # Version 1 output is no longer migrated: refuse it and leave the files untouched.
     $legacy=Join-Path $temp 'legacy'
-    $legacyRun=Join-Path $legacy 'runs/20261203T000000000Z-old'
+    [IO.Directory]::CreateDirectory($legacy) | Out-Null
+    $legacyText=ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;Sources=@{Old=@{Seen=@{};LastSuccessUtc=$now.ToString('o')}}}
+    Write-CWAtomicText (Join-Path $legacy 'state.json') $legacyText
+    $refused=$false
+    try { Invoke-CriticalWatch -OutputDirectory $legacy -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*state.json*' }
+    Assert-Review ($refused -and [IO.File]::ReadAllText((Join-Path $legacy 'state.json')) -ceq $legacyText -and -not (Test-Path -LiteralPath (Join-Path $legacy 'runs'))) 'a version 1 state.json must be refused without changes'
+    $legacyRuns=Join-Path $temp 'legacy-runs'
+    $legacyRun=Join-Path $legacyRuns 'runs/20261203T000000000Z-old'
     [IO.Directory]::CreateDirectory($legacyRun) | Out-Null
-    $oldItem=New-ReviewFixture 'Old' 'CVE-2026-30001' 9.8
-    $oldEvent=ConvertTo-CWHashtable $oldItem
-    $oldEvent.ObservedAt=$now.ToString('o');$oldEvent.ChangeType='New';$oldEvent.SourceDetails=$oldEvent.ContentFingerprintData
-    $oldEvent.Remove('ContentFingerprintData')
-    Write-CWAtomicText (Join-Path $legacyRun 'candidates.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;RunId='20261203T000000000Z-old';Items=@($oldEvent)})
-    Write-CWAtomicText (Join-Path $legacy 'state.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;Sources=@{Old=@{Seen=@{};LastSuccessUtc=$now.ToString('o');BootstrapSinceUtc=$now.AddDays(-1).ToString('o')}}})
-    Invoke-CriticalWatch -OutputDirectory $legacy -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null
-    Assert-Review ((Read-ReviewJson $legacy 'review-queue.json').Items[0].Id -eq 'CVE-2026-30001') 'v1 immutable history must populate review queue'
-    $legacyState=Read-ReviewJson $legacy 'state.json'
-    Assert-Review ($legacyState.Sources.Old.LastSuccessUtc -eq $now.ToString('o')) 'migration must preserve last successful checkpoint'
+    Write-CWAtomicText (Join-Path $legacyRun 'candidates.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;RunId='20261203T000000000Z-old';Items=@()})
+    $refused=$false
+    try { Invoke-CriticalWatch -OutputDirectory $legacyRuns -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*unsupported archived run*' }
+    Assert-Review ($refused -and -not (Test-Path -LiteralPath (Join-Path $legacyRuns 'review-state.json'))) 'version 1 run history must be refused, not imported'
 
     # A returning snapshot entry is new evidence even when its text is identical.
     $returnDir=Join-Path $temp 'returning'
@@ -123,6 +124,6 @@ try {
     $blocked=$false
     try { Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '未確認' | Out-Null } catch { $blocked=$true } finally { $lock.Dispose() }
     Assert-Review $blocked 'concurrent review must not race the collector'
-    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, v1 migration and locking'
+    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data and locking'
 }
 finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }
