@@ -1,0 +1,128 @@
+﻿$ErrorActionPreference='Stop'
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot '../src/Core.ps1')
+
+function Assert-Review($Condition,[string]$Message) { if (-not $Condition) { throw ('FAIL: '+$Message) } }
+function New-ReviewFixture([string]$Source,[string]$Id,[double]$Score=9.0) {
+    [pscustomobject]@{
+        Source=$Source;RecordId=$Id;RecordType='CVE';CveIds=@($Id);Title='Vulnerability'
+        Severity='HIGH';SeverityScope='CVE';CvssScores=@([pscustomobject]@{Version='3.1';Source=$Source;Score=$Score})
+        PublishedAt='2026-12-02T12:00:00Z';UpdatedAt='2026-12-02T12:00:00Z'
+        Url=('https://example.invalid/'+$Source+'/'+$Id);Products=@('product 1')
+        ContentFingerprintData=@{Remediations=@('patch 1')}
+    }
+}
+function Read-ReviewJson([string]$Directory,[string]$Name) { Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $Directory $Name) | ConvertFrom-Json }
+$temp=Join-Path ([IO.Path]::GetTempPath()) ('critical-review-test-'+[guid]::NewGuid().ToString('N'))
+$now=[DateTimeOffset]::Parse('2026-12-03T00:00:00Z')
+try {
+    # A missing queue or per-run-only queue loses pending work after the next no-op run.
+    $a=New-ReviewFixture 'A' 'CVE-2026-10001' 9.0
+    $b=New-ReviewFixture 'B' 'CVE-2026-10001' 7.1
+    $b.Severity='CRITICAL'
+    $aFetch={param($Since,$Until) [pscustomobject]@{Source='A';Mode='Delta';Items=@($a);Warnings=@()}}.GetNewClosure()
+    $bFetch={param($Since,$Until) [pscustomobject]@{Source='B';Mode='Delta';Items=@($b);Warnings=@()}}.GetNewClosure()
+    $sources=[ordered]@{A=$aFetch;B=$bFetch}
+    $r1=Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now
+    Assert-Review (Test-Path -LiteralPath (Join-Path $temp 'review-queue.json')) 'collector must publish a durable review queue'
+    $queue=Read-ReviewJson $temp 'review-queue.json'
+    Assert-Review ($queue.Items.Count -eq 1 -and $queue.Items[0].Id -eq 'CVE-2026-10001') 'one CVE across sources must have one review entry'
+    Assert-Review ($queue.Items[0].Evidence.Count -eq 2 -and $queue.Items[0].MaxCvss -eq 9.0) 'both conflicting source ratings must remain available'
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(12) | Out-Null
+    $queue=Read-ReviewJson $temp 'review-queue.json'
+    Assert-Review ($queue.Items.Count -eq 1) 'unreviewed work must survive a no-op run'
+
+    Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '確認済み' -Note '対象の調査記録を保存' -ExpectedRevision 2 | Out-Null
+    $queue=Read-ReviewJson $temp 'review-queue.json'
+    Assert-Review ($queue.Items.Count -eq 0) 'completed review must leave pending queue'
+    # Timestamp-only changes must remain in run history without reopening the decision.
+    $a.UpdatedAt='2026-12-04T00:00:00Z'
+    $metadata=Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(24)
+    $events=Read-ReviewJson $temp 'latest.json'
+    Assert-Review ($events.Items.Count -eq 1 -and $events.Items[0].ChangeKind -eq 'MetadataOnly' -and -not $events.Items[0].NeedsReview) 'timestamp update must be recorded as metadata only'
+    $all=Read-ReviewJson $temp 'review-all.json'
+    Assert-Review ($all.Items[0].Status -eq '確認済み' -and $all.Items[0].Note -eq '対象の調査記録を保存' -and -not $all.Items[0].NeedsReview) 'timestamp update must preserve completed status and note'
+    Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items.Count -eq 0) 'timestamp-only change must not reopen queue'
+
+    # A changed score must reopen the work without destroying the prior human decision.
+    $a.CvssScores[0].Score=9.8
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(36) | Out-Null
+    $queue=Read-ReviewJson $temp 'review-queue.json'
+    Assert-Review ($queue.Items.Count -eq 1 -and $queue.Items[0].NeedsReview -and $queue.Items[0].Status -eq '確認済み') 'score change must set recheck while retaining prior status'
+    Assert-Review ($queue.Items[0].ChangeReasons -contains 'ScoreChanged') 'reason must identify a changed score'
+    $stale=$false
+    try { Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '確認済み' -ExpectedRevision 2 | Out-Null } catch { $stale=$true }
+    Assert-Review $stale 'stale revision must not complete an unseen update'
+    Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '確認中' | Out-Null
+    $all=Read-ReviewJson $temp 'review-all.json'
+    Assert-Review ($all.Items[0].Note -eq '対象の調査記録を保存') 'omitting Note must retain the note'
+    Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '確認済み' -ExpectedRevision $all.Items[0].Revision | Out-Null
+    $a.ContentFingerprintData.Remediations=@('patch 2')
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(48) | Out-Null
+    Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items[0].ChangeReasons -contains 'RemediationChanged') 'changed repair information must require recheck'
+    $a.Title='Changed wording with unknown significance'
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(60) | Out-Null
+    Assert-Review ((Read-ReviewJson $temp 'latest.json').Items[0].ChangeKind -eq 'UnclassifiedChange') 'unknown change must be explicit, not discarded'
+
+    # Replaying a committed run after an interrupted checkpoint must not reopen identical evidence.
+    $all=Read-ReviewJson $temp 'review-all.json'
+    Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '確認済み' -ExpectedRevision $all.Items[0].Revision | Out-Null
+    $replay=Read-CWReviewState -Directory $temp
+    $replay.AppliedRuns=@{}
+    Write-CWAtomicText (Join-Path $temp 'review-state.json') (ConvertTo-Json -InputObject $replay -Depth 100)
+    # Replaying history from the beginning must not regress latest source records.
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(72) | Out-Null
+    $all=Read-ReviewJson $temp 'review-all.json'
+    Assert-Review ($all.Items[0].Status -eq '確認済み' -and -not $all.Items[0].NeedsReview -and $all.Items[0].MaxCvss -eq 9.8) 'history replay must not regress evidence or reopen completed identical work'
+
+    # Critical advisory scope must never become a fabricated Critical CVE rating.
+    $advisory=New-ReviewFixture 'ALAS' 'ALAS-1' 7.0
+    $advisory.RecordType='Advisory';$advisory.CveIds=@('CVE-2026-20001','CVE-2026-20002')
+    $advisory.Severity='Critical';$advisory.SeverityScope='Advisory';$advisory.CvssScores=@()
+    $advisory2=New-ReviewFixture 'ALAS' 'ALAS-NOCVE' 7.0
+    $advisory2.RecordType='Advisory';$advisory2.CveIds=@();$advisory2.Severity='Critical';$advisory2.SeverityScope='Advisory';$advisory2.CvssScores=@()
+    $advisoryFetch={param($Since,$Until) [pscustomobject]@{Source='ALAS';Mode='Snapshot';Items=@($advisory,$advisory2);Warnings=@()}}.GetNewClosure()
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers ([ordered]@{ALAS=$advisoryFetch}) -NowUtc $now.AddHours(84) -InitialLookbackDays 7 | Out-Null
+    $all=Read-ReviewJson $temp 'review-all.json'
+    $scope=@($all.Items | Where-Object {$_.Id -eq 'CVE-2026-20001'})[0]
+    Assert-Review (-not $scope.HasCveLevelCritical -and $scope.HasAdvisoryLevelCritical -and $null -eq $scope.MaxCvss) 'advisory Critical must remain advisory-scoped'
+    Assert-Review (@($all.Items | Where-Object {$_.Id -eq 'Advisory:ALAS:ALAS-NOCVE'}).Count -eq 1) 'no-CVE advisory needs a durable source/advisory key'
+    $failure={param($Since,$Until) throw 'offline'}
+    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers ([ordered]@{ALAS=$failure}) -NowUtc $now.AddHours(96) | Out-Null
+    Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items.Count -eq 3) 'pending work must survive source failure and days without review'
+
+    # Import a genuine v1-shaped immutable output and preserve its checkpoint.
+    $legacy=Join-Path $temp 'legacy'
+    $legacyRun=Join-Path $legacy 'runs/20261203T000000000Z-old'
+    [IO.Directory]::CreateDirectory($legacyRun) | Out-Null
+    $oldItem=New-ReviewFixture 'Old' 'CVE-2026-30001' 9.8
+    $oldEvent=ConvertTo-CWHashtable $oldItem
+    $oldEvent.ObservedAt=$now.ToString('o');$oldEvent.ChangeType='New';$oldEvent.SourceDetails=$oldEvent.ContentFingerprintData
+    $oldEvent.Remove('ContentFingerprintData')
+    Write-CWAtomicText (Join-Path $legacyRun 'candidates.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;RunId='20261203T000000000Z-old';Items=@($oldEvent)})
+    Write-CWAtomicText (Join-Path $legacy 'state.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;Sources=@{Old=@{Seen=@{};LastSuccessUtc=$now.ToString('o');BootstrapSinceUtc=$now.AddDays(-1).ToString('o')}}})
+    Invoke-CriticalWatch -OutputDirectory $legacy -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null
+    Assert-Review ((Read-ReviewJson $legacy 'review-queue.json').Items[0].Id -eq 'CVE-2026-30001') 'v1 immutable history must populate review queue'
+    $legacyState=Read-ReviewJson $legacy 'state.json'
+    Assert-Review ($legacyState.Sources.Old.LastSuccessUtc -eq $now.ToString('o')) 'migration must preserve last successful checkpoint'
+
+    # A returning snapshot entry is new evidence even when its text is identical.
+    $returnDir=Join-Path $temp 'returning'
+    $snapshotState=@{Items=@($advisory2)}
+    $returnFetch={param($Since,$Until) [pscustomobject]@{Source='ALAS';Mode='Snapshot';Items=$snapshotState.Items;Warnings=@()}}.GetNewClosure()
+    Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers ([ordered]@{ALAS=$returnFetch}) -NowUtc $now | Out-Null
+    Set-CWReview -Directory $returnDir -Id 'Advisory:ALAS:ALAS-NOCVE' -Status '確認済み' | Out-Null
+    $snapshotState.Items=@()
+    Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers ([ordered]@{ALAS=$returnFetch}) -NowUtc $now.AddHours(12) | Out-Null
+    $snapshotState.Items=@($advisory2)
+    Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers ([ordered]@{ALAS=$returnFetch}) -NowUtc $now.AddHours(24) | Out-Null
+    Assert-Review ((Read-ReviewJson $returnDir 'review-queue.json').Items.Count -eq 1) 'identical record reappearing must require recheck'
+
+    # Review commands and collectors must share the same exclusion lock.
+    $lock=[IO.File]::Open((Join-Path $temp '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    $blocked=$false
+    try { Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '未確認' | Out-Null } catch { $blocked=$true } finally { $lock.Dispose() }
+    Assert-Review $blocked 'concurrent review must not race the collector'
+    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, v1 migration and locking'
+}
+finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }

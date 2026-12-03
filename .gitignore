@@ -1,0 +1,8 @@
+# Collected data and review decisions of each installation
+data/
+
+# Environment diagnostics contain the computer and account name
+environment-report.json
+
+# Temporary files from atomic writes
+*.tmp

@@ -1,0 +1,22 @@
+{
+  "Scope": "WatchedProducts",
+  "MaxItemsPerMessage": 20,
+  "NotifySourceFailures": true,
+  "Targets": [
+    {
+      "Name": "RHEL",
+      "Sources": [],
+      "ProductPatterns": ["^Red Hat Enterprise Linux", "^cpe:2\\.3:o:redhat:enterprise_linux"]
+    },
+    {
+      "Name": "Amazon Linux",
+      "Sources": ["AmazonLinux2023"],
+      "ProductPatterns": ["^Amazon Linux", "^cpe:2\\.3:o:amazon:linux"]
+    },
+    {
+      "Name": "MySQL",
+      "Sources": ["OracleMySQL"],
+      "ProductPatterns": ["^(Oracle )?MySQL", "^cpe:2\\.3:a:(oracle|mysql):mysql"]
+    }
+  ]
+}

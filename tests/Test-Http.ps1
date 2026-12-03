@@ -1,0 +1,52 @@
+﻿$ErrorActionPreference='Stop'
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot '../src/Core.ps1')
+
+function Assert-Http($Condition,[string]$Message) { if (-not $Condition) {throw ('FAIL: '+$Message)} }
+$fixture=@{Content=$null;Mode='Success';Calls=0;Sleeps=0}
+function Invoke-WebRequest {
+    param($Uri,$Headers,$UserAgent,[switch]$UseBasicParsing,$TimeoutSec,$ErrorAction)
+    $fixture.Calls++
+    if ($fixture.Mode -eq 'Failure') {throw [InvalidOperationException]::new('Identifiable original transport failure')}
+    [pscustomobject]@{StatusCode=200;Content=$fixture.Content;Headers=@{'Content-Type'='application/json; charset=utf-8'}}
+}
+function Start-Sleep {param($Seconds,$Milliseconds) $fixture.Sleeps++}
+$client=@{NvdApiKey=$null;LastNvdRequestUtc=$null;TimeoutSeconds=10}
+$expected='{"title":"日本語の説明","score":9.8}'
+$fixture.Content=[Text.Encoding]::UTF8.GetBytes($expected)
+$actual=Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client
+Assert-Http ($actual -ceq $expected) 'UTF-8 byte responses must decode to text, not decimal byte numbers'
+Assert-Http ((ConvertFrom-CWJsonText $actual).score -eq 9.8) 'decoded HTTP JSON must remain parseable'
+
+$fixture.Content=[byte[]](@(0xef,0xbb,0xbf)+[Text.Encoding]::UTF8.GetBytes($expected))
+Assert-Http ((Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client) -ceq $expected) 'UTF-8 BOM bytes must not break JSON parsing'
+$fixture.Content=([string][char]0xfeff)+$expected
+Assert-Http ((Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client) -ceq $expected) 'a decoded BOM string must normalize identically'
+
+# An undecoded compressed response must fail explicitly, including truncated gzip.
+$memory=New-Object IO.MemoryStream
+$gzip=New-Object IO.Compression.GZipStream($memory,[IO.Compression.CompressionMode]::Compress,$true)
+try {
+    $bytes=[Text.Encoding]::UTF8.GetBytes($expected)
+    $gzip.Write($bytes,0,$bytes.Length)
+} finally {$gzip.Dispose()}
+$fixture.Content=$memory.ToArray();$memory.Dispose()
+$gzipRejected=$false
+try {Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client | Out-Null} catch {$gzipRejected=$_.Exception.Message -match 'gzip'}
+Assert-Http $gzipRejected 'raw gzip must not bypass the HTTP text response contract'
+$fixture.Content=[byte[]]@(0x1f,0x8b,0x08)
+. (Join-Path $PSScriptRoot '../src/RedHat.ps1')
+$fetchJson={param($Url) ConvertFrom-CWJsonText (Invoke-CWHttpText -Url $Url -ClientState $client)}
+$truncatedRejected=$false
+try {Get-RedHatCandidates -FetchJson $fetchJson | Out-Null} catch {$truncatedRejected=$_.Exception.Message -match 'gzip'}
+Assert-Http $truncatedRejected 'truncated raw gzip must not become a successful empty Red Hat snapshot'
+
+$fixture.Content=$expected
+Assert-Http ((Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client) -ceq $expected) 'ordinary string responses must be preserved'
+
+$fixture.Mode='Failure';$fixture.Calls=0;$fixture.Sleeps=0
+$message=''
+try {Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client | Out-Null} catch {$message=$_.Exception.Message}
+Assert-Http ($message -eq 'Identifiable original transport failure') 'exceptions without Response must preserve the original error'
+Assert-Http ($fixture.Calls -eq 4 -and $fixture.Sleeps -eq 3) 'retryable transport errors must make bounded retries without masking the error'
+Write-Host 'PASS: HTTP byte/string decoding, raw gzip rejection, BOM handling and original exception preservation'

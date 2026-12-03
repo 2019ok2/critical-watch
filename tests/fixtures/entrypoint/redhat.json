@@ -1,0 +1,16 @@
+[
+  {
+    "CVE": "CVE-2026-91002",
+    "severity": "critical",
+    "public_date": "2026-12-02T10:00:00Z",
+    "bugzilla": "91002",
+    "bugzilla_description": "Red Hat entry-point fixture",
+    "cvss_score": "",
+    "cvss_scoring_vector": "",
+    "cvss3_score": "9.1",
+    "cvss3_scoring_vector": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:H",
+    "advisories": ["RHSA-2026:91002"],
+    "affected_packages": ["entrypoint-package-0:1.0-1.el9"],
+    "resource_url": "https://access.redhat.com/hydra/rest/securitydata/cve/CVE-2026-91002.json"
+  }
+]

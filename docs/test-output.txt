@@ -1,0 +1,10 @@
+Amazon Linux 2023 advisory extraction tests passed.
+Candidate fingerprint migration tests passed.
+PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, partial failure, locking, corrupt-state handling
+PASS: environment assessment, output probe, and platform guards
+NVD adapter tests passed.
+PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures
+PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery
+Red Hat adapter tests passed.
+PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, v1 migration and locking
+PASS: all offline validation suites

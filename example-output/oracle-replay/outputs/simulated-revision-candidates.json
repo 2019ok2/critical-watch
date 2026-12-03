@@ -1,0 +1,92 @@
+{
+  "SchemaVersion": 2,
+  "RunId": "20261118T210000000Z-2d30be83",
+  "ObservedAt": "2026-11-18T21:00:00.0000000+00:00",
+  "Status": "Success",
+  "Items": [
+    {
+      "ChangeType": "Updated",
+      "ObservedAt": "2026-11-18T21:00:00.0000000+00:00",
+      "TriageStatus": "SeeReviewState",
+      "ChangeKind": "SubstantiveChange",
+      "ChangeReasons": [
+        "NoLongerMeetsThreshold",
+        "ScoreChanged",
+        "ScoreContextChanged",
+        "SeverityChanged"
+      ],
+      "NeedsReview": true,
+      "Source": "OracleMySQL",
+      "RecordId": "cspunov2026csaf/CVE-2026-115557",
+      "RecordType": "CVE",
+      "CveIds": [
+        "CVE-2026-115557"
+      ],
+      "Title": "CVE-2026-115557",
+      "Severity": "HIGH",
+      "SeverityScope": "CVE",
+      "MaxCvss": 8.8,
+      "CvssScores": [
+        {
+          "Version": "3.1",
+          "Source": "OracleMySQL",
+          "Score": 8.8
+        }
+      ],
+      "PublishedAt": "2026-11-17T20:00:00.0000000Z",
+      "UpdatedAt": "2026-11-18T20:30:00.0000000Z",
+      "Url": "https://www.oracle.com/docs/tech/security-alerts/cspunov2026csaf.json",
+      "Products": [
+        "MySQL Shell Version 26.10.0"
+      ],
+      "MatchReasons": [],
+      "MeetsThreshold": false,
+      "ObservationStatus": "Observed",
+      "SourceDetails": {
+        "Notes": [],
+        "AdvisoryId": "cspunov2026csaf",
+        "Remediations": [
+          {
+            "RestartRequired": null,
+            "Entitlements": [],
+            "Category": "vendor_fix",
+            "ProductIds": [
+              "P-8478(MySQL Shell)V-26.10.0"
+            ],
+            "Url": "https://support.oracle.com/support/?documentId=CPU440",
+            "Details": null
+          }
+        ],
+        "References": [],
+        "CriticalProductIds": [],
+        "VendorIds": [],
+        "ScoreProducts": [
+          {
+            "Score": 8.8,
+            "Version": "3.1",
+            "Source": "OracleMySQL",
+            "ProductIds": [
+              "P-8478(MySQL Shell)V-26.10.0"
+            ],
+            "Severity": "HIGH",
+            "Vector": null
+          }
+        ],
+        "ProductStatus": {
+          "known_affected": [
+            "P-8478(MySQL Shell)V-26.10.0"
+          ]
+        },
+        "AffectedProducts": [
+          {
+            "Version": "MySQL Shell Version 26.10.0",
+            "Name": "MySQL Shell Version 26.10.0",
+            "VersionRange": "",
+            "ProductId": "P-8478(MySQL Shell)V-26.10.0",
+            "Cpe": null
+          }
+        ]
+      }
+    }
+  ]
+}

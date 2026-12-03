@@ -1,0 +1,184 @@
+﻿# Run with Windows PowerShell 5.1 or PowerShell 7.
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$adapterPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'src/Nvd.ps1'
+if (-not (Test-Path -LiteralPath $adapterPath -PathType Leaf)) {
+    throw 'NVD adapter is missing.'
+}
+. $adapterPath
+
+function Assert-NvdTest {
+    param([bool] $Condition, [string] $Message)
+    if (-not $Condition) { throw $Message }
+}
+
+$fixture = @'
+[
+  {"cve":{"id":"CVE-2026-10001","published":"2026-11-30T11:22:33.123","lastModified":"2026-12-02T23:00:01.000","descriptions":[{"lang":"en","value":"Below threshold."}],"metrics":{"cvssMetricV31":[{"source":"nvd@nist.gov","cvssData":{"version":"3.1","baseScore":8.9,"baseSeverity":"HIGH"}}]}}},
+  {"cve":{"id":"CVE-2026-10002","published":"2026-11-10T07:00:00.543","lastModified":"2026-12-03T05:30:00.000","descriptions":[{"lang":"es","value":"Otro idioma."},{"lang":"en","value":"At threshold."}],"metrics":{"cvssMetricV30":[{"source":"nvd@nist.gov","cvssData":{"version":"3.0","baseScore":9}}]},"configurations":[{"nodes":[{"cpeMatch":[{"vulnerable":false,"criteria":"cpe:2.3:o:example:prerequisite:*:*:*:*:*:*:*:*"},{"vulnerable":true,"criteria":"cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*","versionEndExcluding":"2.1"}]}]}]}},
+  {"cve":{"id":"CVE-2026-10003","published":"2026-12-03T00:00:00Z","lastModified":"2026-12-03T10:00:00+00:00","metrics":{"cvssMetricV31":[{"source":"nvd@nist.gov","type":"Primary","cvssData":{"version":"3.1","baseScore":8.1,"baseSeverity":"HIGH"}},{"source":"cna@example.invalid","type":"Secondary","cvssData":{"version":"3.1","baseScore":9.8,"baseSeverity":"CRITICAL"}}]}}},
+  {"cve":{"id":"CVE-2026-10004","published":"2026-12-02T00:00:00.000","lastModified":"2026-12-03T11:00:00.000","metrics":{"cvssMetricV40":[{"source":"cna@example.invalid","cvssData":{"version":"4.0","baseSeverity":"CRITICAL"}}]}}},
+  {"cve":{"id":"CVE-2026-10005","published":"2026-12-02T00:00:00.000","lastModified":"2026-12-03T10:01:00.000","vulnStatus":"Rejected"}},
+  {"cve":{"id":"CVE-2026-10006","published":"2026-12-02T00:00:00.000","lastModified":"2026-12-03T10:02:00.000","vulnStatus":"Awaiting Analysis","metrics":{}}},
+  {"cve":{"id":"CVE-2026-10007","published":"2026-12-02T00:00:00.000","lastModified":"2026-12-03T10:03:00.000","metrics":{"cvssMetricV2":[{"source":"nvd@nist.gov","baseSeverity":"HIGH","cvssData":{"version":"2.0","baseScore":9.3}}]}}}
+]
+'@ | ConvertFrom-Json
+
+$urls = New-Object 'System.Collections.Generic.List[string]'
+$fetchFixture = {
+    param($Url)
+    [void] $urls.Add($Url)
+    if ($Url -match '[?&]startIndex=0(?:&|$)') {
+        return [pscustomobject] @{ startIndex = 0; resultsPerPage = 3; totalResults = 7; vulnerabilities = $fixture[0..2] }
+    }
+    if ($Url -match '[?&]startIndex=3(?:&|$)') {
+        return [pscustomobject] @{ startIndex = 3; resultsPerPage = 3; totalResults = 7; vulnerabilities = $fixture[3..5] }
+    }
+    if ($Url -match '[?&]startIndex=6(?:&|$)') {
+        return [pscustomobject] @{ startIndex = 6; resultsPerPage = 1; totalResults = 7; vulnerabilities = @($fixture[6]) }
+    }
+    throw "Unexpected NVD request: $Url"
+}.GetNewClosure()
+
+$since = [DateTimeOffset] '2026-12-03T08:00:00+09:00'
+$until = [DateTimeOffset] '2026-12-03T20:00:00+09:00'
+$result = Get-NvdCandidates -Since $since -Until $until -FetchJson $fetchFixture
+
+Assert-NvdTest ($result.Source -eq 'NVD' -and $result.Mode -eq 'Delta') 'The NVD source must return a delta batch.'
+Assert-NvdTest (($result.Items.RecordId -join ',') -eq 'CVE-2026-10002,CVE-2026-10003,CVE-2026-10004,CVE-2026-10007') 'The delta must include 9.0, a CNA-only qualifying score, explicit v4 CRITICAL, and qualifying v2; 8.9 and unscored records must be excluded.'
+Assert-NvdTest ($urls.Count -eq 3) 'All three pages must be fetched.'
+foreach ($url in $urls) {
+    $decodedUrl = [uri]::UnescapeDataString($url)
+    Assert-NvdTest ($decodedUrl -match 'lastModStartDate=2026-12-02T23:00:00.000Z') 'Queries must use UTC last-modified start, preserving the actual instant.'
+    Assert-NvdTest ($decodedUrl -match 'lastModEndDate=2026-12-03T11:00:00.000Z') 'Queries must use UTC last-modified end.'
+    Assert-NvdTest ($decodedUrl -match 'resultsPerPage=2000') 'Requests must use the API page capacity.'
+    Assert-NvdTest ($decodedUrl -notmatch 'cvss|keywordSearch|cpeName') 'Server-side severity and product filters can miss candidates.'
+}
+
+$threshold = $result.Items[0]
+Assert-NvdTest ($threshold.RecordType -eq 'CVE' -and $threshold.SeverityScope -eq 'CVE' -and $threshold.CveIds[0] -eq 'CVE-2026-10002') 'The result must expose an exact CVE ID and CVE-level severity.'
+Assert-NvdTest ($threshold.PublishedAt -eq '2026-11-10T07:00:00.5430000Z' -and $threshold.UpdatedAt -eq '2026-12-03T05:30:00.0000000Z') 'Publication and last modification must remain distinct UTC dates.'
+Assert-NvdTest ($threshold.Title -eq 'At threshold.' -and $threshold.Url -eq 'https://nvd.nist.gov/vuln/detail/CVE-2026-10002') 'The result must include an English description and canonical source link.'
+Assert-NvdTest ($threshold.Products.Count -eq 1 -and $threshold.Products[0] -eq 'cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*') 'Only vulnerable CPEs should appear as products.'
+Assert-NvdTest ($threshold.MatchReasons -contains 'CvssAtLeast9') 'A score of exactly 9.0 must qualify.'
+Assert-NvdTest ($result.Items[1].CvssScores.Count -eq 2 -and $result.Items[1].CvssScores[1].Source -eq 'cna@example.invalid' -and $result.Items[1].CvssScores[1].Score -eq 9.8) 'CNA and NVD scores must retain their original sources.'
+Assert-NvdTest ($result.Items[2].MatchReasons.Count -eq 1 -and $result.Items[2].MatchReasons[0] -eq 'PublishedCritical') 'The explicit v4 label must qualify independently of a score.'
+Assert-NvdTest ($result.Items[3].CvssScores[0].Version -eq '2.0') 'Legacy CVSS v2 records must retain their version.'
+Assert-NvdTest ($result.Items[3].Severity -eq 'HIGH' -and $result.Items[3].MatchReasons.Count -eq 1) 'A high numeric CVSS v2 must retain its source label and must not invent a published critical label.'
+
+$downgradeFixture = @'
+[
+  {"cve":{"id":"CVE-2026-10009","published":"2026-12-01T00:00:00.000","lastModified":"2026-12-03T03:00:00.000","vulnStatus":"Analyzed","descriptions":[{"lang":"en","value":"Revised score (8.8)."}],"metrics":{"cvssMetricV31":[{"source":"nvd@nist.gov","type":"Primary","cvssData":{"version":"3.1","baseScore":8.8,"baseSeverity":"HIGH","vectorString":"CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}}]}}},
+  {"cve":{"id":"CVE-2026-10010","published":"2026-12-01T00:00:00.000","lastModified":"2026-12-03T04:00:00.000","vulnStatus":"Rejected"}},
+  {"cve":{"id":"CVE-2026-10011","published":"2026-12-01T00:00:00.000","lastModified":"2026-12-03T05:00:00.000","vulnStatus":"Analyzed","metrics":{"cvssMetricV31":[{"source":"nvd@nist.gov","type":"Primary","cvssData":{"version":"3.1","baseScore":8.8,"baseSeverity":"HIGH","vectorString":"CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H"}}]}}}
+]
+'@ | ConvertFrom-Json
+$fetchDowngrades = {
+    param($Url)
+    return @{ startIndex = 0; resultsPerPage = 3; totalResults = 3; vulnerabilities = $downgradeFixture }
+}.GetNewClosure()
+
+$untracked = Get-NvdCandidates -Since $since -Until $until -FetchJson $fetchDowngrades
+Assert-NvdTest ($untracked.Items.Count -eq 0) 'New CVEs without a qualifying score or label must be omitted.'
+
+$tracked = Get-NvdCandidates -Since $since -Until $until -FetchJson $fetchDowngrades -TrackedRecordIds @('CVE-2026-10009', 'CVE-2026-10010')
+Assert-NvdTest (($tracked.Items.RecordId -join ',') -eq 'CVE-2026-10009,CVE-2026-10010') 'Only tracked IDs may be returned as below-threshold observations.'
+$lowered = $tracked.Items[0]
+Assert-NvdTest ($lowered.Severity -ceq 'HIGH' -and $lowered.MatchReasons.Count -eq 0) 'A tracked downgrade must expose the revised severity and empty match reasons.'
+Assert-NvdTest ($lowered.CvssScores.Count -eq 1 -and $lowered.CvssScores[0].Score -eq 8.8 -and $lowered.CvssScores[0].Source -ceq 'nvd@nist.gov') 'A tracked downgrade must retain the actual revised score and source.'
+Assert-NvdTest ($lowered.ContentFingerprintData.CvssMetrics[0].BaseScore -eq 8.8 -and $lowered.Title -ceq 'Revised score (8.8).') 'A tracked downgrade must carry the revised metric evidence and description.'
+$unscored = $tracked.Items[1]
+Assert-NvdTest ($unscored.CvssScores.Count -eq 0 -and $unscored.MatchReasons.Count -eq 0 -and $unscored.ContentFingerprintData.VulnStatus -ceq 'Rejected') 'A tracked CVE with a removed score must retain the revised status and empty scores.'
+
+$evidenceFixture = @'
+{
+  "id": "CVE-2026-10008",
+  "published": "2026-12-01T00:00:00.000",
+  "lastModified": "2026-12-02T00:00:00.000",
+  "vulnStatus": "Analyzed",
+  "descriptions": [{"lang": "en", "value": "Example vulnerability."}],
+  "configurations": [{"operator": "AND", "negate": false, "nodes": [
+    {"operator": "OR", "negate": true, "cpeMatch": [
+      {"vulnerable": false, "criteria": "cpe:2.3:o:example:platform:*:*:*:*:*:*:*:*", "matchCriteriaId": "c9f554d4-fac6-425b-9145-aa56aef1aaf1"}
+    ], "children": [{"operator": "OR", "cpeMatch": [
+      {"vulnerable": true, "criteria": "cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*", "matchCriteriaId": "05c67bd4-abd1-4afd-a4fa-5b99f303c823", "versionStartIncluding": "1.0", "versionEndExcluding": "2.1"},
+      {"vulnerable": true, "criteria": "cpe:2.3:a:example:gadget:*:*:*:*:*:*:*:*", "matchCriteriaId": "517972bc-c276-457e-8e89-0cef48d6585c", "versionStartExcluding": "3.0", "versionEndIncluding": "3.5"}
+    ]}]}
+  ]}],
+  "references": [
+    {"url": "https://vendor.example.invalid/notice", "source": "nvd@nist.gov", "tags": ["Vendor Advisory", "Patch"]},
+    {"url": "https://vendor.example.invalid/notice", "source": "cna@example.invalid", "tags": ["Release Notes"]}
+  ],
+  "metrics": {"cvssMetricV31": [
+    {"source": "nvd@nist.gov", "type": "Primary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H", "baseScore": 9.8, "baseSeverity": "CRITICAL"}},
+    {"source": "cna@example.invalid", "type": "Secondary", "cvssData": {"version": "3.1", "vectorString": "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:H/I:H/A:H", "baseScore": 8.1, "baseSeverity": "HIGH"}}
+  ]}
+}
+'@
+
+function Get-NvdTestContextJson {
+    param($Candidate)
+    Assert-NvdTest ($null -ne $Candidate.PSObject.Properties['ContentFingerprintData']) 'The qualifying candidate must carry structured source evidence.'
+    ConvertTo-Json -InputObject $Candidate.ContentFingerprintData -Depth 20 -Compress
+}
+
+$evidence = ConvertTo-NvdCandidate ($evidenceFixture | ConvertFrom-Json)
+$evidenceJson = Get-NvdTestContextJson $evidence
+$details = $evidence.ContentFingerprintData
+Assert-NvdTest (($evidence.Products -join ',') -eq 'cpe:2.3:a:example:gadget:*:*:*:*:*:*:*:*,cpe:2.3:a:example:widget:*:*:*:*:*:*:*:*') 'Nested vulnerable CPEs must be collected without listing prerequisite CPEs as products.'
+$parentNode = $details.Configurations[0].nodes[0]
+Assert-NvdTest ($details.Configurations[0].operator -eq 'AND' -and $parentNode.operator -eq 'OR' -and $parentNode.negate -eq $true -and $parentNode.cpeMatch[0].vulnerable -eq $false) 'Configuration context must retain logical grouping, negation and prerequisites.'
+$nestedMatches = $parentNode.children[0].cpeMatch
+Assert-NvdTest ($nestedMatches[0].versionStartIncluding -eq '1.0' -and $nestedMatches[0].versionEndExcluding -eq '2.1' -and $nestedMatches[1].versionStartExcluding -eq '3.0' -and $nestedMatches[1].versionEndIncluding -eq '3.5') 'Each inclusive and exclusive bound must remain attached to its original CPE match.'
+Assert-NvdTest ($nestedMatches[0].matchCriteriaId -eq '05c67bd4-abd1-4afd-a4fa-5b99f303c823') 'Configuration context must retain match criteria identifiers.'
+$primaryMetric = @($details.CvssMetrics | Where-Object { $_.Source -eq 'nvd@nist.gov' })[0]
+Assert-NvdTest ($primaryMetric.Version -eq '3.1' -and $primaryMetric.Type -eq 'Primary' -and $primaryMetric.Vector -eq 'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H') 'CVSS version, vector and metric type must remain attached to the source that published them.'
+$vendorReference = @($details.References | Where-Object { $_.Source -eq 'nvd@nist.gov' })[0]
+Assert-NvdTest ($vendorReference.Url -eq 'https://vendor.example.invalid/notice' -and ($vendorReference.Tags -join ',') -eq 'Patch,Vendor Advisory') 'Reference context must keep tags and contributor attached to the URL.'
+Assert-NvdTest ($details.VulnStatus -eq 'Analyzed') 'The NVD analysis status must be available in the candidate context.'
+
+$contextChanges = @(
+    @{ Before = '"versionEndExcluding": "2.1"'; After = '"versionEndExcluding": "2.2"'; Field = 'configuration bound' }
+    @{ Before = '"Vendor Advisory", "Patch"'; After = '"Vendor Advisory", "Release Notes"'; Field = 'reference tags' }
+    @{ Before = '"url": "https://vendor.example.invalid/notice"'; After = '"url": "https://vendor.example.invalid/updated-notice"'; Field = 'reference URL' }
+    @{ Before = '"url": "https://vendor.example.invalid/notice", "source": "nvd@nist.gov"'; After = '"url": "https://vendor.example.invalid/notice", "source": "other@example.invalid"'; Field = 'reference source' }
+    @{ Before = 'AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H'; After = 'AV:N/AC:L/PR:N/UI:R/S:C/C:H/I:H/A:H'; Field = 'CVSS vector' }
+    @{ Before = '"vulnStatus": "Analyzed"'; After = '"vulnStatus": "Modified"'; Field = 'analysis status' }
+)
+foreach ($change in $contextChanges) {
+    $changed = ConvertTo-NvdCandidate ($evidenceFixture.Replace($change.Before, $change.After) | ConvertFrom-Json)
+    Assert-NvdTest ((Get-NvdTestContextJson $changed) -cne $evidenceJson) "A change to $($change.Field) must change the evidence even when scores and CPE product strings stay the same."
+}
+
+$timestampOnly = ConvertTo-NvdCandidate ($evidenceFixture.Replace('2026-12-02T00:00:00.000', '2026-12-03T00:00:00.000') | ConvertFrom-Json)
+Assert-NvdTest ($timestampOnly.UpdatedAt -ne $evidence.UpdatedAt) 'Last modification must still be updated on the candidate.'
+Assert-NvdTest ((Get-NvdTestContextJson $timestampOnly) -ceq $evidenceJson) 'An NVD last-modified change alone must leave the evidence identical.'
+
+$reordered = $evidenceFixture | ConvertFrom-Json
+[array]::Reverse($reordered.references)
+[array]::Reverse($reordered.references[1].tags)
+[array]::Reverse($reordered.metrics.cvssMetricV31)
+Assert-NvdTest ((Get-NvdTestContextJson (ConvertTo-NvdCandidate $reordered)) -ceq $evidenceJson) 'Reordering references, tags and metric entries must leave the evidence identical.'
+
+$emptyUrls = New-Object 'System.Collections.Generic.List[string]'
+$fetchEmpty = {
+    param($Url)
+    [void] $emptyUrls.Add([uri]::UnescapeDataString($Url))
+    return @{ startIndex = 0; resultsPerPage = 0; totalResults = 0; vulnerabilities = @() }
+}.GetNewClosure()
+$empty = Get-NvdCandidates -Since ([DateTimeOffset] '2026-01-01T00:00:00Z') -Until ([DateTimeOffset] '2026-06-01T00:00:00Z') -FetchJson $fetchEmpty
+Assert-NvdTest ($empty.Items.Count -eq 0 -and $empty.Warnings.Count -eq 0) 'An empty API response must return an empty successful batch.'
+Assert-NvdTest ($emptyUrls.Count -eq 2) 'More than 120 days must be split into two requests.'
+Assert-NvdTest ($emptyUrls[0] -match 'lastModEndDate=2026-05-01T00:00:00.000Z' -and $emptyUrls[1] -match 'lastModStartDate=2026-05-01T00:00:00.000Z') 'Adjacent windows must share a boundary and must not skip changes.'
+
+$truncated = { param($Url) @{ startIndex = 0; resultsPerPage = 0; totalResults = 5; vulnerabilities = @() } }
+$threw = $false
+try {
+    $null = Get-NvdCandidates -Since $since -Until $until -FetchJson $truncated
+} catch {
+    $threw = $true
+}
+Assert-NvdTest $threw 'An incomplete page must fail the batch so the caller does not advance its checkpoint.'
+
+Write-Output 'NVD adapter tests passed.'

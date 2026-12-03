@@ -1,0 +1,58 @@
+{
+  "SchemaVersion": 2,
+  "RunId": "20261203T125011754Z-7d4bdc8a",
+  "StartedAt": "2026-12-03T12:50:11.7543412+00:00",
+  "FinishedAt": "2026-12-03T12:50:37.7045264+00:00",
+  "Status": "Partial",
+  "CollectionStatus": "Partial",
+  "ExitCode": 2,
+  "CandidateCount": 0,
+  "RecoveredPendingCommit": false,
+  "ReviewTotalCount": 196,
+  "ReviewPendingCount": 196,
+  "ReviewRequiredChanges": 0,
+  "Sources": [
+    {
+      "Source": "NVD",
+      "Status": "Success",
+      "CheckedFrom": "2026-12-03T10:45:43.6657555+00:00",
+      "CheckedThrough": "2026-12-03T12:50:11.7543412+00:00",
+      "MatchingRecords": 8,
+      "NewOrUpdated": 0,
+      "Warnings": [],
+      "Error": null
+    },
+    {
+      "Source": "RedHat",
+      "Status": "Failed",
+      "CheckedFrom": "2026-12-02T12:45:43.6657555+00:00",
+      "CheckedThrough": "2026-12-03T12:50:11.7543412+00:00",
+      "MatchingRecords": null,
+      "NewOrUpdated": 0,
+      "Warnings": [],
+      "Error": "Response status code does not indicate success: 403 (Forbidden)."
+    },
+    {
+      "Source": "AmazonLinux2023",
+      "Status": "Failed",
+      "CheckedFrom": "2026-12-02T12:45:43.6657555+00:00",
+      "CheckedThrough": "2026-12-03T12:50:11.7543412+00:00",
+      "MatchingRecords": null,
+      "NewOrUpdated": 0,
+      "Warnings": [],
+      "Error": "Response status code does not indicate success: 403 (Forbidden)."
+    },
+    {
+      "Source": "OracleMySQL",
+      "Status": "Failed",
+      "CheckedFrom": "2026-12-02T12:45:43.6657555+00:00",
+      "CheckedThrough": "2026-12-03T12:50:11.7543412+00:00",
+      "MatchingRecords": null,
+      "NewOrUpdated": 0,
+      "Warnings": [],
+      "Error": "Response status code does not indicate success: 403 (Forbidden)."
+    }
+  ],
+  "RunDirectory": "/workspace/scratch/52eff27d6916/v2-live-all/runs/20261203T125011754Z-7d4bdc8a",
+  "LatestRefreshErrors": []
+}

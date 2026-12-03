@@ -1,0 +1,153 @@
+﻿$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$adapterPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'src/RedHat.ps1'
+if (Test-Path -LiteralPath $adapterPath) {
+    . $adapterPath
+}
+if (-not (Get-Command Get-RedHatCandidates -ErrorAction SilentlyContinue)) {
+    throw 'The Red Hat candidate adapter is missing.'
+}
+
+function Assert-RedHatEqual {
+    param([object]$Expected, [object]$Actual, [string]$What)
+
+    if ($Expected -cne $Actual) {
+        throw "${What}: expected '$Expected', got '$Actual'."
+    }
+}
+
+function New-RedHatTestRow {
+    param(
+        [string]$Id,
+        [string]$Severity,
+        [AllowNull()][object]$Cvss3,
+        [AllowNull()][object]$Cvss2 = $null
+    )
+
+    [pscustomobject]@{
+        CVE             = $Id
+        severity        = $Severity
+        public_date     = '2022-01-15T10:30:00-05:00'
+        cvss_score      = $Cvss2
+        cvss_scoring_vector = $null
+        cvss3_score     = $Cvss3
+        cvss3_scoring_vector = $null
+        bugzilla        = '100001'
+        bugzilla_description = "$Id test description"
+        CWE             = $null
+        affected_packages = @()
+        advisories      = @()
+        resource_url    = "https://access.redhat.com/hydra/rest/securitydata/cve/$Id.json"
+    }
+}
+
+$both = New-RedHatTestRow 'CVE-2022-10001' 'critical' '9.0'
+$both.cvss3_scoring_vector = 'CVSS:3.1/AV:A/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H'
+$both.affected_packages = @('test-package-0:1.0-1.el9')
+$both.advisories = @('RHSA-2022:1001')
+$criticalOnly = New-RedHatTestRow 'CVE-2022-10002' 'critical' '8.9'
+$scoreOnly = New-RedHatTestRow 'CVE-2022-10003' 'important' '9.0'
+$below = New-RedHatTestRow 'CVE-2022-10004' 'important' '8.9'
+$scoreOnlyV2 = New-RedHatTestRow 'CVE-2009-10005' 'important' $null '9.0'
+$oldPage2 = New-RedHatTestRow 'CVE-2020-10006' 'critical' $null
+$oldPage2.public_date = '2020-01-01T00:00:00Z'
+
+$fetchJson = {
+    param([string]$Url)
+
+    $query = ([uri]$Url).Query
+    # Only the RHEL marker queries may filter by product; collection stays product-wide.
+    $rhel = $query -match '[?&]product=Red%20Hat%20Enterprise%20Linux(?:&|$)'
+    if ($query -match '[?&](after|before|created_days_ago)=' -or ($query -match '[?&]product=' -and -not $rhel)) {
+        throw "Unexpected applicability or time filter: $Url"
+    }
+    if ($query -notmatch '[?&]page=(\d+)') {
+        throw "Page parameter missing: $Url"
+    }
+    $page = [int]$Matches[1]
+    if ($rhel) {
+        if ($page -eq 1 -and $query -match '[?&]cvss3_score=9\.0(?:&|$)') { return @($scoreOnly) }
+        return @()
+    }
+    if ($query -match '[?&]severity=critical(?:&|$)') {
+        if ($page -eq 1) { return @($both, $criticalOnly) }
+        if ($page -eq 2) { return @($oldPage2) }
+        if ($page -eq 3) { return @() }
+    }
+    if ($query -match '[?&]cvss3_score=9\.0(?:&|$)') {
+        if ($page -eq 1) { return @($both, $scoreOnly, $below) }
+        if ($page -eq 2) { return @() }
+    }
+    if ($query -match '[?&]cvss_score=9\.0(?:&|$)') {
+        if ($page -eq 1) { return @($scoreOnlyV2) }
+        if ($page -eq 2) { return @() }
+    }
+    throw "Unexpected Red Hat request: $Url"
+}.GetNewClosure()
+
+$result = Get-RedHatCandidates -FetchJson $fetchJson
+Assert-RedHatEqual 'RedHat' $result.Source 'Snapshot source'
+Assert-RedHatEqual 'Snapshot' $result.Mode 'Collection mode'
+Assert-RedHatEqual 5 $result.Items.Count 'Unique qualifying records from all pages'
+Assert-RedHatEqual 0 $result.Warnings.Count 'Unexpected warnings'
+
+$byId = @{}
+foreach ($item in $result.Items) {
+    $byId.Add($item.RecordId, $item)
+}
+
+$bothResult = $byId['CVE-2022-10001']
+Assert-RedHatEqual 'CvssAtLeast9,VendorCritical' (($bothResult.MatchReasons | Sort-Object) -join ',') 'Both inclusion reasons'
+Assert-RedHatEqual 'CVE' $bothResult.RecordType 'Record type'
+Assert-RedHatEqual 'CVE' $bothResult.SeverityScope 'Severity scope'
+Assert-RedHatEqual 'CVE-2022-10001' ($bothResult.CveIds -join ',') 'CVE identifiers'
+Assert-RedHatEqual '2022-01-15T15:30:00Z' $bothResult.PublishedAt 'Published time in UTC'
+Assert-RedHatEqual $null $bothResult.UpdatedAt 'Missing source update timestamp'
+Assert-RedHatEqual 'https://access.redhat.com/security/cve/CVE-2022-10001' $bothResult.Url 'CVE page URL'
+Assert-RedHatEqual 'CVE-2022-10001 test description' $bothResult.Title 'Red Hat CVE description'
+Assert-RedHatEqual '3.1' $bothResult.CvssScores[0].Version 'CVSS version from the vector'
+Assert-RedHatEqual 'RedHat' $bothResult.CvssScores[0].Source 'CVSS source'
+Assert-RedHatEqual 9.0 $bothResult.CvssScores[0].Score 'Inclusive CVSS v3 boundary'
+Assert-RedHatEqual 0 $bothResult.Products.Count 'Package identifiers do not imply product applicability'
+Assert-RedHatEqual 'test-package-0:1.0-1.el9' ($bothResult.ContentFingerprintData.AffectedPackages -join ',') 'Package context'
+Assert-RedHatEqual 'RHSA-2022:1001' ($bothResult.ContentFingerprintData.Advisories -join ',') 'Erratum context'
+Assert-RedHatEqual 'VendorCritical' ($byId['CVE-2022-10002'].MatchReasons -join ',') 'Critical despite score below 9.0'
+Assert-RedHatEqual 'CvssAtLeast9' ($byId['CVE-2022-10003'].MatchReasons -join ',') '9.0 despite vendor rating below Critical'
+Assert-RedHatEqual 'Red Hat Enterprise Linux' ($byId['CVE-2022-10003'].Products -join ',') 'A CVE returned by the RHEL product query is marked as listing RHEL'
+Assert-RedHatEqual 0 $byId['CVE-2022-10002'].Products.Count 'A CVE absent from the RHEL product query is not marked'
+Assert-RedHatEqual $false ($byId.ContainsKey('CVE-2022-10004')) 'CVSS 8.9 without Critical does not match'
+Assert-RedHatEqual 'CvssAtLeast9' ($byId['CVE-2009-10005'].MatchReasons -join ',') 'CVSS v2-only candidate'
+Assert-RedHatEqual 'VendorCritical' ($byId['CVE-2020-10006'].MatchReasons -join ',') 'Old Critical candidate on second page'
+
+$repeatingFetch = { param($Url) return ,@($criticalOnly) }.GetNewClosure()
+$failure = try {
+    Get-RedHatCandidates -FetchJson $repeatingFetch
+} catch {
+    $_.Exception.Message
+}
+if ($failure -notlike '*repeated*page*') {
+    throw 'A repeated page must fail the snapshot so that it cannot silently lose candidates.'
+}
+
+# With isCompressed=false the live API returns the JSON document as a JSON string
+# literal, so the parsed response is a string holding the real JSON array.
+$encodedRows = '[{"CVE":"CVE-2026-50001","severity":"critical","public_date":"2026-12-01T00:00:00Z","cvss3_score":"9.8","cvss3_scoring_vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H","cvss_score":null,"cvss_scoring_vector":null,"advisories":[],"affected_packages":[],"bugzilla_description":"encoded fixture"}]'
+$encodedFetch = {
+    param($Url)
+    if ($Url -like '*`?severity=critical&per_page=1000&page=1&*' -or $Url -like '*`?severity=critical&product=*&page=1&*') { return $encodedRows }
+    return '[]'
+}.GetNewClosure()
+$encoded = Get-RedHatCandidates -FetchJson $encodedFetch
+Assert-RedHatEqual 1 $encoded.Items.Count 'A JSON-string-encoded page is decoded into rows'
+Assert-RedHatEqual 'CVE-2026-50001' $encoded.Items[0].RecordId 'Decoded CVE ID'
+Assert-RedHatEqual 9.8 $encoded.Items[0].CvssScores[0].Score 'Decoded CVSS score'
+Assert-RedHatEqual '2026-12-01T00:00:00Z' $encoded.Items[0].PublishedAt 'Decoded public date stays UTC'
+Assert-RedHatEqual 'Red Hat Enterprise Linux' ($encoded.Items[0].Products -join ',') 'Decoded RHEL marker rows'
+
+$textFetch = { param($Url) return 'Service temporarily unavailable' }
+$failure = try { Get-RedHatCandidates -FetchJson $textFetch } catch { $_.Exception.Message }
+if ($failure -notlike '*without a valid CVE ID*') {
+    throw 'A non-JSON string response must still fail the snapshot.'
+}
+Write-Output 'Red Hat adapter tests passed.'
