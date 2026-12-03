@@ -4,7 +4,22 @@
 
 ## オフラインテスト
 
-Windows PowerShell 5.1.26100 と PowerShell 7.6.10 の両方で `Test-CriticalWatch.ps1` を実行し、全スクリプトの構文解析と11のテスト群がすべて成功、終了コード0でした。出力は `docs/test-output-v2.2.txt` にあります。
+Windows PowerShell 5.1.26100 と PowerShell 7.6.10 の両方で `Test-CriticalWatch.ps1` を実行し、全スクリプトの構文解析と11のテスト群がすべて成功、終了コード0でした。出力は両版で同じです。
+
+```text
+Amazon Linux 2023 advisory extraction tests passed.
+PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, partial failure, locking, corrupt-state handling
+PASS: entry point invoked twice in a clean child process; four real adapters, saved candidates, checkpoints and scope isolation
+PASS: environment assessment, stored collection errors, response diagnostics, and platform guards
+PASS: HTTP byte/string decoding, raw gzip rejection, BOM handling and original exception preservation
+PASS: Teams notification selection, grouping, retry, failure/recovery, size limit, config, local config override and transport
+NVD adapter tests passed.
+PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures
+PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery
+Red Hat adapter tests passed.
+PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data and locking
+PASS: all offline validation suites
+```
 
 5.1 での実行により、v2.1 から残っていた次の3点を見つけて修正しました。v2.1 は 5.1 では構文解析の段階で止まっていました。
 
@@ -39,14 +54,9 @@ EntryPoint では HTTP 境界だけを固定入力に置き換え、Teams の送
 - 環境診断：4取得元すべて Reachable（Red Hat は `JsonEncodedAsString: true`）、終了コード0。
 - Teams カード：実データから通知カードを生成し、内容と時刻表示を確認。12月3日の実行の新規・更新に監視対象（RHEL・Amazon Linux・MySQL）はなく、既定設定では通知対象0件でした。
 
-## 同梱例の記録
-
-- `example-output/nvd-live-v2.1/`：2026年12月3日23:01:57（日本時間）に v2.1 を Linux の PowerShell 7.6.6 から通常の方法で呼び出し、NVD のみ直前1日分を取得した結果です（199件、終了コード0）。全製品から集めた候補数であり、新規 CVE だけの件数や RHEL・Amazon Linux・RDS への影響件数ではありません。
-- `example-output/oracle-replay/`：Oracle 公開資料の一部を再構成した入力です。MySQL Shell の 9.8 と別製品の 7.4 を混同しないことを確認しています。8.8 への変更と RSS は試験用であり、実際の公表改訂ではありません。詳細と出典は同フォルダーの README を参照してください。
-
 ## 未確認
 
 - 実際の Teams チャネルへの送信。Webhook URL がないため、送信はテスト用の偽エンドポイントでのみ確認しています。`Set-CriticalTeamsWebhook.ps1` のテスト送信で確認してください。
 - タスク登録、タスクからの通知（Webhook を保存したアカウントでの実行）、サインアウト中の実行。診断の設定確認と実際の無人実行成功は別です。
 
-対象環境の棚卸し、RDS への影響確定、修正適用は扱いません。収集条件や配信元の限界は `README-JA.md` に記載しています。
+対象環境の棚卸し、RDS への影響確定、修正適用は扱いません。収集条件や配信元の限界は [README.md](README.md) に記載しています。
