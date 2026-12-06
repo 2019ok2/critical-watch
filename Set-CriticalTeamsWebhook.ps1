@@ -64,7 +64,7 @@ try {
     $body = @(
         New-CWTeamsText -Text 'Critical Watch：Teams 通知のテスト' -Bold -Size 'Large' -Color 'Accent'
         New-CWTeamsText -Text ('送信 ' + (Format-CWLocalTime ([DateTimeOffset]::UtcNow)) + '　PC：' + [Environment]::MachineName + '　アカウント：' + $account) -Subtle
-        New-CWTeamsText -Text 'このチャネルに、監視対象の CVSS 9.0以上／Critical 情報と取得元の失敗が通知されます。'
+        New-CWTeamsText -Text 'このチャネルに、監視対象の CVSS 9.0以上／Critical・CISA KEV の悪用確認と、取得元の障害が通知されます。'
     )
     $status = Send-CWTeamsMessage -WebhookUrl $webhook.Url -Json (ConvertTo-CWTeamsMessageJson -Body $body)
     Write-Host ('Test message accepted by Teams (HTTP ' + $status + '). Check the channel.')

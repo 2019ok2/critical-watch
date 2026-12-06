@@ -1,9 +1,9 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-Collect CVSS >= 9 or explicitly Critical vulnerability candidates.
+Collect CVSS >= 9, explicitly Critical and CISA KEV vulnerability candidates.
 .DESCRIPTION
-Retrieves NVD, Red Hat, Amazon Linux 2023 and Oracle MySQL information. Saves new or
+Retrieves NVD, Red Hat, Amazon Linux 2023, Oracle MySQL and CISA KEV information. Saves new or
 changed candidates for later triage. Does not inspect hosts. When a Teams webhook is
 configured (Set-CriticalTeamsWebhook.ps1), posts new watched-product candidates and
 source failures to Teams after the collection is saved.
@@ -15,7 +15,7 @@ this script when it exists, otherwise config\notify.json.
 .PARAMETER InitialLookbackDays
 Initial time window, in days. Later runs use saved per-source checkpoints.
 .PARAMETER Sources
-One or more of NVD, RedHat, AmazonLinux2023, OracleMySQL. Defaults to all four.
+One or more of NVD, RedHat, AmazonLinux2023, OracleMySQL, CISAKEV. Defaults to all five.
 .PARAMETER NowUtc
 Collection end time. Omit for current UTC; useful for an explicit historical run
 with a separate OutputDirectory.
@@ -30,7 +30,7 @@ param(
     [string]$OutputDirectory,
     [ValidateRange(1,3650)][int]$InitialLookbackDays=1,
     [ValidateRange(0,168)][int]$OverlapHours=2,
-    [ValidateSet('NVD','RedHat','AmazonLinux2023','OracleMySQL')][string[]]$Sources=@('NVD','RedHat','AmazonLinux2023','OracleMySQL'),
+    [ValidateSet('NVD','RedHat','AmazonLinux2023','OracleMySQL','CISAKEV')][string[]]$Sources=@('NVD','RedHat','AmazonLinux2023','OracleMySQL','CISAKEV'),
     [ValidateRange(10,300)][int]$RequestTimeoutSeconds=60,
     [DateTimeOffset]$NowUtc=[DateTimeOffset]::UtcNow,
     [switch]$NoNotify,
@@ -49,7 +49,7 @@ try {
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
-    foreach ($file in @('Core.ps1','Nvd.ps1','RedHat.ps1','Alas.ps1','Oracle.ps1','Notify.ps1','Operations.ps1')) { . (Join-Path (Join-Path $PSScriptRoot 'src') $file) }
+    foreach ($file in @('Core.ps1','Nvd.ps1','RedHat.ps1','Alas.ps1','Oracle.ps1','CisaKev.ps1','Notify.ps1','Operations.ps1')) { . (Join-Path (Join-Path $PSScriptRoot 'src') $file) }
     # The start is recorded before anything can fail, so a monitor can tell a run that
     # never started from one that stopped part way.
     $operation = New-CWOperationRecord -TaskPath $ScheduledTaskPath -OperationsVersion $OperationsVersion
@@ -62,8 +62,8 @@ try {
     # is saved before collecting, so this run is still sent when its own notification
     # fails first (an invalid config) or a run started later notifies first.
     if (Test-CWTeamsWebhookConfigured) {
-        try { [void](Initialize-CWNotifyStart -Directory $OutputDirectory -StartRunId (Get-CWRunIdPrefix $NowUtc)) }
-        catch { Write-Warning ('The start of Teams notifications could not be saved; it is saved with the first notification instead. ' + $_.Exception.Message) }
+        # A later initialization could classify this run as pre-notification history.
+        [void](Initialize-CWNotifyStart -Directory $OutputDirectory -StartRunId (Get-CWRunIdPrefix $NowUtc))
     }
     $clientState=@{NvdApiKey=$env:NVD_API_KEY;LastNvdRequestUtc=$null;TimeoutSeconds=$RequestTimeoutSeconds}
     # Keep callbacks in this script's scope so they can resolve the dot-sourced
@@ -74,13 +74,15 @@ try {
     foreach ($source in ($Sources | Select-Object -Unique)) {
         switch ($source) {
             'NVD' { $fetchers.NVD={param($Since,$Until,$TrackedRecordIds) Get-NvdCandidates -Since $Since -Until $Until -FetchJson $fetchJson -TrackedRecordIds $TrackedRecordIds} }
-            'RedHat' { $fetchers.RedHat={param($Since,$Until) Get-RedHatCandidates -FetchJson $fetchJson} }
+            'RedHat' { $fetchers.RedHat={param($Since,$Until,$TrackedRecordIds) Get-RedHatCandidates -FetchJson $fetchJson -TrackedRecordIds $TrackedRecordIds} }
             'OracleMySQL' { $fetchers.OracleMySQL={param($Since,$Until,$TrackedRecordIds) Get-OracleMySqlCandidates -Since $Since -Until $Until -FetchText $fetchText -FetchJson $fetchJson -TrackedRecordIds $TrackedRecordIds} }
             'AmazonLinux2023' { $fetchers.AmazonLinux2023={param($Since,$Until,$TrackedRecordIds) Get-AlasCandidates -FetchText $fetchText -TrackedRecordIds $TrackedRecordIds} }
+            'CISAKEV' { $fetchers.CISAKEV={ Get-CisaKevCandidates -FetchJson $fetchJson } }
         }
     }
     $report=Invoke-CriticalWatch -OutputDirectory $OutputDirectory -SourceFetchers $fetchers -NowUtc $NowUtc -InitialLookbackDays $InitialLookbackDays -OverlapHours $OverlapHours
     Set-CWOperationCollection -Record $operation -Report $report
+    Set-CWOperationVulnerabilityNotice -Record $operation -Report $report -Directory $OutputDirectory -ConfigPath $NotifyConfigPath
     $report.Sources | Select-Object Source,Status,MatchingRecords,NewOrUpdated,Error | Format-Table -Wrap -AutoSize | Out-Host
     Write-Host ('Result: {0}; new/updated candidates: {1}' -f $report.Status,$report.CandidateCount)
     Write-Host ('Review queue: {0} pending / {1} total; review-relevant changes in this run: {2}' -f $report.ReviewPendingCount,$report.ReviewTotalCount,$report.ReviewRequiredChanges)
@@ -89,6 +91,7 @@ try {
     foreach ($sourceResult in $report.Sources) { foreach ($warning in $sourceResult.Warnings) { Write-Warning ($sourceResult.Source + ': ' + $warning) } }
     foreach ($refreshError in $report.LatestRefreshErrors) { Write-Warning $refreshError }
     $exitCode = [int]$report.ExitCode
+    if ($exitCode -eq 0 -and (($operation['VulnerabilityNotice'] -and $operation.VulnerabilityNotice['Failed']) -or $operation['VulnerabilityRetryFailures'] -gt 0)) { $exitCode = 2 }
     if ($NoNotify) { $operation.TeamsStatus = 'Skipped' }
     else {
         # The collection is already saved; a notification problem never rolls it back.
@@ -109,11 +112,10 @@ try {
             if ($exitCode -eq 0) { $exitCode = 2 }
         }
     }
-    # A scheduled run whose record is missing must not look like a clean success. A
-    # start record that failed is known now, so the final record carries the same code.
-    if (-not $operationSaved -and $operation.Origin -eq 'ScheduledTask' -and $exitCode -eq 0) { $exitCode = 2 }
+    # The Windows receiver reads manual and scheduled records alike.
+    if (-not $operationSaved -and $exitCode -eq 0) { $exitCode = 2 }
     $operation.ExitCode = $exitCode
-    if (-not (Complete-CWOperation -Directory $OutputDirectory -Record $operation) -and $operation.Origin -eq 'ScheduledTask' -and $exitCode -eq 0) { $exitCode = 2 }
+    if (-not (Complete-CWOperation -Directory $OutputDirectory -Record $operation) -and $exitCode -eq 0) { $exitCode = 2 }
     exit $exitCode
 }
 catch {
@@ -124,7 +126,7 @@ catch {
     if (-not $NoNotify) {
         $teamsStatus = 'NotReached'
         if (Get-Command -Name Send-CWTeamsCollectorFailure -CommandType Function -ErrorAction SilentlyContinue) {
-            $recordTeams = $null -ne $operation -and (Get-Command -Name Get-CWTeamsSettingId -CommandType Function -ErrorAction SilentlyContinue)
+            $recordTeams = $null -ne $operation
             try {
                 $teamsStatus = 'NotConfigured'
                 # The webhook is read once: the setting recorded and the notice sent are the

@@ -72,4 +72,16 @@ $trackedDowngrade = @($downgraded.Items | Where-Object { $_.RecordId -eq 'ALAS20
 Assert-AlasTest ($trackedDowngrade.Severity -eq 'Important' -and $trackedDowngrade.SeverityScope -eq 'Advisory') 'Tracked downgrade must report the current vendor severity.'
 Assert-AlasTest ($trackedDowngrade.MatchReasons.Count -eq 0 -and $trackedDowngrade.CvssScores.Count -eq 0) 'Tracked non-Critical evidence must have no threshold match or inferred CVSS score.'
 
+$badIndexes = @(
+    $fixture.Substring(0, $fixture.IndexOf('</tbody>'))
+    $fixture.Replace('>ALAS2023-2026-3541</a>', '>broken advisory ID</a>')
+    $fixture.Replace('Important', '')
+    $fixture.Replace('2025-07-17', '2025-02-31')
+    $fixture.Replace('</thead><tbody>','</thead><tbody><tr><td>Temporarily unavailable</td></tr>')
+)
+foreach ($badIndex in $badIndexes) {
+    $failed = $false
+    try { $null = Get-AlasCandidates -FetchText { $badIndex } } catch { $failed = $true }
+    Assert-AlasTest $failed 'Truncated HTML or damaged advisory rows must not commit a partial snapshot.'
+}
 Write-Output 'Amazon Linux 2023 advisory extraction tests passed.'

@@ -1,5 +1,10 @@
 ﻿. (Join-Path $PSScriptRoot 'Http.ps1')
 
+. (Join-Path $PSScriptRoot 'CisaKev.ps1')
+. (Join-Path $PSScriptRoot 'Nvd.ps1')
+. (Join-Path $PSScriptRoot 'Alas.ps1')
+. (Join-Path $PSScriptRoot 'Oracle.ps1')
+
 function Resolve-CWEnvironmentOutputPath {
     param([string]$Path)
 
@@ -11,15 +16,13 @@ function Resolve-CWEnvironmentOutputPath {
 }
 
 function New-CWTaskArguments {
-    param([string]$CollectorPath, [string]$OutputDirectory, [string]$ScheduledTaskPath)
+    param([string]$CollectorPath, [string]$OutputDirectory, [Parameter(Mandatory=$true)][string]$ScheduledTaskPath)
 
     # Windows native argument parsing halves an even run of backslashes before a closing quote.
     $escapedCollector = $CollectorPath -replace '(\\+)$', '$1$1'
     $escapedOutput = $OutputDirectory -replace '(\\+)$', '$1$1'
-    $arguments = '-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}"' -f $escapedCollector, $escapedOutput
     # A task path never ends with a backslash, so it needs no escaping.
-    if ($ScheduledTaskPath) { $arguments += (' -ScheduledTaskPath "{0}" -OperationsVersion 1' -f $ScheduledTaskPath) }
-    return $arguments
+    return ('-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}" -ScheduledTaskPath "{2}" -OperationsVersion 1' -f $escapedCollector,$escapedOutput,$ScheduledTaskPath)
 }
 
 function Format-CWTaskStartBoundary {
@@ -220,24 +223,20 @@ function Get-CWTaskAssessment {
 
         $arguments = $Task.Actions[0].PSObject.Properties['Arguments']
         # Only report the expected path arguments. Other text may contain secrets.
-        # Tasks registered before operations records lack the last two arguments; they
-        # stay valid for collection and are reported with OperationsVersion $null.
-        if ($arguments -and $arguments.Value -match '^\s*-NoProfile\s+-NonInteractive\s+-File\s+"([^"]+)"\s+-OutputDirectory\s+"([^"]+)"(?:\s+-ScheduledTaskPath\s+"([^"]+)"\s+-OperationsVersion\s+([0-9]+))?\s*$') {
+        if ($arguments -and $arguments.Value -match '^\s*-NoProfile\s+-NonInteractive\s+-File\s+"([^"]+)"\s+-OutputDirectory\s+"([^"]+)"\s+-ScheduledTaskPath\s+"([^"]+)"\s+-OperationsVersion\s+([0-9]+)\s*$') {
             $action.CollectorPath = $Matches[1]
             $action.OutputDirectory = $Matches[2] -replace '(\\\\)+$', '\'
+            $action.ScheduledTaskPath = $Matches[3]
+            $action.OperationsVersion = [int]$Matches[4]
             if ($action.CollectorPath -ine $CollectorPath) { $issues.Add('WrongCollectorPath') }
             if ($action.OutputDirectory.TrimEnd('\') -ine $OutputDirectory.TrimEnd('\')) { $issues.Add('WrongOutputDirectory') }
             if ($Matches[2] -match '(?<!\\)\\(?:\\\\)*$') { $issues.Add('UnexpectedActionArguments') }
-            if ($Matches[3]) {
-                $action.ScheduledTaskPath = $Matches[3]
-                $action.OperationsVersion = [int]$Matches[4]
-                if ($action.OperationsVersion -ne 1) { $issues.Add('UnsupportedOperationsVersion') }
-                else { $assessment.OperationsVersion = 1 }
-                $pathProperty = $Task.PSObject.Properties['TaskPath']
-                $nameProperty = $Task.PSObject.Properties['TaskName']
-                if ($pathProperty -and $nameProperty -and ([string]$pathProperty.Value + [string]$nameProperty.Value) -ine $action.ScheduledTaskPath) {
-                    $issues.Add('WrongScheduledTaskPath')
-                }
+            if ($action.OperationsVersion -ne 1) { $issues.Add('UnsupportedOperationsVersion') }
+            else { $assessment.OperationsVersion = 1 }
+            $pathProperty = $Task.PSObject.Properties['TaskPath']
+            $nameProperty = $Task.PSObject.Properties['TaskName']
+            if ($pathProperty -and $nameProperty -and ([string]$pathProperty.Value + [string]$nameProperty.Value) -ine $action.ScheduledTaskPath) {
+                $issues.Add('WrongScheduledTaskPath')
             }
         }
         else { $issues.Add('UnexpectedActionArguments') }
@@ -264,6 +263,7 @@ function Get-CWEnvironmentConnectivity {
         RedHat = 'https://access.redhat.com/hydra/rest/securitydata/cve.json?page=1&per_page=1&isCompressed=false'
         AmazonLinux2023 = 'https://alas.aws.amazon.com/alas2023.html'
         OracleMySQL = 'https://www.oracle.com/docs/tech/security-alerts/oracle-cpu-csaf-rss.xml'
+        CISAKEV = Get-CisaKevCatalogUrl
     }
     foreach ($source in $endpoints.Keys) {
         $result = [pscustomobject][ordered]@{
@@ -288,12 +288,12 @@ function Get-CWEnvironmentConnectivity {
                     if ($null -ne $contentType) { $result.ContentType = $contentType -join ', ' }
                     if ($null -ne $contentEncoding) { $result.ContentEncoding = $contentEncoding -join ', ' }
                 }
-                $content = ConvertFrom-CWHttpResponse -Response $response
+                $content = ConvertFrom-CWHttpResponse -Response $response -Url $result.Url
                 # This is the decoded response character count, not a compressed wire length.
                 $result.ContentLength = $content.Length
                 $jsonRows = @()
                 if ([string]::IsNullOrWhiteSpace($content)) { $result.ContentKind = 'Empty' }
-                elseif ($source -in @('NVD', 'RedHat')) {
+                elseif ($source -in @('NVD', 'RedHat', 'CISAKEV')) {
                     $result.ContentKind = 'InvalidJson'
                     # Windows PowerShell 5.1 already preserves a JSON array as one object.
                     # Request that behavior on newer engines, then enumerate one level here.
@@ -320,7 +320,11 @@ function Get-CWEnvironmentConnectivity {
                 elseif ($content -match '^\s*<') { $result.ContentKind = 'Xml' }
                 else { $result.ContentKind = 'Text' }
                 $matchesEndpoint = switch ($source) {
-                    'NVD' { $jsonRows.Count -eq 1 -and $null -ne $jsonRows[0] -and $null -ne $jsonRows[0].PSObject.Properties['vulnerabilities'] }
+                    'NVD' {
+                        $page = Get-NvdPage $jsonValue 0
+                        foreach ($row in $page.Rows) { $null = ConvertTo-NvdCandidate (Get-NvdProperty $row 'cve') }
+                        $result.ContentKind -eq 'JsonObject'
+                    }
                     'RedHat' {
                         $valid = $result.ContentKind -in @('JsonArray', 'JsonObject')
                         foreach ($row in $jsonRows) {
@@ -330,8 +334,24 @@ function Get-CWEnvironmentConnectivity {
                         }
                         $valid
                     }
-                    'AmazonLinux2023' { $content -match '(?i)ALAS2023' }
-                    'OracleMySQL' { ([xml]$content).DocumentElement.LocalName -eq 'rss' }
+                    'AmazonLinux2023' {
+                        $null = Get-AlasCandidates -FetchText { $content }
+                        $true
+                    }
+                    'CISAKEV' {
+                        if ($result.ContentKind -ne 'JsonObject') { $false }
+                        else {
+                            try {
+                                $null = Get-CisaKevCandidates -FetchJson { $jsonValue }
+                                $true
+                            }
+                            catch { $false }
+                        }
+                    }
+                    'OracleMySQL' {
+                        $null = Get-OracleCsafLinks -XmlText $content -FeedUrl $result.Url
+                        $true
+                    }
                 }
                 if ($matchesEndpoint) { $result.Status = 'Reachable' }
                 else { $result.Status = 'Failed'; $result.Error = 'The endpoint response had an unexpected format.' }
@@ -354,18 +374,25 @@ function Get-CWLastCollection {
     param([string]$Path)
 
     $statusPath = [IO.Path]::Combine($Path, 'status.json')
-    if (-not [IO.File]::Exists($statusPath)) { return [pscustomobject]@{ Status = 'Unavailable'; Path = $statusPath } }
     try {
+        if (-not (Test-Path -LiteralPath $statusPath -ErrorAction Stop)) {
+            if (Test-Path -LiteralPath (Join-Path $Path 'state.json') -ErrorAction Stop) { throw 'The last collection report is missing.' }
+            return [pscustomobject]@{ Status = 'Unavailable'; Path = $statusPath }
+        }
         $status = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($statusPath))
-        if (-not $status.PSObject.Properties['RunId'] -or -not $status.PSObject.Properties['Sources']) {
+        if ($status.SchemaVersion -ne 2 -or [string]::IsNullOrWhiteSpace($status.RunId) -or $status.Status -notin @('Success','Partial','Failed') -or $status.Sources -isnot [array] -or $status.Sources.Count -eq 0 -or
+            ($status.Status -eq 'Success' -and $status.ExitCode -ne 0) -or ($status.Status -ne 'Success' -and $status.ExitCode -ne 2)) {
             throw 'The status report has an unexpected format.'
         }
         $sourceResults = @(foreach ($source in $status.Sources) {
-            $summary = [ordered]@{ Source = $source.Source; Status = $source.Status }
-            foreach ($name in @('Error', 'ErrorType', 'ErrorId', 'ErrorScript', 'ErrorLine')) {
-                $property = $source.PSObject.Properties[$name]
-                if ($null -ne $property) {
-                    $value = $property.Value
+            if ([string]::IsNullOrWhiteSpace($source.Source) -or $source.Status -notin @('Success','Failed') -or ($status.Status -eq 'Success' -and $source.Status -eq 'Failed')) {
+                throw 'The status report has an invalid source outcome.'
+            }
+            $summary = [ordered]@{ Source = $source.Source; Status = $source.Status; Error = $null }
+            if ($source.Status -eq 'Failed') {
+                foreach ($name in @('Error', 'ErrorType', 'ErrorId', 'ErrorScript', 'ErrorLine')) {
+                    if (-not $source.PSObject.Properties[$name]) { throw 'The source failure report is incomplete.' }
+                    $value = $source.$name
                     if ($value -is [string] -and $env:NVD_API_KEY) {
                         $value = $value.Replace($env:NVD_API_KEY, '[REDACTED]')
                     }

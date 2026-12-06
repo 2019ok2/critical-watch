@@ -32,6 +32,19 @@ try {
     $state = Get-Content -Raw -LiteralPath (Join-Path $temp 'state.json') | ConvertFrom-Json
     Assert-True (@($state.Sources.Fixture.Seen.PSObject.Properties).Count -eq 2) 'bootstrap must remember older records for later changes'
 
+    $responses = @(
+        [pscustomobject]@{Mode='Unrecognized';Items=@()}
+        [pscustomobject]@{Mode='Snapshot';Items=$items[0]}
+        [pscustomobject]@{Mode='Snapshot';Items=@($items[0],$items[0])}
+    )
+    foreach ($invalidResponse in $responses) {
+        $invalidFetcher = { $invalidResponse }.GetNewClosure()
+        $invalid = Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers ([ordered]@{Fixture=$invalidFetcher}) -NowUtc $now.AddHours(1)
+        Assert-True ($invalid.ExitCode -eq 2 -and $invalid.Sources[0].Status -eq 'Failed' -and $invalid.CandidateCount -eq 0) 'An invalid source result must fail without emitting changes.'
+        $after = Get-Content -Raw -LiteralPath (Join-Path $temp 'state.json') | ConvertFrom-Json
+        Assert-True ($after.Sources.Fixture.LastSuccessUtc -eq $state.Sources.Fixture.LastSuccessUtc -and $after.Sources.Fixture.Seen.'CVE-2026-0001'.Present) 'A malformed source result must preserve its last success and existing members.'
+    }
+
     $r2 = Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $fetchers -NowUtc $now.AddHours(12) -InitialLookbackDays 1
     Assert-True ($r2.CandidateCount -eq 0) 'same candidates must not be emitted twice'
     $items[1].Title = 'Old CVE changed after bootstrap'
@@ -65,6 +78,31 @@ try {
     $membership.Items = @($returningItem)
     $reappeared = Invoke-CriticalWatch -OutputDirectory $membershipDirectory -SourceFetchers $membershipSources -NowUtc $now.AddHours(24)
     Assert-True ($reappeared.CandidateCount -eq 1) 'candidate returning to a successful snapshot must be emitted again'
+
+    # A complete revision of one advisory can explicitly retire a tracked row in a delta.
+    $deltaDirectory=Join-Path $temp 'delta-retirement'
+    $delta=@{Items=$items;Missing=@()}
+    $deltaFetch={ [pscustomobject]@{Mode='Delta';Items=$delta.Items;MissingRecordIds=$delta.Missing} }.GetNewClosure()
+    $deltaSources=[ordered]@{Fixture=$deltaFetch}
+    Invoke-CriticalWatch -OutputDirectory $deltaDirectory -SourceFetchers $deltaSources -NowUtc $now | Out-Null
+    $delta.Items=@()
+    $delta.Missing=@($items[0].RecordId)
+    $delisted=Invoke-CriticalWatch -OutputDirectory $deltaDirectory -SourceFetchers $deltaSources -NowUtc $now.AddHours(1)
+    $rows=(Get-Content (Join-Path $delisted.RunDirectory 'candidates.json') -Raw -Encoding utf8 | ConvertFrom-Json).Items
+    Assert-True ($rows.Count -eq 1 -and $rows[0].ChangeType -eq 'NoLongerListed' -and $rows[0].RecordId -eq $items[0].RecordId) 'An explicit retirement in a delta must remove only the identified observation.'
+    $again=Invoke-CriticalWatch -OutputDirectory $deltaDirectory -SourceFetchers $deltaSources -NowUtc $now.AddHours(2)
+    Assert-True ($again.CandidateCount -eq 0) 'Repeated confirmation of the same retirement must not reopen review.'
+    $delta.Items=@($items[0])
+    $contradiction=Invoke-CriticalWatch -OutputDirectory $deltaDirectory -SourceFetchers $deltaSources -NowUtc $now.AddHours(3)
+    Assert-True ($contradiction.ExitCode -eq 2 -and $contradiction.CandidateCount -eq 0) 'An adapter reporting a row as both present and missing must fail atomically.'
+    $delta.Missing=@()
+    $back=Invoke-CriticalWatch -OutputDirectory $deltaDirectory -SourceFetchers $deltaSources -NowUtc $now.AddHours(4)
+    $rows=(Get-Content (Join-Path $back.RunDirectory 'candidates.json') -Raw -Encoding utf8 | ConvertFrom-Json).Items
+    Assert-True ($rows.Count -eq 1 -and $rows[0].ChangeType -eq 'Reappeared') 'A retracted row reappearing unchanged in a delta must produce a return event.'
+    $clockFailed=$false
+    try { Invoke-CriticalWatch -OutputDirectory $deltaDirectory -SourceFetchers $deltaSources -NowUtc $now.AddHours(3.5) | Out-Null }
+    catch { $clockFailed=$_.Exception.Message -match 'clock' }
+    Assert-True $clockFailed 'A clock reversal inside the HTTP overlap must not publish or backdate updates.'
 
     $bootstrapDirectory = Join-Path $temp 'bootstrap-failure'
     Invoke-CriticalWatch -OutputDirectory $bootstrapDirectory -SourceFetchers ([ordered]@{Recovery={param($Since,$Until) throw 'Initial connection failed'}}) -NowUtc $now | Out-Null

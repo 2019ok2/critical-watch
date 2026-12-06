@@ -208,8 +208,13 @@ $trackedIds = @($baseline.Items[0].RecordId, 'cpu-test/CVE-2026-1003', 'cpu-test
 $revision = Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchRevisionFeed -FetchJson $fetchRevised -TrackedRecordIds $trackedIds
 Assert-OracleTest ($revision.Items.Count -eq 1 -and $revision.Items[0].RecordId -eq 'cpu-test/CVE-2025-1002') 'A tracked Oracle record must retain its score downgrade. A new low score or an absent record must not appear as an update.'
 Assert-OracleTest ($revision.Items[0].CvssScores.Count -eq 1 -and $revision.Items[0].CvssScores[0].Score -eq 8.8 -and $revision.Items[0].MatchReasons.Count -eq 0) 'A tracked downgrade retains the newly published MySQL score without carrying forward its previous Critical qualification.'
+Assert-OracleTest (($revision.MissingRecordIds -join ',') -ceq 'cpu-test/CVE-2026-1003') 'Only tracked identities absent from the fully revised advisory are reported missing.'
 $staleRevision = Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchRevisionFeed -FetchJson $fetchRevised -TrackedRecordIds $trackedIds
 Assert-OracleTest ($staleRevision.Items.Count -eq 0) 'Tracked record IDs must not override the advisory revision date bounds.'
+Assert-OracleTest ($staleRevision.MissingRecordIds.Count -eq 0) 'Neither stale advisories nor advisories omitted from RSS prove that a member was removed.'
+$conflict = New-OracleTestDocument -Id 'cpu-test' -Current '2026-11-20T20:00:00Z'
+$conflict.vulnerabilities = @($conflict.vulnerabilities[2])
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchText -FetchJson { param($requested) if ($requested -eq $url) { $revised } else { $conflict } } -TrackedRecordIds $trackedIds } 'Duplicate Oracle CSAF document'
 
 $revised.vulnerabilities[0].product_status = [pscustomobject]@{ known_not_affected = @('MYSQL-84') }
 $revised.vulnerabilities[0].scores = @($revised.vulnerabilities[0].scores[1])
@@ -263,12 +268,44 @@ $invertedRss = '<rss version="2.0"><channel><item><link>https://www.oracle.com/d
 $inverted = New-OracleTestDocument -Id 'cpu-inverted' -Current '2026-10-19T20:00:00Z'
 $fetchInvertedRss = { $invertedRss }.GetNewClosure()
 $fetchInverted = { param($requested) $inverted }.GetNewClosure()
-$invertedResult = Get-OracleMySqlCandidates -Since ([DateTimeOffset]'2026-10-20T00:00:00Z') -Until ([DateTimeOffset]'2026-10-21T00:00:00Z') -FetchText $fetchInvertedRss -FetchJson $fetchInverted
-Assert-OracleTest ($invertedResult.Items.Count -gt 0 -and @($invertedResult.Items | Where-Object { [DateTimeOffset]$_.UpdatedAt -ne [DateTimeOffset]'2026-10-20T20:00:00Z' }).Count -eq 0) 'A current date before the initial date must not fail the source; the later date is used as the update date.'
-Assert-OracleTest (@($invertedResult.Warnings | Where-Object { $_ -like '*cpu-inverted*precedes*' }).Count -eq 1) 'The Oracle date inconsistency must remain visible as a warning.'
-$invertedEarly = Get-OracleMySqlCandidates -Since ([DateTimeOffset]'2026-10-19T00:00:00Z') -Until ([DateTimeOffset]'2026-10-20T00:00:00Z') -FetchText $fetchInvertedRss -FetchJson $fetchInverted
-Assert-OracleTest ($invertedEarly.Items.Count -eq 0) 'The inconsistent earlier current date must not place the document in an older window.'
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchInvertedRss -FetchJson $fetchInverted } 'precedes'
+$knownRss = $invertedRss.Replace('cpu-inverted.json','cpuoct2025csaf.json')
+$known = New-OracleTestDocument -Id 'CPUOct2025csaf' -Current '2025-10-20T20:00:00Z'
+$known.document.tracking.initial_release_date = '2025-10-21T20:00:00Z'
+$known.document.tracking.revision_history = @(@{date='2025-10-20T20:00:00Z';number='1';summary='Initial release.'})
+$outside = Get-OracleMySqlCandidates -Since $since -Until $until -FetchText { $knownRss } -FetchJson { $known }
+Assert-OracleTest ($outside.Items.Count -eq 0 -and @($outside.Warnings | Where-Object { $_ -like '*CPUOct2025csaf*outside*' }).Count -eq 1) 'Only the confirmed historical document can be skipped when every recorded date is outside the window.'
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since ([DateTimeOffset]'2025-10-21T00:00:00Z') -Until ([DateTimeOffset]'2025-10-21T21:00:00Z') -FetchText { $knownRss } -FetchJson { $known } } 'precedes'
+$known.document.tracking.revision_history = @(@{date='2026-11-17T20:00:00Z'})
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText { $knownRss } -FetchJson { $known } } 'precedes'
 
+$modern = New-OracleTestDocument
+$modern.document.csaf_version = '2.1'
+$modern.vulnerabilities = @(
+    @{ cve='CVE-2026-61001'; metrics=@(@{products=@('MYSQL-84');content=@{cvss_v4=@{version='4.0';baseScore=9.4}}}) }
+    @{ cve='CVE-2026-61002'; metrics=@(@{products=@('MYSQL-97');content=@{qualitative_severity_rating='critical'}}) }
+    @{ cve='CVE-2026-61003'; metrics=@(@{products=@('MYSQL-84');content=@{epss=@{probability='0.98'}}},@{products=@('JAVA');content=@{qualitative_severity_rating='critical'}}) }
+)
+$modernResult = Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchRevisionFeed -FetchJson { $modern }
+Assert-OracleTest (($modernResult.Items.RecordId -join ',') -ceq 'cpu-test/CVE-2026-61001,cpu-test/CVE-2026-61002') 'CSAF 2.1 must evaluate product-scoped metrics, including an explicit qualitative Critical.'
+Assert-OracleTest ($modernResult.Items[0].CvssScores[0].Score -eq 9.4 -and $modernResult.Items[1].CvssScores.Count -eq 0) 'Only a published MySQL CVSS metric supplies a numeric score.'
+$relDoc = New-OracleProductCorrection '2026-11-20T20:00:00Z' 'DEPLOYMENT' 9.7
+$relationships = @(
+    @{category='installed_on';product_reference='BUILD';relates_to_product_reference='JAVA';full_product_name=@{product_id='DEPLOYMENT';name='Deployment'}}
+    @{category='installed_with';product_reference='MYSQL-84';relates_to_product_reference='JAVA';full_product_name=@{product_id='BUILD';name='Build'}}
+)
+$relDoc.product_tree | Add-Member -NotePropertyName relationships -NotePropertyValue $relationships
+$relResult = Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchRevisionFeed -FetchJson { $relDoc } -TrackedRecordIds $trackedIds
+Assert-OracleTest ($relResult.Items.Count -eq 1 -and $relResult.Items[0].CvssScores.Count -eq 1 -and $relResult.Items[0].CvssScores[0].Score -eq 9.7) 'A valid forward reference to a MySQL product relationship must retain the deployment score.'
+$relationships[1].product_reference = 'DEPLOYMENT'
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchRevisionFeed -FetchJson { $relDoc } -TrackedRecordIds $trackedIds } 'product relationship'
+$malformed = New-OracleTestDocument
+$malformed.vulnerabilities = [pscustomobject]@{ error = 'temporary' }
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchRevisionFeed -FetchJson { $malformed } } 'vulnerability records'
+$malformed.vulnerabilities = @([pscustomobject]@{})
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchRevisionFeed -FetchJson { $malformed } } 'vulnerability record'
+$malformed.vulnerabilities = @()
+Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchRevisionFeed -FetchJson { $malformed } -TrackedRecordIds $trackedIds } 'vulnerability records'
 $first.product_tree = $null
 Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchText -FetchJson $fetchJson } 'product_tree'
 $blockedRss = '<rss version="2.0"><channel><item><link>https://www.oracle.com.invalid/suspicious.json</link></item></channel></rss>'

@@ -21,9 +21,26 @@ function New-NotifyEvent {
     return [ordered]@{
         ChangeType = $ChangeType; ChangeKind = 'Fixture'; ChangeReasons = $Reasons; NeedsReview = $NeedsReview
         ObservedAt = '2026-12-04T00:00:00Z'; Source = $Source; RecordId = $RecordId; RecordType = $RecordType
-        CveIds = $CveIds; Title = $Title; Severity = $Severity; MaxCvss = $MaxCvss; Products = $Products
+        CveIds = $CveIds; Title = $Title; Severity = $Severity; SeverityScope = $RecordType; MaxCvss = $MaxCvss; Products = $Products
+        ObservationStatus = 'Observed'
         MeetsThreshold = $MeetsThreshold; Url = $Url
     }
+}
+
+function Write-NotifyCheckpoint {
+    param([string]$Directory, [object[]]$Events)
+    [void][IO.Directory]::CreateDirectory($Directory)
+    $path = Join-Path $Directory 'state.json'
+    $state = @{SchemaVersion=2; Sources=@{}}
+    if ([IO.File]::Exists($path)) { $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path))) }
+    foreach ($event in $Events) {
+        if (-not $state.Sources.ContainsKey($event.Source)) { $state.Sources[$event.Source] = @{BootstrapSinceUtc=$event.ObservedAt; LastSuccessUtc=$event.ObservedAt; Seen=@{}} }
+        $stored = ConvertTo-CWHashtable $event
+        $stored.ContentFingerprintData = @{}
+        if ($event.Source -eq 'CISAKEV') { $stored.ContentFingerprintData = @{ ShortDescription=$null; KnownRansomwareCampaignUse=$null } }
+        $state.Sources[$event.Source].Seen[$event.RecordId] = @{ Present=($event.ChangeType -ne 'NoLongerListed'); Record=$stored; Hash=(Get-CWValueHash $stored); LastSeenUtc=$event.ObservedAt }
+    }
+    Write-CWAtomicText $path (ConvertTo-Json $state -Depth 20)
 }
 
 function Write-NotifyRun {
@@ -31,9 +48,11 @@ function Write-NotifyRun {
     param([string]$Directory, [string]$RunId, [object[]]$Events, $Report)
     $runDirectory = Join-Path (Join-Path $Directory 'runs') $RunId
     [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
-    $payload = [ordered]@{ SchemaVersion = 2; RunId = $RunId; Items = @($Events) }
+    Write-NotifyCheckpoint $Directory $Events
+    $payload = [ordered]@{ SchemaVersion = 2; EvidenceVersion = 2; RunId = $RunId; Items = @($Events) }
     Write-CWAtomicText (Join-Path $runDirectory 'candidates.json') (ConvertTo-Json -InputObject $payload -Depth 20)
-    if ($null -ne $Report) { Write-CWAtomicText (Join-Path $runDirectory 'status.json') (ConvertTo-Json -InputObject $Report -Depth 20) }
+    if ($null -eq $Report) { $Report = New-NotifyReport $RunId }
+    Write-CWAtomicText (Join-Path $runDirectory 'status.json') (ConvertTo-Json -InputObject $Report -Depth 20)
 }
 
 function New-NotifyReport {
@@ -61,6 +80,165 @@ $previousWebhook = $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL
 try {
     [IO.Directory]::CreateDirectory($temp) | Out-Null
 
+    # Genuine fresh snapshots: baseline records are checkpointed without
+    # creating review entries or candidate notifications.
+    & {
+        $out = Join-Path $temp 'fresh-snapshots'
+        $now = [DateTimeOffset]'2026-12-04T00:00:00Z'
+        function New-SourceRecord($source, $id, $product, $score) {
+            $scores = @()
+            if ($null -ne $score) { $scores = @(@{Score=$score; Version='3.1'; Source=$source}) }
+            $details = @{}
+            if ($source -eq 'CISAKEV') { $details = @{ KnownRansomwareCampaignUse=$null; ShortDescription=$null } }
+            [pscustomobject]@{ Source=$source; RecordId=$id; RecordType='CVE'; CveIds=@($id); Products=@($product); CvssScores=$scores
+                Severity=''; SeverityScope='CVE'; Title=$id; Url=('https://example.invalid/' + $source + '/' + $id)
+                PublishedAt='2026-01-01T00:00:00Z'; UpdatedAt=$null; ContentFingerprintData=$details }
+        }
+        $a = 'CVE-2026-81001'; $b = 'CVE-2026-81002'; $c = 'CVE-2026-81003'
+        $kevA = New-SourceRecord CISAKEV $a Component $null
+        $kevB = New-SourceRecord CISAKEV $b Component $null
+        $kevC = New-SourceRecord CISAKEV $c Component $null
+        $unchangedKev = New-SourceRecord CISAKEV 'CVE-2026-81004' Component $null
+        $rhel = 'Red Hat Enterprise Linux 9'
+        $vendorA = New-SourceRecord RedHat $a $rhel 9.8
+        $vendorB = New-SourceRecord RedHat $b $rhel 9.8
+        $vendorC = New-SourceRecord RedHat $c 'Other Linux' 9.8
+        $rows = @{ CISAKEV=@($kevA,$kevC,$unchangedKev); RedHat=@($vendorB,$vendorC) }
+        $fetch = [ordered]@{
+            CISAKEV={ [pscustomobject]@{Source='CISAKEV'; Mode='Snapshot'; Items=$rows.CISAKEV} }.GetNewClosure()
+            RedHat={ [pscustomobject]@{Source='RedHat'; Mode='Snapshot'; Items=$rows.RedHat} }.GetNewClosure()
+        }
+        $initial = Invoke-CriticalWatch $out $fetch $now
+        Assert-Notify ($initial.ExitCode -eq 0 -and $initial.CandidateCount -eq 0 -and (Read-CWReviewState $out).Records.Count -eq 0 -and @(Get-CWNotificationItems $out $initial.RunId $config).Count -eq 0) 'A fresh backlog creates no initial alerts.'
+        $rows.CISAKEV = @($kevA,$kevB,$kevC,$unchangedKev)
+        $rows.RedHat = @($vendorA,$vendorB,(New-SourceRecord RedHat $c $rhel 7.5))
+        $update = Invoke-CriticalWatch $out $fetch $now.AddHours(12)
+        $items = @(Get-CWNotificationItems $out $update.RunId $config)
+        Assert-Notify ($update.ExitCode -eq 0 -and @($items | Where-Object { $_.Sources -contains 'CISAKEV' -and $_.Targets -contains 'RHEL' }).Count -eq 3) ('A fresh baseline supplies KEV and vendor evidence for three updates. Selected: ' + (@($items.Key) -join ', ') + '. Source errors: ' + (@($update.Sources.Error) -join '; '))
+        $rows.CISAKEV = @($unchangedKev)
+        $withdrawal = Invoke-CriticalWatch $out $fetch $now.AddDays(1)
+        $replay = @(Get-CWNotificationItems $out $update.RunId $config)
+        Assert-Notify ($withdrawal.ExitCode -eq 0 -and $replay.Count -eq 1 -and $replay[0].Label -eq $a -and $replay[0].Sources -notcontains 'CISAKEV') 'After confirmed withdrawal, a delayed run cannot revive either a baseline-only or reviewed KEV membership.'
+    }
+
+    # KEV can list an upstream component after a monitored vendor has reported the CVE.
+    $kevDirectory = Join-Path $temp 'upstream-component'
+    $cve = 'CVE-2026-90001'
+    $prior = New-NotifyEvent -Source RedHat -RecordId $cve -CveIds $cve -Products 'Red Hat Enterprise Linux 9'
+    $prior.CvssScores = @(@{Score=8.1;Version='3.1';Source='Red Hat'})
+    $upstream = New-NotifyEvent -Source CISAKEV -RecordId $cve -CveIds $cve -Products 'Component X'
+    Write-NotifyRun $kevDirectory 'R02' @($upstream)
+    Write-NotifyCheckpoint $kevDirectory @($prior)
+    $matched = @(Get-CWNotificationItems -Directory $kevDirectory -RunIds 'R02' -Config $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Targets -contains 'RHEL') 'Current evidence for this CVE must match a KEV addition to the watched vendor.'
+    $prior.ChangeType = 'NoLongerListed'
+    Write-NotifyCheckpoint $kevDirectory @($prior)
+    Assert-Notify (@(Get-CWNotificationItems -Directory $kevDirectory -RunIds 'R02' -Config $config).Count -eq 0) 'Withdrawn vendor evidence must not match an upstream KEV entry.'
+
+    $prior.ChangeType = 'Reappeared'
+    $directKev = New-NotifyEvent -Source CISAKEV -RecordId $cve -CveIds $cve -Products 'MySQL Server'
+    Write-NotifyCheckpoint $kevDirectory @($prior)
+    Write-NotifyRun $kevDirectory 'R03' @($directKev)
+    $matched = @(Get-CWNotificationItems $kevDirectory 'R03' $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Targets -contains 'MySQL' -and $matched[0].Targets -contains 'RHEL') 'A direct KEV product match must not hide a second currently affected vendor target.'
+    $vendorChange = New-NotifyEvent -Source RedHat -RecordId $cve -CveIds $cve -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux' -ChangeType Updated -Reasons 'ScoreChanged'
+    Write-NotifyRun $kevDirectory 'R04' @($vendorChange)
+    $matched = @(Get-CWNotificationItems $kevDirectory 'R04' $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Sources -contains 'CISAKEV' -and $matched[0].Sources -contains 'RedHat') 'An actionable watched vendor revision of a previously listed KEV CVE retains its active exploitation evidence.'
+    $kevRemoved = New-NotifyEvent -Source CISAKEV -RecordId $cve -CveIds $cve -ChangeType NoLongerListed -Reasons 'CandidateNoLongerListed'
+    $kevRemoved.ObservationStatus = 'NotInLatestCandidateSnapshot'
+    $multi = New-NotifyEvent -Source AmazonLinux2023 -RecordId 'ALAS-2026-MULTI' -CveIds @($cve,'CVE-2026-99888') -RecordType Advisory -Severity Critical
+    $metadata = New-NotifyEvent -Source RedHat -RecordId $cve -CveIds $cve -Products 'Red Hat Enterprise Linux' -ChangeType Updated -Reasons 'TimestampOnly' -NeedsReview $false
+    Write-NotifyRun $kevDirectory 'R05' @($multi, $metadata)
+    $matched = @(Get-CWNotificationItems $kevDirectory 'R05' $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Label -eq 'ALAS-2026-MULTI' -and $matched[0].Sources -notcontains 'CISAKEV') 'An active KEV neither promotes metadata to an alert nor labels every CVE in a multi-CVE advisory.'
+    Write-NotifyRun $kevDirectory 'R06' @($kevRemoved)
+    $matched = @(Get-CWNotificationItems $kevDirectory @('R04','R06') $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Sources -notcontains 'CISAKEV') 'A pending KEV delisting overrides older ledger evidence during a retry.'
+    $matched = @(Get-CWNotificationItems $kevDirectory 'R04' $config)
+    Assert-Notify ($matched[0].Sources -notcontains 'CISAKEV') 'A previously withdrawn KEV membership is not an active exploitation label on later vendor changes.'
+    $prior.ChangeType = 'NoLongerListed'
+    $multi.ChangeType = 'NoLongerListed'
+    $oracleWithdrawal = New-NotifyEvent -Source OracleMySQL -RecordId ('cpu/' + $cve) -CveIds $cve -ChangeType Updated -Reasons 'AffectedProductsChanged' -MeetsThreshold $false
+    $oracleWithdrawal.CvssScores = @()
+    Write-NotifyCheckpoint $kevDirectory @($upstream,$prior,$multi,$oracleWithdrawal)
+    Assert-Notify (@(Get-CWNotificationItems $kevDirectory 'R02' $config).Count -eq 0) 'An upstream KEV must not gain MySQL scope from a revised Oracle record with no remaining affected MySQL products.'
+
+    # A failed post followed by a metadata edit preserves an unsent meaningful
+    # change and shows current evidence. Exercise the shared selection and replay.
+    $revisionDirectory = Join-Path $temp 'revisions'
+    $kevRevision = New-NotifyEvent -Source CISAKEV -RecordId $cve -CveIds $cve -Products 'MySQL Server' -ChangeType Updated -Reasons 'RansomwareUseChanged'
+    $criticalId = 'CVE-2026-90002'
+    $critical = New-NotifyEvent -Source RedHat -RecordId $criticalId -CveIds $criticalId -Products 'Red Hat Enterprise Linux' -ChangeType Updated -Reasons 'BecameCritical' -Severity Critical -MaxCvss 8.5
+    $reappeared = New-NotifyEvent -Source AmazonLinux2023 -RecordId 'ALAS2023-2026-9001' -RecordType Advisory -ChangeType Reappeared -Reasons 'Reappeared' -Severity Critical
+    Write-NotifyRun $revisionDirectory 'R01' @($kevRevision, $critical, $reappeared)
+    Assert-Notify (@(Get-CWNotificationItems $revisionDirectory 'R01' $config).Count -eq 3) 'A changed KEV ransomware assessment, newly Critical low-score CVE, and reappearing advisory all qualify.'
+    $fixture.FailSend = $true
+    $failedRevision = Invoke-CWNotification $revisionDirectory (New-NotifyReport 'R01') $config $send
+    $fixture.FailSend = $false
+    Assert-Notify ($failedRevision.Status -eq 'Failed') 'The three eligible revisions remain pending after a transport failure.'
+    $kevMetadata = New-NotifyEvent -Source CISAKEV -RecordId $cve -CveIds $cve -Products 'MySQL Server' -ChangeType Updated -Reasons 'ChangeContentUnconfirmed' -Title 'latest KEV description'
+    $retired = New-NotifyEvent -Source AmazonLinux2023 -RecordId 'ALAS2023-2026-9001' -RecordType Advisory -ChangeType NoLongerListed -Reasons 'CandidateNoLongerListed' -Severity Critical
+    Write-NotifyRun $revisionDirectory 'R02' @($kevMetadata, $retired)
+    $retried = Invoke-CWNotification $revisionDirectory (New-NotifyReport 'R02') $config $send
+    $revisionCard = $sent[$sent.Count - 1]
+    Assert-Notify ($retried.Status -eq 'Sent' -and $retried.Items -eq 2 -and $revisionCard.Contains('latest KEV description') -and $revisionCard.Contains((Get-CWReasonText @('RansomwareUseChanged'))) -and $revisionCard.Contains($criticalId) -and -not $revisionCard.Contains('ALAS2023-2026-9001')) 'Retry keeps the actionable reasons, reads latest metadata and withdraws a subsequently delisted advisory.'
+    Assert-Notify ((Invoke-CWNotification $revisionDirectory (New-NotifyReport 'R02') $config $send).Status -eq 'NothingToSend') 'Re-reading successfully delivered revisions cannot duplicate them.'
+    $sent.Clear()
+
+    $associationDirectory = Join-Path $temp 'new-kev-association'
+    Write-NotifyCheckpoint $associationDirectory @($upstream)
+    $lowUpdate = New-NotifyEvent -Source RedHat -RecordId $cve -CveIds $cve -Products 'Red Hat Enterprise Linux 9' -MaxCvss 7.5 -MeetsThreshold $false -ChangeType Updated -Reasons 'AffectedProductsChanged'
+    $lowUpdate.PreviousAssociation = @{ CveIds = @($cve); Products = @('Other Linux'); ObservationStatus = 'Observed' }
+    Write-NotifyRun $associationDirectory 'A01' @($lowUpdate)
+    $matched = @(Get-CWNotificationItems $associationDirectory 'A01' $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Targets -contains 'RHEL' -and $matched[0].Sources -contains 'CISAKEV' -and $matched[0].MaxCvss -eq 7.5) 'A proven new watched association of an active KEV qualifies at the actual vendor score.'
+    $fixture.FailSend = $true
+    $attempt = Invoke-CWNotification $associationDirectory (New-NotifyReport 'A01') $config $send
+    $fixture.FailSend = $false
+    Assert-Notify ($attempt.Status -eq 'Failed') 'The association is initially undelivered.'
+    $laterMetadata = New-NotifyEvent -Source RedHat -RecordId $cve -CveIds $cve -Products 'Red Hat Enterprise Linux 9' -MaxCvss 7.5 -MeetsThreshold $false -ChangeType Updated -NeedsReview $false -Reasons 'TimestampOnly'
+    Write-NotifyRun $associationDirectory 'A02' @($laterMetadata)
+    $attempt = Invoke-CWNotification $associationDirectory (New-NotifyReport 'A02') $config $send
+    Assert-Notify ($attempt.Status -eq 'Sent' -and $attempt.Items -eq 1 -and $sent[$sent.Count-1].Contains('悪用確認（CISA KEV）')) 'A subsequent metadata update retains the pending new association for retry.'
+    Assert-Notify ((Invoke-CWNotification $associationDirectory (New-NotifyReport 'A02') $config $send).Status -eq 'NothingToSend') 'An already delivered association is not posted twice.'
+    $sent.Clear()
+    $lowUpdate.PreviousAssociation.Products = @('Red Hat Enterprise Linux 8')
+    Write-NotifyRun $associationDirectory 'A03' @($lowUpdate)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A03' $config).Count -eq 0) 'A change between versions of the same watched product is not a newly watched association.'
+    $lowUpdate.PreviousAssociation.CveIds = @('CVE-2026-99999')
+    Write-NotifyRun $associationDirectory 'A04' @($lowUpdate)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A04' $config).Count -eq 1) 'An explicitly added CVE association qualifies even if the named product stays the same.'
+    $lowUpdate.Remove('PreviousAssociation')
+    Write-NotifyRun $associationDirectory 'A05' @($lowUpdate)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A05' $config).Count -eq 0) 'An event without evidence of a new association must not trigger a low-score notification.'
+    $lowUpdate.Products = @('Other Linux')
+    Write-NotifyRun $associationDirectory 'A06' @($lowUpdate)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory @('A01','A06') $config).Count -eq 0) 'A withdrawn product association cancels a pending alert.'
+    Write-NotifyRun $associationDirectory 'A07' @($kevRemoved)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory @('A01','A07') $config).Count -eq 0) 'A subsequently delisted KEV cannot qualify its pending low-score vendor association.'
+    $allScope = Get-CWNotifyDefaultConfig
+    $allScope.Scope = 'All'
+    $allScope.Targets = @()
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A01' $allScope).Count -eq 0) 'All scope must not elevate low-score vendor changes without a newly matched configured target.'
+    $otherVendor = New-NotifyEvent -Source NVD -RecordId $cve -CveIds $cve -Products 'cpe:2.3:o:redhat:enterprise_linux:9:*' -MeetsThreshold $false -ChangeType Updated -Reasons 'AffectedProductsChanged'
+    $otherVendor.CvssScores = @()
+    $otherVendor.PreviousAssociation = @{ CveIds = @($cve); Products = @(); ObservationStatus = 'Observed' }
+    Write-NotifyCheckpoint $associationDirectory @($upstream,$laterMetadata,$otherVendor)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A01' $config).Count -eq 0) 'A target already known from another vendor is not a newly watched association.'
+    Write-NotifyRun $associationDirectory 'A08' @($otherVendor)
+    $matched = @(Get-CWNotificationItems $associationDirectory @('A01','A08') $config)
+    Assert-Notify ($matched.Count -eq 1 -and $matched[0].Sources -contains 'RedHat' -and $matched[0].Sources -contains 'NVD') 'Simultaneous first associations from two sources coalesce and do not suppress each other.'
+    $otherVendor.ChangeType = 'NoLongerListed'
+    $withdrawnVendor = New-NotifyEvent -Source RedHat -RecordId $cve -CveIds $cve -Products 'Other Linux' -MeetsThreshold $false -ChangeType Updated -Reasons 'AffectedProductsChanged'
+    $withdrawnVendor.ObservedAt = '2026-12-05T00:00:00Z'
+    $withdrawnVendor.CvssScores = @()
+    Write-NotifyCheckpoint $associationDirectory @($otherVendor,$withdrawnVendor)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A01' $config).Count -eq 0) 'A delayed single-run replay cannot revive a KEV vendor association already withdrawn in newer ledger evidence.'
+    $directRhelKev = New-NotifyEvent -Source CISAKEV -RecordId $cve -CveIds $cve -Products 'Red Hat Enterprise Linux'
+    Write-NotifyCheckpoint $associationDirectory @($directRhelKev,$laterMetadata)
+    Assert-Notify (@(Get-CWNotificationItems $associationDirectory 'A01' $config).Count -eq 0) 'A product already named by KEV is not a newly watched association.'
+
     # The report time reads the same whether it is ISO text (collector) or a DateTime
     # (PowerShell 7 ConvertFrom-Json of status.json); it must not shift by the UTC offset.
     $moment = [DateTimeOffset]'2026-12-03T14:44:35Z'
@@ -71,8 +249,18 @@ try {
 
     # Shipped config equals the built-in defaults.
     $defaults = Get-CWNotifyDefaultConfig
+    $sourceConfigPath = Join-Path $temp 'kev-target.json'
+    Write-CWAtomicText $sourceConfigPath '{"Targets":[{"Name":"KEV","Sources":["CISAKEV"]}]}'
+    $kevConfig = Read-CWNotifyConfig -Path $sourceConfigPath
+    Assert-Notify (@(Get-CWWatchTargetNames $upstream $kevConfig) -contains 'KEV') 'CISAKEV must be accepted as an explicit source in local notification configuration.'
     Assert-Notify ((@($config.Targets | ForEach-Object Name) -join ',') -eq (@($defaults.Targets | ForEach-Object Name) -join ',') -and $config.Scope -eq 'WatchedProducts') 'The shipped notify.json must match the built-in defaults.'
-    Assert-Notify ((Read-CWNotifyConfig -Path (Join-Path $temp 'missing.json')).Scope -eq 'WatchedProducts') 'A missing config uses the defaults.'
+    Assert-Notify ((Read-CWNotifyConfig).Scope -eq 'WatchedProducts') 'Omitting the config path uses the built-in defaults.'
+    $failed = $false
+    try { Read-CWNotifyConfig -Path (Join-Path $temp 'missing.json') | Out-Null } catch { $failed = $true }
+    Assert-Notify $failed 'An explicitly selected missing config must fail.'
+    Push-Location -LiteralPath $temp
+    try { Assert-Notify ((Read-CWNotifyConfig -Path '.\kev-target.json').Targets[0].Name -eq 'KEV') 'Relative config paths use the calling PowerShell location.' }
+    finally { Pop-Location }
 
     # A local override (not tracked by Git) replaces the shipped file; omitted fields take the defaults.
     $install = Join-Path $temp 'install'
@@ -88,7 +276,10 @@ try {
         '{"Targets":[{"Name":"X","Sources":[],"ProductPatterns":["("]}]}',
         '{"Targets":[{"Name":"X","Sources":["Unknown"],"ProductPatterns":[]}]}',
         '{"Scope":"Some"}',
-        '{"MaxItemsPerMessage":0}'
+        '{"MaxItemsPerMessage":0}',
+        'null', '[]', '[{"Scope":"All"}]', 'true', '{"Scpoe":"All"}', '{"Scope":null}',
+        '{"Targets":[]}', '{"Targets":[{"Name":"typo","ProductPaterns":["MySQL"]}]}',
+        '{"Targets":[{"Name":"typo","ProductPatterns":[{}]}]}'
     )) {
         $badPath = Join-Path $temp 'bad.json'
         [IO.File]::WriteAllText($badPath, $bad)
@@ -161,43 +352,26 @@ try {
     $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R07' @{ NVD = 'Success'; RedHat = 'Success' }) -Config $config -Send $send
     Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count - 1].Contains('取得が復旧') -and $sent[$sent.Count - 1].Contains('CVE-2026-92003') -and @($result.RecoveredSources) -contains 'RedHat') 'Recovery is sent together with new items.'
 
-    # Upgrade a real schema-1 shape: the old format tracked handled runs and told
-    # failures, but had no independent record of source processing.
-    $legacyDir = Join-Path $temp 'legacy-state'
-    $legacyPath = Join-Path $legacyDir 'notify-state.json'
-    $oldCve = 'CVE-2026-98101'
-    $newCve = 'CVE-2026-98102'
-    $oldFailure = New-NotifyReport 'M01' @{ NVD = 'Failed' }
-    Write-NotifyRun $legacyDir 'M01' @(New-NotifyEvent -Source RedHat -RecordId $oldCve -CveIds $oldCve -Products 'Red Hat Enterprise Linux' -MaxCvss 9.8) $oldFailure
-    # A handled source report must never be read again, even if its archive is damaged.
-    [IO.File]::WriteAllText((Join-Path $legacyDir 'runs/M01/status.json'), '{')
-    $legacyJson = '{"SchemaVersion":1,"CreatedAtUtc":"2026-12-04T00:00:00Z","HandledRuns":{"M01":{"Mode":"Sent","HandledAtUtc":"2026-12-04T00:00:00Z"}},"LastFailedSources":["NVD"]}'
-    [IO.File]::WriteAllText($legacyPath, $legacyJson)
-    $pendingReport = New-NotifyReport 'M02' @{ NVD = 'Failed' }
-    Write-NotifyRun $legacyDir 'M02' @(New-NotifyEvent -Source RedHat -RecordId $newCve -CveIds $newCve -Products 'Red Hat Enterprise Linux' -MaxCvss 9.8) $pendingReport
-    $partial = New-NotifyReport 'M03' @{ RedHat = 'Success' }
-    Write-NotifyRun $legacyDir 'M03' @() $partial
+    # Missing required fields must not invent a cursor or rewrite the old ledger.
+    $oldDirectory = Join-Path $temp 'incompatible-notify'
+    Write-NotifyRun $oldDirectory 'M01' @()
+    $oldPath = Join-Path $oldDirectory 'notify-state.json'
+    $oldText = '{"SchemaVersion":1,"CreatedAtUtc":"2026-12-04T00:00:00Z","HandledRuns":{},"LastFailedSources":[]}'
+    [IO.File]::WriteAllText($oldPath, $oldText)
     $sentBefore = $sent.Count
-    $result = Invoke-CWNotification -Directory $legacyDir -Report $partial -Config $config -Send $send
-    $saved = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($legacyPath)))
-    $card = $sent[$sent.Count - 1]
-    Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 1 -and $sent.Count -eq $sentBefore + 1 -and $card.Contains($newCve) -and -not $card.Contains($oldCve)) 'Only the pending CVE may be sent when a legacy file is first upgraded.'
-    Assert-Notify (-not $result.SourceHeldRunId -and $saved.SourceRuns.ContainsKey('M01') -and $saved.SourceRuns.ContainsKey('M02') -and $saved.SourceRuns.ContainsKey('M03') -and $saved.HandledRuns.M01.Mode -eq 'Sent') 'Both the migrated and new source positions must be persisted without rereading the handled archive.'
-    Assert-Notify ($saved.SourceFailures.ContainsKey('NVD') -and $null -eq $saved.SourceFailures.NVD.Since -and @($saved.LastFailedSources) -contains 'NVD') 'An omitted source keeps its migrated failure without inventing a start time.'
+    $failed = $false
+    try { Invoke-CWNotification $oldDirectory (New-NotifyReport 'M01') $config $send | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-state.json*' }
+    Assert-Notify ($failed -and $sentBefore -eq $sent.Count -and [IO.File]::ReadAllText($oldPath) -ceq $oldText) 'An incompatible notification ledger must stop the run before posting and remain intact.'
+    $failed = $false
+    try { Initialize-CWNotifyStart $oldDirectory 'M02' | Out-Null } catch { $failed = $true }
+    Assert-Notify $failed 'Startup must reject an incompatible existing marker before collection.'
 
-    $sentBefore = $sent.Count
-    $result = Invoke-CWNotification -Directory $legacyDir -Report $partial -Config $config -Send $send
-    Assert-Notify ($result.Status -eq 'NothingToSend' -and $sent.Count -eq $sentBefore) 'Reloading the migrated file must not repeat the CVE or the ongoing failure.'
-    $recovery = New-NotifyReport 'M04' @{ NVD = 'Success' }
-    Write-NotifyRun $legacyDir 'M04' @() $recovery
-    $result = Invoke-CWNotification -Directory $legacyDir -Report $recovery -Config $config -Send $send
-    Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 0 -and @($result.RecoveredSources) -contains 'NVD' -and $sent.Count -eq $sentBefore + 1) 'The recovery of the migrated NVD failure must be sent once.'
-    $card = $sent[$sent.Count - 1]
-    Assert-Notify (-not $card.Contains($newCve) -and -not $card.Contains($oldCve) -and $card.Contains('取得が復旧')) 'The recovery card must not repeat already handled CVEs.'
-    $saved = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($legacyPath)))
-    Assert-Notify ($saved.SourceRuns.ContainsKey('M03') -and $saved.SourceRuns.ContainsKey('M04') -and $saved.SourceFailures.Count -eq 0 -and @($saved.LastFailedSources).Count -eq 0) 'Persist both source positions and clear the recovered failure.'
-    $result = Invoke-CWNotification -Directory $legacyDir -Report $recovery -Config $config -Send $send
-    Assert-Notify ($result.Status -eq 'NothingToSend' -and $sent.Count -eq $sentBefore + 1) 'Reloading the migrated state must not send either event twice.'
+    $incomplete = Join-Path $temp 'missing-checkpoint'
+    Write-NotifyRun $incomplete 'M02' @($upstream)
+    [IO.File]::Delete((Join-Path $incomplete 'state.json'))
+    $failed = $false
+    try { Get-CWNotificationItems $incomplete 'M02' $config | Out-Null } catch { $failed = $true }
+    Assert-Notify $failed 'A committed run cannot resolve current source evidence from an absent checkpoint.'
 
     # A source failure whose Teams post failed is still told when the next run leaves
     # that source out, and only once.
@@ -246,7 +420,7 @@ try {
     Assert-Notify ($result.Status -eq 'NothingToSend' -and $sent.Count -eq $sentBefore + 1) 'The told failure and recovery are not repeated.'
 
     # NotifySourceFailures=false keeps source failures out of the decision and the card.
-    $quiet = Read-CWNotifyConfig -Path (Join-Path $temp 'missing.json')
+    $quiet = Read-CWNotifyConfig
     $quiet.NotifySourceFailures = $false
     foreach ($case in @(@{ Name = 'quiet'; Config = $quiet; Shown = $false }, @{ Name = 'loud'; Config = $config; Shown = $true })) {
         $caseDirectory = Join-Path $temp ('failures-' + $case.Name)
@@ -383,13 +557,13 @@ try {
     $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R08') -Config $config -Send $send
     $last = $sent[$sent.Count - 1]
     Assert-Notify ($result.Items -eq 60 -and $result.Shown -eq 20 -and $last.Contains('ほか 40件')) 'Only MaxItemsPerMessage items are shown and the rest are counted.'
-    $wide = Read-CWNotifyConfig -Path (Join-Path $temp 'missing.json')
+    $wide = Read-CWNotifyConfig
     $wide.MaxItemsPerMessage = 50
     $large = New-CWTeamsMessage -Items @(Get-CWNotificationItems -Directory $directory -RunIds @('R08') -Config $wide) -Report (New-NotifyReport 'R08') -Config $wide
     Assert-Notify ([Text.Encoding]::UTF8.GetByteCount($large.Json) -le 24000 -and $large.Shown -lt 50 -and $large.Shown -ge 1) 'A message that would exceed the Teams size limit shows fewer items.'
 
     # Scope All includes candidates outside the watched products.
-    $all = Read-CWNotifyConfig -Path (Join-Path $temp 'missing.json')
+    $all = Read-CWNotifyConfig
     $all.Scope = 'All'
     $everything = @(Get-CWNotificationItems -Directory $directory -RunIds @('R01') -Config $all)
     Assert-Notify (@($everything | Where-Object Key -eq 'CVE-2026-91001').Count -eq 1 -and @($everything | Where-Object Key -eq 'CVE-2026-91003').Count -eq 1) 'Scope All includes unwatched products.'
@@ -401,6 +575,85 @@ try {
     $failed = $false
     try { Invoke-CWNotification -Directory $damaged -Report (New-NotifyReport 'R01') -Config $config -Send $send | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-state.json*' }
     Assert-Notify ($failed -and ([IO.File]::ReadAllText((Join-Path $damaged 'notify-state.json')) -eq '{"SchemaVersion":9}')) 'A damaged notify-state.json stops notification and is preserved.'
+
+    foreach ($field in @('CreatedAtUtc','StartRunId','PendingRunIds','HandledRuns','SourceRuns','SourceFailures','LastFailedSources','LastResult')) {
+        $invalid = New-CWNotifyState -StartRunId 'R01'
+        $invalid.Remove($field)
+        Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
+        $failed = $false
+        try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
+        Assert-Notify $failed ("A missing required $field must stop notification.")
+    }
+    foreach ($field in @('SourceRuns', 'SourceFailures', 'HandledRuns', 'LastFailedSources', 'PendingRunIds', 'StartRunId','LastResult')) {
+        $invalid = New-CWNotifyState -StartRunId 'R01'
+        $invalid[$field] = 12
+        Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
+        $failed = $false
+        try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
+        Assert-Notify $failed ("Invalid $field must stop notification.")
+    }
+    $invalid = New-CWNotifyState -StartRunId 'R01'
+    $invalid.HandledRuns['R01'] = @{ Mode = 'Failed' }
+    Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
+    $failed = $false
+    try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
+    Assert-Notify $failed 'A failed delivery cannot be accepted as a handled run.'
+    $invalid = New-CWNotifyState -StartRunId 'R01'
+    $invalid.LastResult = @{RunId='R01'; Status='Sent'}
+    Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
+    $failed = $false
+    try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
+    Assert-Notify $failed 'A purportedly sent result missing its attempt time and delivery counters is incomplete.'
+
+    $archive = Join-Path $temp 'archive'
+    $current = New-NotifyReport 'R03'
+    [void](Initialize-CWNotifyStart -Directory $archive -StartRunId 'R01')
+    Write-NotifyRun $archive 'R01' @()
+    [void][IO.Directory]::CreateDirectory((Join-Path $archive 'runs/R02'))
+    Write-NotifyRun $archive 'R03' @() $current
+    $candidatePath = Join-Path $archive 'runs/R01/candidates.json'
+    [IO.File]::Delete($candidatePath)
+    $noProducts = New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-5555'
+    $noProducts.Remove('Products')
+    $missingProductField = ConvertTo-Json @{SchemaVersion=2; EvidenceVersion=2; RunId='R01'; Items=@($noProducts)} -Depth 10
+    foreach ($case in @(
+        @{ Name='missing archive'; Content=$null; Error='*candidates.json*' }
+        @{ Name='empty object'; Content='{}'; Error='Invalid candidate archive:*' }
+        @{ Name='unsupported evidence version'; Content='{"SchemaVersion":2,"EvidenceVersion":1,"RunId":"R01","Items":[]}'; Error='Invalid candidate archive:*' }
+        @{ Name='invalid Items'; Content='{"SchemaVersion":2,"EvidenceVersion":2,"RunId":"R01","Items":{}}'; Error='Invalid candidate archive:*' }
+        @{ Name='wrong RunId'; Content='{"SchemaVersion":2,"EvidenceVersion":2,"RunId":"other","Items":[]}'; Error='Invalid candidate archive:*' }
+        @{ Name='invalid event'; Content='{"SchemaVersion":2,"EvidenceVersion":2,"RunId":"R01","Items":[{}]}'; Error='Invalid candidate in archive:*' }
+        @{ Name='missing Products'; Content=$missingProductField; Error='Invalid candidate Products in archive:*' }
+    )) {
+        if ($null -ne $case.Content) { [IO.File]::WriteAllText($candidatePath, $case.Content) }
+        $errorText = ''
+        try { Invoke-CWNotification $archive $current $config $send | Out-Null } catch { $errorText = $_.Exception.Message }
+        $saved = Read-CWNotifyState $archive
+        Assert-Notify ($errorText -like $case.Error -and -not $saved.HandledRuns.ContainsKey('R01') -and $saved.PendingRunIds -contains 'R01') ("Archive with " + $case.Name + " must fail its own check and remain pending. Actual error: " + $errorText)
+    }
+    Write-NotifyRun $archive 'R01' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-5555' -Products 'Red Hat Enterprise Linux')
+    $sourcePath = Join-Path $archive 'runs/R01/status.json'
+    [IO.File]::Delete($sourcePath)
+    $posted = $sent.Count
+    foreach ($content in @($null, '{"RunId":"R01"}', '{"RunId":"R01","StartedAt":"2026-12-04T00:00:00Z","Sources":[{"Source":"NVD","Status":"Bad"}]}', '{"RunId":"other","Sources":[{"Source":"NVD","Status":"Success"}]}')) {
+        if ($null -ne $content) { [IO.File]::WriteAllText($sourcePath, $content) }
+        $result = Invoke-CWNotification $archive $current $config $send
+        $saved = Read-CWNotifyState $archive
+        Assert-Notify ($result.Status -eq 'Failed' -and $result.ErrorStage -eq 'NotifyState' -and $result.SourceHeldRunId -eq 'R01' -and -not $saved.SourceRuns.ContainsKey('R01') -and $saved.HandledRuns.ContainsKey('R01') -and $sent.Count -eq ($posted + 1)) 'Unread source status stays pending while readable CVEs are delivered once.'
+    }
+    Write-CWAtomicText $sourcePath (ConvertTo-Json (New-NotifyReport 'R01') -Depth 10)
+    $result = Invoke-CWNotification $archive $current $config $send
+    $saved = Read-CWNotifyState $archive
+    Assert-Notify ($result.Status -eq 'NothingToSend' -and $saved.SourceRuns.ContainsKey('R01') -and -not $saved.HandledRuns.ContainsKey('R02') -and $sent.Count -eq ($posted + 1)) 'After repair replay resumes; a pre-commit orphan directory is never marked handled.'
+
+    & {
+        $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = $null
+        function Get-CWTeamsWebhookStorePath { return $archive }
+        Assert-Notify (Test-CWTeamsWebhookConfigured) 'A directory where the webhook file belongs is an unusable existing setting.'
+        $failed = $false
+        try { Get-CWTeamsWebhook | Out-Null } catch { $failed = $true }
+        Assert-Notify $failed 'An unreadable webhook path must fail instead of disabling Teams.'
+    }
 
     # Transport: UTF-8 body, 2xx accepted, errors never echo the webhook URL.
     $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = 'https://example.invalid/workflows/abc?sig=secret-signature'

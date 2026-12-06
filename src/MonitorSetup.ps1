@@ -151,6 +151,7 @@ function New-CWMonitorSetupOperations {
         TestOutputRead = { param($OutputDirectory) (Read-CWOperationRecords -OutputDirectory $OutputDirectory).Status }
         ReadConfig = { param($Path) if (Test-Path -LiteralPath $Path -PathType Leaf) { Read-CWMonitorConfig -Directory (Split-Path -Parent $Path) } }
         WriteConfig = { param($Path, $Text) [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path)); Write-CWAtomicText $Path $Text }
+        RemoveConfig = { param($Path) [IO.File]::Delete($Path) }
         RemoveSettingDirectory = { param($Path) if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force } }
         TestApp = { param($AppId) Test-CWNotificationApp -AppId $AppId }
         RegisterApp = { param($AppId, $DisplayName, $IconPath) Register-CWNotificationApp -AppId $AppId -DisplayName $DisplayName -IconPath $IconPath }
@@ -216,7 +217,13 @@ function Invoke-CWMonitorRegistration {
         # A repeated registration keeps its original start, so history is not re-judged.
         if ($existing -is [Collections.IDictionary] -and $existing['MonitorStartUtc']) { $config.MonitorStartUtc = [string]$existing['MonitorStartUtc'] }
         & $Operations.WriteConfig $Plan.ConfigPath (ConvertTo-Json -InputObject $config -Depth 4)
-        if ($null -eq $existing) { $rollback.Add(@{ Name = 'Config'; Undo = { & $Operations.RemoveSettingDirectory $Plan.SettingDirectory } }); $added.Add('Config') }
+        if ($null -eq $existing) {
+            $rollback.Add(@{ Name = 'Config'; Undo = { & $Operations.RemoveConfig $Plan.ConfigPath } })
+            $added.Add('Config')
+        }
+        else {
+            $rollback.Add(@{ Name = 'Config'; Undo = { & $Operations.WriteConfig $Plan.ConfigPath (ConvertTo-Json -InputObject $existing -Depth 4) } })
+        }
 
         $appExisted = [bool](& $Operations.TestApp $Plan.AppId)
         & $Operations.RegisterApp $Plan.AppId $Plan.DisplayName $Plan.IconPath
@@ -304,20 +311,20 @@ function Get-CWBatchStatus {
             default { $monitorTask = [string]$MonitorTaskSnapshot.Status }
         }
     }
-    $read = Read-CWMonitorLedger -Path (Join-Path $Directory 'ledger.json')
+    $read = Read-CWMonitorLedger -Path (Join-Path $Directory 'ledger.json') -SettingId $Config.SettingId
     $status = [ordered]@{
         SettingId = [string]$Config.SettingId; TaskPath = [string]$Config.TaskPath; OutputDirectory = [string]$Config.OutputDirectory
         TeamsRequired = [bool]$Config.TeamsRequired; MonitorTask = $monitorTask; LedgerStatus = $read.Status
         LastCheckUtc = $null; MinutesSinceCheck = $null; MonitorStale = $false; Overall = ''
-        Open = @(); Recovered = @(); Gaps = @(); PendingNotifications = 0; RecentNotifications = @(); LastError = $null
+        Open = @(); Recovered = @(); Gaps = @(); PendingNotifications = 0; AbandonedNotifications = 0; Undelivered = @(); RecentNotifications = @(); LastError = $null
     }
     $errorPath = Join-Path $Directory 'last-error.json'
-    if ([IO.File]::Exists($errorPath)) {
-        $lastError = $null
-        try { $lastError = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($errorPath))) } catch { $lastError = $null }
-        # The page reads both keys; an unreadable or partial file still shows as an error.
+    try {
+        $lastError = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($errorPath)))
         $status.LastError = Add-CWMonitorDefaults $lastError @{ Utc = $null; ErrorType = 'Unreadable' }
     }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { }
+    catch { $status.LastError = @{ Utc = $null; ErrorType = 'Unreadable' } }
     if ($read.Status -eq 'Ok') {
         $state = $read.Ledger.State
         $last = ConvertTo-CWMonitorTime $state.LastCheckUtc
@@ -336,14 +343,20 @@ function Get-CWBatchStatus {
         })
         $status.Gaps = @($state.Gaps | Where-Object { $_ -is [Collections.IDictionary] } | Select-Object -Last 10)
         $outbox = @($read.Ledger.Outbox)
-        $status.PendingNotifications = @($outbox | Where-Object { -not $_.Delivered }).Count
+        $status.Undelivered = @($outbox | Where-Object { -not $_.Delivered })
+        $status.PendingNotifications = $status.Undelivered.Count
+        $status.AbandonedNotifications = @($status.Undelivered | Where-Object { $_.Abandoned }).Count
         $status.RecentNotifications = @($outbox | Select-Object -Last 10)
     }
     $status.Overall = if ($read.Status -eq 'Corrupt') { Get-CWMonitorEpisodeLabel 'MonitorUnavailable' 'Ledger' }
-        elseif ($monitorTask -ne 'Enabled') { '監視停止（監視タスクが無効または未登録）' }
-        elseif ($read.Status -eq 'Missing') { '未確認（監視はまだ実行されていません）' }
+        elseif ($read.Status -eq 'Unreadable') { '監視不能（監視台帳を読み取れません）' }
+        elseif ($monitorTask -in @('Disabled', 'Missing')) { '監視停止（監視タスクが無効または未登録）' }
+        elseif ($monitorTask -ne 'Enabled') { '監視タスクの状態を取得できません' }
         elseif ($status.MonitorStale) { '監視の確認が止まっています（最終確認 ' + $status.MinutesSinceCheck + '分前）' }
+        elseif ($status.PendingNotifications -gt 0) { 'Windows通知に未配信があります（' + $status.PendingNotifications + '件）' }
         elseif (@($status.Open).Count -gt 0) { '障害あり（' + @($status.Open).Count + '件）' }
+        elseif ($status.LastError) { '監視処理でエラーが発生しました' }
+        elseif (-not $status.LastCheckUtc) { '未確認（監視はまだ実行されていません）' }
         else { '正常' }
     return [pscustomobject]$status
 }
@@ -374,7 +387,17 @@ function ConvertTo-CWBatchStatusHtml {
             [void]$builder.Append('<tr><th>' + (ConvertTo-CWHtmlText $row[0]) + '</th><td>' + (ConvertTo-CWHtmlText $row[1]) + '</td></tr>')
         }
         if ($status.LastError) { [void]$builder.Append('<tr><th>監視処理のエラー</th><td>' + (ConvertTo-CWHtmlText ((Format-CWMonitorTime $status.LastError.Utc) + ' ' + $status.LastError.ErrorType)) + '</td></tr>') }
-        [void]$builder.Append('</table><h3>継続中の障害</h3>')
+        [void]$builder.Append('</table>')
+        if ($status.PendingNotifications -gt 0) {
+            [void]$builder.Append('<h3>未配信のWindows通知</h3><ul>')
+            foreach ($item in $status.Undelivered) {
+                $deliveryState = if ($item.Abandoned) { '再試行終了' } else { '再試行待ち' }
+                $description = (@($item.Title) + @($item.Lines) + @($deliveryState, ($item.Attempts.ToString() + '回失敗'), $item.LastErrorType)) -join '　'
+                [void]$builder.Append('<li>' + (ConvertTo-CWHtmlText $description) + '</li>')
+            }
+            [void]$builder.Append('</ul>')
+        }
+        [void]$builder.Append('<h3>継続中の障害</h3>')
         if (@($status.Open).Count -eq 0) { [void]$builder.Append('<p>なし</p>') }
         else {
             [void]$builder.Append('<table><tr><th>内容</th><th>発生</th><th>最終確認</th><th>回数</th><th>状態</th></tr>')

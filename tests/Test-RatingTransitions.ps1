@@ -1,0 +1,93 @@
+﻿#Requires -Version 5.1
+$ErrorActionPreference='Stop'
+Set-StrictMode -Version 2.0
+foreach ($name in @('Core','Alas','Notify')) { . (Join-Path $PSScriptRoot ("../src/$name.ps1")) }
+
+function Assert-Rating($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
+
+$directory=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('cw-rating-'+[guid]::NewGuid().ToString('N')))).FullName
+$base=[DateTimeOffset]'2026-12-03T00:00:00Z'
+$recordId='ALAS2023-2026-3540'
+$cve='CVE-2026-99362'
+$config=Get-CWNotifyDefaultConfig
+$wire=@{Calls=0;Reject=$false;Severity='Important';Updated='2026-12-02'}
+$send={ param($Json) $wire.Calls++; if ($wire.Reject) { throw 'simulated receiver failure' } }
+$fetch={ param($Since,$Until,$TrackedRecordIds)
+    Get-AlasCandidates -TrackedRecordIds $TrackedRecordIds -FetchText {
+        if ($wire.Severity -eq 'Broken') { return '<table><tr><td>incomplete' }
+        return ("<table><tbody><tr><td>2026-12-02</td><td>{0}</td><td><a href='/AL2023/{1}.html'>{1}</a></td><td>{2}</td><td>kernel</td><td>{3}</td></tr></tbody></table>" -f $wire.Updated,$recordId,$wire.Severity,$cve)
+    }
+}
+function Invoke-RatingRun([int]$Hour) {
+    Invoke-CriticalWatch -OutputDirectory $directory -SourceFetchers ([ordered]@{AmazonLinux2023=$fetch}) -NowUtc $base.AddHours($Hour)
+}
+function Read-RatingFile([string]$Name) { ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $directory $Name))) }
+try {
+    $low=Invoke-RatingRun 0
+    Assert-Rating ($low.ExitCode -eq 0 -and $low.CandidateCount -eq 0) 'An initially Important advisory must stay outside the queue.'
+    $wire.Severity='Critical'
+    $high=Invoke-RatingRun 1
+    $delivery=Invoke-CWNotification $directory $high $config $send
+    Assert-Rating ($high.CandidateCount -eq 1 -and $delivery.Status -eq 'Sent' -and $delivery.Items -eq 1) 'An advisory that becomes Critical must be collected and notified.'
+    Set-CWReview -Directory $directory -Id $cve -Status '確認済み' -Note 'checked' | Out-Null
+
+    $wire.Severity='Important'
+    $drop=Invoke-RatingRun 2
+    $entry=(Read-RatingFile 'review-queue.json').Items[0]
+    $delivery=Invoke-CWNotification $directory $drop $config $send
+    Assert-Rating ($drop.CandidateCount -eq 1 -and $entry.ChangeReasons -contains 'NoLongerMeetsThreshold' -and -not $entry.MeetsThreshold -and $entry.Note -eq 'checked') 'The downgrade must reopen review with the current assessment and original note.'
+    Assert-Rating ($delivery.Status -eq 'NothingToSend' -and $wire.Calls -eq 1) 'A recorded downgrade must not send an urgent candidate.'
+
+    $wire.Severity='Broken'
+    $failed=Invoke-RatingRun 3
+    $entry=(Read-RatingFile 'review-queue.json').Items[0]
+    $checkpoint=(Read-RatingFile 'state.json').Sources.AmazonLinux2023.LastSuccessUtc
+    Assert-Rating ($failed.ExitCode -eq 2 -and [DateTimeOffset]$checkpoint -eq $base.AddHours(2) -and -not $entry.MeetsThreshold) 'A truncated update must not change the last confirmed assessment or success time.'
+
+    $wire.Severity='Critical'
+    $rise=Invoke-RatingRun 4
+    $entry=(Read-RatingFile 'review-queue.json').Items[0]
+    Assert-Rating ($rise.CandidateCount -eq 1 -and $entry.HasAdvisoryLevelCritical -and -not $entry.HasCveLevelCritical -and $entry.ChangeReasons -contains 'BecameCritical') 'A return to Critical must restore only the advisory-level rating and reopen review.'
+    $wire.Reject=$true
+    $delivery=Invoke-CWNotification $directory $rise $config $send
+    Assert-Rating ($delivery.Status -eq 'Failed' -and $delivery.Items -eq 1) 'A failed receiver must retain the unsent escalation.'
+    $wire.Reject=$false
+    $wire.Updated='2026-12-03'
+    $metadata=Invoke-RatingRun 5
+    Assert-Rating ((Read-RatingFile 'latest.json').Items[0].ChangeKind -eq 'MetadataOnly') 'A date-only edit must be recorded separately.'
+    $delivery=Invoke-CWNotification $directory $metadata $config $send
+    Assert-Rating ($delivery.Status -eq 'Sent' -and $delivery.Items -eq 1) 'A later date-only edit must not cancel the pending escalation.'
+    $again=Invoke-CWNotification $directory $metadata $config $send
+    Assert-Rating ($again.Status -eq 'NothingToSend' -and $wire.Calls -eq 3) 'An acknowledged escalation must not be posted again.'
+
+    $scoreDirectory=Join-Path $directory 'scores'
+    $metric=@{Version='3.1';Source='fixture';Score=8.9}
+    $item=@{RecordId=$cve;RecordType='CVE';CveIds=@($cve);Title='fixture';Severity='High';SeverityScope='CVE'
+        CvssScores=@($metric);Products=@('MySQL Server');Url='https://example.invalid/advisory'
+        PublishedAt='2026-12-02T12:00:00Z';UpdatedAt=$null;ContentFingerprintData=@{}}
+    $scoreSources=[ordered]@{NVD={ [pscustomobject]@{Items=@($item);Mode='Delta'} }}
+    $cases=@(
+        @{Score=8.9;Severity='High';Changes=0;Notify=0}
+        @{Score=9.0;Severity='High';Changes=1;Notify=1}
+        @{Score=8.9;Severity='Critical';Changes=1;Notify=1}
+        @{Score=8.9;Severity='High';Changes=1;Notify=0}
+        @{Score=9.0;Severity='Critical';Changes=1;Notify=1}
+        @{Score=9.0;Severity='High';Changes=1;Notify=1}
+        @{Score=9.0;Severity='High';Changes=0;Notify=0}
+    )
+    for ($i=0;$i -lt $cases.Count;$i++) {
+        $case=$cases[$i]
+        $metric.Score=$case.Score
+        $item.Severity=$case.Severity
+        $report=Invoke-CriticalWatch $scoreDirectory $scoreSources -NowUtc $base.AddHours($i)
+        $alerts=@(Get-CWNotificationItems $scoreDirectory @($report.RunId) $config)
+        Assert-Rating ($report.ExitCode -eq 0 -and $report.CandidateCount -eq $case.Changes -and $alerts.Count -eq $case.Notify) ("Unexpected change or notification at step $i, score "+$case.Score+', rating '+$case.Severity)
+    }
+    Write-Host 'PASS: advisory upgrades, tracked downgrades, malformed revision, re-escalation, failed send and metadata-only retry'
+}
+finally {
+    $resolved=(Resolve-Path -LiteralPath $directory).ProviderPath
+    if ([IO.Path]::GetDirectoryName($resolved) -eq [IO.Path]::GetTempPath().TrimEnd('\','/') -and [IO.Path]::GetFileName($resolved) -match '^cw-rating-[0-9a-f]{32}$') {
+        Remove-Item -LiteralPath $resolved -Recurse -Force
+    }
+}

@@ -23,6 +23,7 @@ function Invoke-WebRequest {
     $fixture = $null
     $contentType = 'application/json; charset=utf-8'
     switch ($Uri.Host) {
+        'raw.githubusercontent.com' { $fixture = 'cisa-kev.json' }
         'teams.example.invalid' {
             $teams.Posts++
             if ($teams.Mode -eq 'Reject') {
@@ -62,6 +63,10 @@ $scenarios = @(
     @{ Name = 'ConfigError'; Teams = 'Accept'; Arguments = $scheduled + @{ NotifyConfigPath = (Join-Path $OutputRoot 'invalid-notify.json') } }
     @{ Name = 'Aborted'; Teams = 'Accept'; Arguments = $scheduled }
     @{ Name = 'Manual'; Teams = 'Accept'; Arguments = @{ NoNotify = $true } }
+    @{ Name = 'ManualRecordFailure'; Teams = 'Accept'; Arguments = @{ NoNotify = $true } }
+    @{ Name = 'StartMarkerFailure'; Teams = 'Accept'; Arguments = @{ NoNotify = $true } }
+    @{ Name = 'EmptyInvalidConfig'; Teams = 'Accept'; Arguments = @{ NoNotify = $true; Sources = @('NVD'); NotifyConfigPath = (Join-Path $OutputRoot 'invalid-notify.json') } }
+    @{ Name = 'UnreadableHistory'; Teams = 'Accept'; Arguments = $scheduled + @{ Sources = @('NVD') } }
     @{ Name = 'RecordFailure'; Teams = 'Accept'; Arguments = $scheduled + @{ NoNotify = $true } }
     @{ Name = 'StartRecordFailure'; Teams = 'Accept'; Arguments = $scheduled }
 )
@@ -71,13 +76,22 @@ foreach ($scenario in $scenarios) {
     $output = Join-Path $OutputRoot $scenario.Name
     [IO.Directory]::CreateDirectory($output) | Out-Null
     if ($scenario.Name -eq 'Aborted') { [IO.File]::WriteAllText((Join-Path $output 'state.json'), '{"SchemaVersion":99}') }
+    if ($scenario.Name -eq 'StartMarkerFailure') { [IO.Directory]::CreateDirectory((Join-Path $output 'notify-state.json')) | Out-Null }
     # A file where the folder belongs makes every operations write fail.
-    if ($scenario.Name -in @('RecordFailure', 'StartRecordFailure')) { [IO.File]::WriteAllText((Join-Path $output 'operations'), 'not a folder') }
+    if ($scenario.Name -in @('RecordFailure', 'StartRecordFailure','ManualRecordFailure')) { [IO.File]::WriteAllText((Join-Path $output 'operations'), 'not a folder') }
     # Only the start record fails: the file is gone once collecting begins.
     if ($scenario.Name -eq 'StartRecordFailure') { $teams.RemoveOnRequest = Join-Path $output 'operations' }
     $teams.Mode = $scenario.Teams
     $teams.Posts = 0
     $arguments = $scenario.Arguments
+    if ($scenario.Name -in @('EmptyInvalidConfig','UnreadableHistory')) {
+        # A second pass over the same fixture produces a genuinely empty change set.
+        & $CollectorPath -OutputDirectory $output -NowUtc $now.AddHours(-1) -Sources NVD -NoNotify | Out-Null
+        if ($scenario.Name -eq 'UnreadableHistory') {
+            $previous = Get-ChildItem -LiteralPath (Join-Path $output 'runs') -Directory | Select-Object -First 1
+            [IO.File]::WriteAllText((Join-Path $previous.FullName 'status.json'),'{')
+        }
+    }
     $warnings = @(& $CollectorPath -OutputDirectory $output -NowUtc $now -RequestTimeoutSeconds 10 @arguments 3>&1 2>$null | Where-Object { $_ -is [Management.Automation.WarningRecord] } | ForEach-Object { $_.Message })
     $results += [pscustomobject]@{ Name = $scenario.Name; OutputDirectory = $output; ExitCode = $LASTEXITCODE; TeamsPosts = $teams.Posts; Warnings = $warnings }
 }

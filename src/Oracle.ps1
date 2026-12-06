@@ -127,10 +127,22 @@ function Get-OracleProductIndex {
     foreach ($product in (Get-OracleValue $Tree 'full_product_names')) {
         Add-OracleProduct -Product $product -Index $index
     }
-    foreach ($relationship in (Get-OracleValue $Tree 'relationships')) {
-        $related = $index[[string](Get-OracleValue $relationship 'product_reference')]
-        Add-OracleProduct -Product (Get-OracleValue $relationship 'full_product_name') -Index $index `
-            -MySqlScope ($null -ne $related -and $related.IsMySql)
+    # A relationship may refer to a product defined by a later relationship.
+    # Resolve both endpoints before assigning the source product's MySQL scope.
+    $pending = @(Get-OracleValue $Tree 'relationships' | Where-Object { $null -ne $_ })
+    while ($pending.Count -gt 0) {
+        $unresolved = @(foreach ($relationship in $pending) {
+            $productId = [string](Get-OracleValue $relationship 'product_reference')
+            $relatedId = [string](Get-OracleValue $relationship 'relates_to_product_reference')
+            if (-not $index.ContainsKey($productId) -or -not $index.ContainsKey($relatedId)) {
+                $relationship
+                continue
+            }
+            Add-OracleProduct -Product (Get-OracleValue $relationship 'full_product_name') -Index $index `
+                -MySqlScope $index[$productId].IsMySql
+        })
+        if ($unresolved.Count -eq $pending.Count) { throw 'Oracle CSAF contains a missing or circular product relationship.' }
+        $pending = $unresolved
     }
     if ($index.Count -eq 0) { throw 'Oracle CSAF did not contain a usable product_tree.' }
     return $index
@@ -174,6 +186,7 @@ function Get-OracleUniqueEvidence {
 
     $byJson = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($value in $Values) {
+        if ($null -eq $value) { continue }
         $key = ConvertTo-Json -InputObject $value -Depth 30 -Compress
         $byJson[$key] = $value
     }
@@ -187,7 +200,10 @@ function ConvertTo-OracleMySqlEvidence {
     if ($cve -and $cve -notmatch '^CVE-\d{4}-\d{4,}$') { throw "Oracle CSAF contains invalid CVE ID '$cve'." }
     $vendorIds = @(
         foreach ($vendorId in (Get-OracleValue $Vulnerability 'ids')) {
-            '{0}: {1}' -f (Get-OracleValue $vendorId 'system_name'), (Get-OracleValue $vendorId 'text')
+            $system = Get-OracleValue $vendorId 'system_name'
+            $text = Get-OracleValue $vendorId 'text'
+            if (-not $system -or -not $text) { throw 'Oracle CSAF contains an incomplete vendor vulnerability ID.' }
+            '{0}: {1}' -f $system, $text
         }
     )
     $identity = if ($cve) { $cve.ToUpperInvariant() }
@@ -212,16 +228,27 @@ function ConvertTo-OracleMySqlEvidence {
     )
 
     $versionByField = [ordered]@{ cvss_v2 = '2.0'; cvss_v3 = '3'; cvss_v4 = '4.0' }
-    $scores = @(
+    $criticalMetricIds = [Collections.Generic.List[string]]::new()
+    # CSAF 2.0 places CVSS directly on each scores entry. In 2.1 metrics wrap
+    # their content and may provide a product-specific qualitative rating alone.
+    $scoreEntries = @(
         foreach ($entry in (Get-OracleValue $Vulnerability 'scores')) {
-            $ids = @(Get-OracleValue $entry 'products')
+            @{ Products = @(Get-OracleValue $entry 'products'); Content = $entry; IsMetric = $false }
+        }
+        foreach ($entry in (Get-OracleValue $Vulnerability 'metrics')) {
+            @{ Products = @(Get-OracleValue $entry 'products'); Content = Get-OracleValue $entry 'content'; IsMetric = $true }
+        }
+    )
+    $scores = @(
+        foreach ($entry in $scoreEntries) {
+            $ids = $entry.Products
             if ($ids.Count -eq 0) { throw 'Oracle CSAF contains a score without product IDs.' }
             $scoped = @(Get-OracleScopedProductIds -ProductIds $ids -Index $Index | Where-Object { $_ -notin $excluded } | Sort-Object -Unique)
             if ($scoped.Count -eq 0) { continue }
 
             $foundCvss = $false
             foreach ($field in $versionByField.Keys) {
-                $cvss = Get-OracleValue $entry $field
+                $cvss = Get-OracleValue $entry.Content $field
                 if ($null -eq $cvss) { continue }
                 $foundCvss = $true
                 $scoreValue = Get-OracleValue $cvss 'baseScore'
@@ -242,11 +269,18 @@ function ConvertTo-OracleMySqlEvidence {
                     ProductIds = $scoped
                 }
             }
-            if (-not $foundCvss) { throw 'Oracle CSAF contains an unsupported MySQL CVSS score.' }
+            $rating = Get-OracleValue $entry.Content 'qualitative_severity_rating'
+            if ($rating -eq 'critical') { foreach ($id in $scoped) { $criticalMetricIds.Add($id) } }
+            if (-not $foundCvss) {
+                if ($entry.IsMetric -and ($rating -in @('critical','high','medium','low','none') -or
+                    (Get-OracleValue $entry.Content 'epss') -or (Get-OracleValue $entry.Content 'ssvc_v2') -or (Get-OracleValue $entry.Content 'x_extensions'))) { continue }
+                throw 'Oracle CSAF contains an unsupported MySQL CVSS score or metric.'
+            }
         }
     )
 
     $criticalProducts = @(
+        $criticalMetricIds
         foreach ($threat in (Get-OracleValue $Vulnerability 'threats')) {
             if ((Get-OracleValue $threat 'category') -ne 'impact' -or ((Get-OracleValue $threat 'details') -join '').Trim() -ne 'Critical') { continue }
             $ids = @(Get-OracleContextProductIds -Entry $threat -Groups $Groups)
@@ -326,7 +360,8 @@ function ConvertTo-OracleMySqlEvidence {
 
 function ConvertTo-OracleMySqlCandidates {
     param($Csaf, [string]$Url, [DateTimeOffset]$Since, [DateTimeOffset]$Until, [string[]]$TrackedRecordIds,
-        [Collections.Generic.List[string]]$Warnings)
+        [Collections.Generic.List[string]]$Warnings, [Collections.Generic.HashSet[string]]$DocumentIds,
+        [Collections.Generic.List[string]]$MissingRecordIds)
 
     $document = Get-OracleValue $Csaf 'document'
     $tracking = Get-OracleValue $document 'tracking'
@@ -335,22 +370,29 @@ function ConvertTo-OracleMySqlCandidates {
     if (-not $documentId -or -not $title -or (Get-OracleValue $document 'csaf_version') -notin @('2.0','2.1')) {
         throw 'Oracle CSAF document metadata is missing or invalid.'
     }
+    if (-not $DocumentIds.Add($documentId)) { throw "Duplicate Oracle CSAF document ID '$documentId' across RSS resources." }
     $published = ConvertTo-OracleDate (Get-OracleValue $tracking 'initial_release_date') 'initial_release_date'
     $updated = ConvertTo-OracleDate (Get-OracleValue $tracking 'current_release_date') 'current_release_date'
     if ($updated -lt $published) {
-        # Oracle has published documents (for example CPUOct2025) whose current
-        # date is a day before the initial date. Do not drop the whole source for
-        # that; use the later date so the document is not treated as older.
-        if ($null -ne $Warnings) {
-            $Warnings.Add(('{0}: current_release_date {1} precedes initial_release_date {2}; the later date was used.' -f $documentId, $updated.ToString('yyyy-MM-dd'), $published.ToString('yyyy-MM-dd')))
+        # This unrevised historical CPU has conflicting dates. Only skip its
+        # known version when none of its dates can fall inside the requested window.
+        if ($Url -ceq 'https://www.oracle.com/docs/tech/security-alerts/cpuoct2025csaf.json' -and $documentId -ceq 'CPUOct2025csaf' -and
+            $published -eq [DateTimeOffset]'2025-10-21T20:00:00Z' -and $updated -eq [DateTimeOffset]'2025-10-20T20:00:00Z' -and
+            ($published -lt $Since -or $updated -gt $Until)) {
+            $revisions = @(Get-OracleValue $tracking 'revision_history')
+            if ($revisions.Count -eq 1 -and (ConvertTo-OracleDate (Get-OracleValue $revisions[0] 'date') 'revision_history.date') -eq $updated) {
+                if ($null -ne $Warnings) { $Warnings.Add("$documentId has conflicting release dates. Both dates and its sole revision fall outside this window.") }
+                return
+            }
         }
-        $updated = $published
+        throw "Oracle CSAF $documentId current_release_date precedes initial_release_date."
     }
 
     $tree = Get-OracleValue $Csaf 'product_tree'
     $index = Get-OracleProductIndex -Tree $tree
-    $vulnerabilities = @(Get-OracleValue $Csaf 'vulnerabilities')
-    if ($vulnerabilities.Count -eq 0) { throw 'Oracle CSAF document did not contain vulnerability records.' }
+    if ($Csaf -is [Collections.IDictionary]) { $vulnerabilities = $Csaf['vulnerabilities'] }
+    else { $vulnerabilities = $Csaf.vulnerabilities }
+    if ($vulnerabilities -isnot [array] -or $vulnerabilities.Count -eq 0) { throw 'Oracle CSAF document did not contain an array of vulnerability records.' }
     if ($updated -lt $Since -or $updated -gt $Until) { return }
     $groups = @{}
     foreach ($group in (Get-OracleValue $tree 'product_groups')) {
@@ -365,12 +407,19 @@ function ConvertTo-OracleMySqlCandidates {
                 $vulnerability -isnot [System.Management.Automation.PSCustomObject])) {
                 throw 'Oracle CSAF contains an invalid vulnerability record.'
             }
+            if ($vulnerability -is [Collections.IDictionary]) { $fieldNames = $vulnerability.Keys }
+            else { $fieldNames = @($vulnerability.PSObject.Properties | ForEach-Object Name) }
+            if (-not ($fieldNames -match '^(acknowledgments|cve|cwe|cwes|discovery_date|disclosure_date|flags|ids|involvements|metrics|notes|product_status|references|release_date|remediations|scores|threats|title|x_extensions)$')) {
+                throw 'Oracle CSAF contains an unrecognized vulnerability record.'
+            }
             ConvertTo-OracleMySqlEvidence -Vulnerability $vulnerability -Index $index -Groups $groups
         }
     )
 
+    $memberIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($record in ($evidence | Group-Object Identity)) {
         $recordId = $documentId + '/' + $record.Name
+        [void]$memberIds.Add($recordId)
         $entries = @($record.Group | Where-Object { $_.MySqlScope })
         if ($entries.Count -eq 0) {
             # The revised document still lists this vulnerability, but no longer for
@@ -439,6 +488,14 @@ function ConvertTo-OracleMySqlCandidates {
             }
         }
     }
+    # Absence is meaningful only within a fully parsed, in-window advisory,
+    # not across the delta feed. Split at the member marker, not a prefix match.
+    foreach ($trackedId in $TrackedRecordIds) {
+        if ($trackedId -match '\A(.+)/(?:CVE-[0-9]{4}-[0-9]{4,}|Advisory(?:/.+)?)\z' -and
+            $Matches[1] -ieq $documentId -and -not $memberIds.Contains($trackedId)) {
+            $MissingRecordIds.Add($trackedId)
+        }
+    }
 }
 
 function Get-OracleMySqlCandidates {
@@ -457,6 +514,8 @@ function Get-OracleMySqlCandidates {
     $rss = & $FetchText $feedUrl
     $links = @(Get-OracleCsafLinks -XmlText $rss -FeedUrl $feedUrl)
     $byId = @{}
+    $documentIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $missingIds = [Collections.Generic.List[string]]::new()
     $warnings = New-Object 'Collections.Generic.List[string]'
     $warnings.Add('Oracle coverage is limited to CSAF documents currently listed in the Oracle RSS feed.')
 
@@ -465,7 +524,7 @@ function Get-OracleMySqlCandidates {
     foreach ($link in $links) {
         try {
             $csaf = & $FetchJson $link.RequestUrl
-            foreach ($candidate in (ConvertTo-OracleMySqlCandidates -Csaf $csaf -Url $link.CanonicalUrl -Since $Since -Until $Until -TrackedRecordIds $TrackedRecordIds -Warnings $warnings)) {
+            foreach ($candidate in (ConvertTo-OracleMySqlCandidates -Csaf $csaf -Url $link.CanonicalUrl -Since $Since -Until $Until -TrackedRecordIds $TrackedRecordIds -Warnings $warnings -DocumentIds $documentIds -MissingRecordIds $missingIds)) {
                 if ($byId.ContainsKey($candidate.RecordId)) {
                     throw "Duplicate Oracle CSAF record '$($candidate.RecordId)' across advisory documents."
                 }
@@ -481,6 +540,7 @@ function Get-OracleMySqlCandidates {
         Source = 'OracleMySQL'
         Mode = 'Delta'
         Items = @($byId.Values | Sort-Object RecordId)
+        MissingRecordIds = @($missingIds | Sort-Object -Unique)
         Warnings = @($warnings.ToArray())
     }
 }

@@ -15,11 +15,9 @@ function Get-CWReviewRecord {
     param($Value)
     $inputMap=ConvertTo-CWHashtable $Value
     $record=[ordered]@{}
-    foreach ($name in @('Source','RecordId','RecordType','CveIds','Title','Severity','SeverityScope','MaxCvss','CvssScores','PublishedAt','UpdatedAt','Url','Products','MatchReasons','ObservationStatus')) {
+    foreach ($name in @('Source','RecordId','RecordType','CveIds','Title','Severity','SeverityScope','MaxCvss','CvssScores','PublishedAt','UpdatedAt','Url','Products','MatchReasons','ObservationStatus','MeetsThreshold')) {
         $record[$name]=$inputMap[$name]
     }
-    if (-not $record.ObservationStatus) { $record.ObservationStatus='Observed' }
-    $record.MeetsThreshold=([string]$record.Severity).Trim() -ieq 'Critical' -or @($record.CvssScores | Where-Object {$_.Score -ge 9.0}).Count -gt 0
     $record.SourceDetails=$inputMap['SourceDetails']
     if ($inputMap.ContainsKey('ContentFingerprintData')) { $record.SourceDetails=$inputMap['ContentFingerprintData'] }
     return $record
@@ -34,9 +32,6 @@ function Get-CWSemanticRecord {
 
 function Get-CWChangeAssessment {
     param($Previous,$Current)
-    if ($null -eq $Previous) {
-        return [pscustomobject]@{Kind='UnclassifiedChange';Reasons=@('PreviousContentUnavailable');NeedsReview=$true}
-    }
     $before=Get-CWSemanticRecord $Previous
     $after=Get-CWSemanticRecord $Current
     if ((Get-CWValueHash $before) -eq (Get-CWValueHash $after)) {
@@ -68,7 +63,8 @@ function Get-CWChangeAssessment {
                     # Red Hat keeps its CVSS vectors as Cvss3Vector and Cvss2Vector.
                     '^(CvssMetrics|Scores|ScoreProducts|Vectors|Cvss3Vector|Cvss2Vector)$' { $reasons.Add('ScoreContextChanged');break }
                     '^(Configurations|ProductStatus|KnownAffected|AffectedProducts|AffectedPackages|Packages)$' { $reasons.Add('AffectedProductsChanged');break }
-                    '^(Remediations|Advisories)$' { $reasons.Add('RemediationChanged');break }
+                    '^(Remediations|Advisories|RequiredAction|DueDate)$' { $reasons.Add('RemediationChanged');break }
+                    '^KnownRansomwareCampaignUse$' { $reasons.Add('RansomwareUseChanged');break }
                     default { $unknown=$true }
                 }
             }
@@ -84,14 +80,29 @@ function Get-CWChangeAssessment {
 function Read-CWReviewState {
     param([string]$Directory)
     $path=Join-Path $Directory 'review-state.json'
-    if (-not (Test-Path -LiteralPath $path)) { return @{SchemaVersion=1;Records=@{};Items=@{};AppliedRuns=@{}} }
+    if (-not (Test-Path -LiteralPath $path)) {
+        if ((Test-Path -LiteralPath (Join-Path $Directory 'review-all.json')) -or (Test-Path -LiteralPath (Join-Path $Directory 'review-queue.json'))) {
+            throw 'Missing review-state.json. Restore the review ledger from backup to preserve human decisions.'
+        }
+        return @{SchemaVersion=1;Records=@{};Items=@{};AppliedRuns=@{}}
+    }
     $state=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
     if ($state.SchemaVersion -ne 1 -or $state.Records -isnot [Collections.IDictionary] -or $state.Items -isnot [Collections.IDictionary] -or $state.AppliedRuns -isnot [Collections.IDictionary]) {
         throw 'Invalid review-state.json. Preserve it; do not reset human decisions automatically.'
     }
+    foreach ($stored in $state.Records.Values) {
+        if ($stored['Fingerprint'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $stored.Contains('LegacyEvidence')) {
+            throw 'Unsupported evidence fingerprint in review-state.json. Preserve the file for recovery.'
+        }
+        Assert-CWStoredEvidence $stored['Record'] 'SourceDetails' 'review-state.json'
+    }
     foreach ($entry in $state.Items.Values) {
-        if ($entry.Status -notin @('未確認','確認中','確認済み') -or $entry.Revision -lt 1 -or $null -eq $entry.RecordKeys) {
+        if ($entry.Status -notin @('未確認','確認中','確認済み') -or $entry.Revision -lt 1 -or $entry.RecordKeys -isnot [array] -or $entry['EvidenceSnapshots'] -isnot [Collections.IDictionary]) {
             throw 'Invalid human review entry. Preserve review-state.json for recovery.'
+        }
+        foreach ($key in $entry.RecordKeys) {
+            if (-not $entry.EvidenceSnapshots.ContainsKey($key) -or -not $state.Records.ContainsKey($key)) { throw 'Missing associated evidence in review-state.json.' }
+            Assert-CWStoredEvidence $entry.EvidenceSnapshots[$key].Record 'SourceDetails' 'review-state.json'
         }
     }
     return $state
@@ -105,9 +116,8 @@ function Get-CWReviewIds {
 }
 
 function Add-CWReviewEvent {
-    param([hashtable]$State,$Event,[switch]$LegacyEvidence)
+    param([hashtable]$State,$Event)
     $value=ConvertTo-CWHashtable $Event
-    if (-not $value['Source'] -or -not $value['RecordId'] -or -not $value['ObservedAt']) { throw 'Invalid archived candidate identity or observation time.' }
     $record=Get-CWReviewRecord $value
     $key=[string]$record.Source+':'+[string]$record.RecordId
     $observed=[DateTimeOffset]::Parse([string]$value.ObservedAt)
@@ -115,23 +125,14 @@ function Add-CWReviewEvent {
     $existing=$State.Records[$key]
     # Replayed older history must never replace evidence already seen later.
     if ($existing -and $observed -lt [DateTimeOffset]::Parse([string]$existing.ObservedAt)) { return }
-    if ($existing -and ($existing.Fingerprint -notlike 'v2:*' -or $existing['LegacyEvidence'])) {
-        Update-CWLegacyEvidence $existing.Record $record $record.SourceDetails 'SourceDetails'
-        $existing.Fingerprint=Get-CWValueHash (Get-CWSemanticRecord $existing.Record)
-    }
     $same=$existing -and $existing.Fingerprint -eq $fingerprint
     $returned=$existing -and $value['ChangeType'] -eq 'Reappeared' -and $observed -gt [DateTimeOffset]::Parse([string]$existing.ObservedAt)
     $ids=@(Get-CWReviewIds $record)
     $oldIds=@()
     if ($existing) { $oldIds=@(Get-CWReviewIds $existing.Record) }
     $State.Records[$key]=@{Fingerprint=$fingerprint;ObservedAt=$observed.ToString('o');Record=(ConvertTo-CWHashtable $record)}
-    # A new hash of an old archive still represents legacy decoding and
-    # package deduplication until this source supplies fresh evidence.
-    if ($LegacyEvidence) { $State.Records[$key].LegacyEvidence=$true }
-    $reasons=@($value['ChangeReasons'] | Where-Object { $_ })
-    if ($reasons.Count -eq 0) { $reasons=@('ImportedHistory') }
-    $needsReview=$true
-    if ($value.ContainsKey('NeedsReview')) { $needsReview=[bool]$value.NeedsReview }
+    $reasons=$value.ChangeReasons
+    $needsReview=$value.NeedsReview
     if ($existing -and -not $same) {
         $assessment=Get-CWChangeAssessment -Previous $existing.Record -Current $record
         $needsReview=$assessment.NeedsReview
@@ -152,7 +153,6 @@ function Add-CWReviewEvent {
             continue
         }
         $entry=$State.Items[$id]
-        if (-not $entry.ContainsKey('EvidenceSnapshots')) { $entry.EvidenceSnapshots=@{} }
         if ($ids -contains $id) { $entry.EvidenceSnapshots[$key]=@{Record=(ConvertTo-CWHashtable $record);ObservedAt=$observed.ToString('o')} }
         elseif ($oldIds -contains $id) { $entry.EvidenceSnapshots[$key]=@{Record=$existing.Record;ObservedAt=$existing.ObservedAt} }
         $newSource=$entry.RecordKeys -notcontains $key
@@ -160,11 +160,29 @@ function Add-CWReviewEvent {
         # A CVE the advisory no longer lists was not observed in it now either.
         if ($listed -and $ids -contains $id -and [DateTimeOffset]::Parse([string]$entry.LastObservedUtc) -lt $observed) { $entry.LastObservedUtc=$observed.ToString('o') }
         if ($newSource -or ((-not $same -or $returned) -and $needsReview)) {
+            $outstanding=@()
+            if ($entry.NeedsReview) { $outstanding=@($entry.ChangeReasons) }
             $entry.Revision=[int]$entry.Revision+1
             $entry.NeedsReview=$true
             $entry.LastContentChangeUtc=$observed.ToString('o')
-            $entry.ChangeReasons=$reasons
-            if ($newSource) { $entry.ChangeReasons=@('AdditionalSourceEvidence')+$reasons }
+            if ($newSource) { $outstanding+=@('AdditionalSourceEvidence') }
+            $entry.ChangeReasons=@(@($outstanding)+@($reasons) | Select-Object -Unique)
+        }
+    }
+}
+
+function Assert-CWRunPayload {
+    param($Payload, [string]$RunId)
+    if ($Payload -isnot [Collections.IDictionary] -or $Payload['SchemaVersion'] -ne 2 -or $Payload['EvidenceVersion'] -ne 2 -or
+        $Payload['RunId'] -cne $RunId -or $Payload['Items'] -isnot [array] -or $Payload['ObservedRecords'] -isnot [array] -or
+        -not $Payload['ObservedAt'] -or $Payload['Status'] -notin @('Success','Partial','Failed')) {
+        throw ('Invalid or unsupported archived run: '+$RunId)
+    }
+    foreach ($event in $Payload.Items) {
+        Assert-CWStoredEvidence $event 'SourceDetails' 'archived candidates.json'
+        if (-not $event['ObservedAt'] -or $event['NeedsReview'] -isnot [bool] -or $event['ChangeReasons'] -isnot [array] -or
+            $event.ChangeReasons.Count -eq 0 -or -not $event['ChangeKind'] -or $event['ChangeType'] -notin @('New','Updated','Reappeared','NoLongerListed')) {
+            throw "Unsupported or incomplete archived change in candidates.json for $RunId."
         }
     }
 }
@@ -176,12 +194,16 @@ function Import-CWReviewRuns {
     foreach ($run in (Get-ChildItem -LiteralPath $runs -Directory | Sort-Object Name)) {
         if ($State.AppliedRuns.ContainsKey($run.Name)) { continue }
         $path=Join-Path $run.FullName 'candidates.json'
-        if (-not (Test-Path -LiteralPath $path)) { continue }
+        if (-not (Test-Path -LiteralPath $path)) {
+            if ((Test-Path -LiteralPath (Join-Path $run.FullName 'status.json')) -or (Test-Path -LiteralPath (Join-Path $run.FullName 'candidates.csv'))) {
+                throw ('Missing candidates.json in archived run: '+$run.Name)
+            }
+            continue
+        }
         $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
-        if ($payload.SchemaVersion -ne 2 -or -not $payload.ContainsKey('Items')) { throw ('Invalid or unsupported archived run: '+$run.Name) }
-        $legacy=$null -eq $payload['EvidenceVersion']
-        foreach ($event in @($payload.Items)) { Add-CWReviewEvent -State $State -Event $event -LegacyEvidence:$legacy }
-        foreach ($key in @($payload['ObservedRecords'] | Where-Object { $_ })) { Set-CWReviewObserved -State $State -Key ([string]$key) -ObservedAt $payload['ObservedAt'] }
+        Assert-CWRunPayload $payload $run.Name
+        foreach ($event in $payload.Items) { Add-CWReviewEvent -State $State -Event $event }
+        foreach ($key in $payload.ObservedRecords) { Set-CWReviewObserved -State $State -Key $key -ObservedAt $payload.ObservedAt }
         $State.AppliedRuns[$run.Name]=$true
     }
 }
@@ -208,11 +230,12 @@ function Get-CWReasonText {
     param([string[]]$Reasons)
     $labels=@{
         NewCandidate='新しい候補';AdditionalSourceEvidence='情報源の追加';ScoreChanged='CVSS変更'
+        RansomwareUseChanged='ランサムウェア攻撃での悪用情報の変更'
         ScoreContextChanged='CVSSの条件変更';BecameCritical='Critical評価の追加';SeverityChanged='重要度変更'
         AffectedProductsChanged='影響製品・範囲変更';CveAssociationChanged='CVE対応関係の変更'
         RemediationChanged='修正情報変更';ChangeContentUnconfirmed='変更内容未確認'
-        PreviousContentUnavailable='以前の内容との比較不可';TimestampOnly='日時のみ変更'
-        Reappeared='取得元の候補一覧に再登場';ImportedHistory='既存履歴から取込'
+        TimestampOnly='日時のみ変更'
+        Reappeared='取得元の候補一覧に再登場'
         CandidateNoLongerListed='取得元の候補一覧から消失・理由未確認';NoLongerMeetsThreshold='最新評価が収集条件外に変更'
     }
     return (@($Reasons | ForEach-Object { if ($labels.ContainsKey($_)) {$labels[$_]} else {$_} }) -join '; ')
@@ -227,7 +250,7 @@ function Get-CWReviewRows {
             if (-not $State.Records.ContainsKey($key)) { throw ('Review evidence missing for '+$id) }
             $stored=$State.Records[$key]
             $currentAssociation=(@(Get-CWReviewIds $stored.Record) -contains $id)
-            if (-not $currentAssociation -and $entry.ContainsKey('EvidenceSnapshots') -and $entry.EvidenceSnapshots.ContainsKey($key)) { $stored=$entry.EvidenceSnapshots[$key] }
+            if (-not $currentAssociation) { $stored=$entry.EvidenceSnapshots[$key] }
             $record=ConvertTo-CWHashtable (Get-CWReviewRecord $stored.Record)
             $record.ObservedAt=$stored.ObservedAt
             $record.CurrentAssociation=$currentAssociation
@@ -246,7 +269,8 @@ function Get-CWReviewRows {
         $advisoryCritical=@($currentEvidence | Where-Object {$_.SeverityScope -eq 'Advisory' -and $_.Severity -ieq 'Critical'}).Count -gt 0
         $meetsThreshold=@($currentEvidence | Where-Object {$_.MeetsThreshold}).Count -gt 0
         $currentMatchState='現在は条件外'
-        if ($meetsThreshold) { $currentMatchState='9以上またはCritical' }
+        if (@($currentEvidence | Where-Object Source -eq 'CISAKEV').Count -gt 0) { $currentMatchState='悪用確認（CISA KEV）' }
+        elseif ($meetsThreshold) { $currentMatchState='9以上またはCritical' }
         elseif ($currentEvidence.Count -eq 0) { $currentMatchState='現在の情報なし' }
         $workStatus=$entry.Status
         if ($entry.Status -eq '確認済み' -and $entry.NeedsReview) { $workStatus='再確認必要' }
@@ -334,36 +358,57 @@ function Repair-CWPendingCommit {
     $path=Join-Path $Directory 'pending-commit.json'
     if (-not (Test-Path -LiteralPath $path)) { return $false }
     $pending=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
-    if ($pending.SchemaVersion -ne 1 -or $pending.RunId -notmatch '^[A-Za-z0-9-]+$' -or $pending.State.SchemaVersion -ne 2 -or
-        $pending.State.Sources -isnot [Collections.IDictionary] -or $pending.Payload.RunId -ne $pending.RunId -or -not $pending.Payload.ContainsKey('Items')) {
-        throw 'Invalid pending-commit.json. Preserve the file for recovery.'
+    if ($pending -isnot [Collections.IDictionary] -or $pending['SchemaVersion'] -ne 1 -or $pending['RunId'] -notmatch '^[A-Za-z0-9-]+$' -or
+        $pending['JsonText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.JsonText) -or
+        $pending['CsvText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.CsvText) -or $pending['Report'] -isnot [Collections.IDictionary]) {
+        throw 'Invalid or unsupported pending-commit.json. Preserve the file for recovery.'
     }
+    Assert-CWCheckpointState $pending['State'] 'pending-commit.json'
+    Assert-CWRunPayload $pending['Payload'] $pending.RunId
     $runDirectory=Join-Path (Join-Path $Directory 'runs') $pending.RunId
-    [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
     $archiveJson=Join-Path $runDirectory 'candidates.json'
     $archiveCsv=Join-Path $runDirectory 'candidates.csv'
-    if (-not (Test-Path -LiteralPath $archiveJson)) {
-        $text=$pending['JsonText']
-        if ($null -eq $text) { $text=ConvertTo-Json -InputObject $pending.Payload -Depth 100 }
-        Write-CWAtomicText $archiveJson $text
+    $reportPath=Join-Path $runDirectory 'status.json'
+    $report=$pending['Report']
+    $existingReport=$null
+    if (Test-Path -LiteralPath $reportPath) {
+        $existingReport=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($reportPath)))
+        if ((Get-CWValueHash $existingReport.Sources) -ne (Get-CWValueHash $report.Sources)) {
+            throw ('Existing status.json source results conflict with pending-commit.json for '+$pending.RunId)
+        }
     }
-    if (-not (Test-Path -LiteralPath $archiveCsv)) {
-        $text=$pending['CsvText']
-        if ($null -eq $text) { $text=Get-CWCsvText -Items @($pending.Payload.Items) }
-        Write-CWAtomicText $archiveCsv $text -Bom
+    foreach ($summary in @($report,$existingReport)) {
+        if ($null -eq $summary) { continue }
+        if ($summary.RunId -cne $pending.RunId -or $summary.CandidateCount -ne $pending.Payload.Items.Count -or $summary.Sources -isnot [array] -or $summary.Sources.Count -eq 0 -or
+            $summary.CollectionStatus -ne $pending.Payload.Status -or $summary.Status -notin @('Success','Partial','Failed') -or
+            ($summary.Status -eq 'Success' -and ($summary.CollectionStatus -ne 'Success' -or $summary.ExitCode -ne 0)) -or
+            ($summary.Status -ne 'Success' -and $summary.ExitCode -ne 2)) { throw ('Invalid status report for pending run '+$pending.RunId) }
+    }
+    $jsonText=$pending['JsonText']
+    if ((Get-CWValueHash (ConvertFrom-CWJsonText $jsonText)) -ne (Get-CWValueHash $pending.Payload)) {
+        throw 'Candidate data inside pending-commit.json disagrees. Preserve the journal for recovery.'
+    }
+    $csvText=$pending['CsvText']
+    if (Test-Path -LiteralPath $archiveJson) {
+        $existing=[IO.File]::ReadAllText($archiveJson)
+        if (-not [string]::Equals($existing,$jsonText,[StringComparison]::Ordinal)) { throw ('Existing candidates.json conflicts with pending-commit.json for '+$pending.RunId) }
+    }
+    if ((Test-Path -LiteralPath $archiveCsv) -and -not [string]::Equals([IO.File]::ReadAllText($archiveCsv),$csvText,[StringComparison]::Ordinal)) {
+        throw ('Existing candidates.csv conflicts with pending-commit.json for '+$pending.RunId)
     }
     $review=Read-CWReviewState -Directory $Directory
+    [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
+    if (-not (Test-Path -LiteralPath $archiveJson)) { Write-CWAtomicText $archiveJson $jsonText }
+    if (-not (Test-Path -LiteralPath $archiveCsv)) { Write-CWAtomicText $archiveCsv $csvText -Bom }
     Import-CWReviewRuns -Directory $Directory -State $review
     Write-CWAtomicText (Join-Path $Directory 'review-state.json') (ConvertTo-Json -InputObject $review -Depth 100)
     Write-CWAtomicText (Join-Path $Directory 'state.json') (ConvertTo-Json -InputObject $pending.State -Depth 100)
-    $report=$pending['Report']
-    if ($null -ne $report) {
+    if ($null -eq $existingReport) {
         $rows=@(Get-CWReviewRows -State $review)
         $report.ReviewTotalCount=$rows.Count
         $report.ReviewPendingCount=@($rows | Where-Object {$_.Status -ne '確認済み' -or $_.NeedsReview}).Count
         $report.RecoveredAtUtc=[DateTimeOffset]::UtcNow.ToString('o')
-        $reportPath=Join-Path $runDirectory 'status.json'
-        if (-not (Test-Path -LiteralPath $reportPath)) { Write-CWAtomicText $reportPath (ConvertTo-Json -InputObject $report -Depth 100) }
+        Write-CWAtomicText $reportPath (ConvertTo-Json -InputObject $report -Depth 100)
     }
     Remove-Item -LiteralPath $path -Force
     return $true

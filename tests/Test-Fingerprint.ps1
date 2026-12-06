@@ -36,52 +36,13 @@ if ($Directory) {
         Assert-Fingerprint ($report.CandidateCount -eq 2) 'Bootstrap must publish both fixtures.'
         Set-CWReview $Directory $id '確認済み' -Note 'keep' | Out-Null
         Set-CWReview $Directory $alasCve '確認済み' -Note 'keep' | Out-Null
-        # Older writers had unversioned hashes, Latin-1 decoded titles and
-        # case-insensitive package deduplication. Model both persisted records.
-        $state=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $Directory 'state.json'))))
-        $review=Read-CWReviewState $Directory
-        $seen=$state.Sources.RedHat.Seen[$id]
-        $stored=$review.Records["RedHat:$id"]
-        foreach ($record in @($seen.Record,$stored.Record)) {
-            $record.Title=[Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::UTF8.GetBytes($title))
-            $record.CvssScores[0].Score=10
-        }
-        $oldPackages=@('libpng10-0','jbossas','libpng-2')
-        $seen.Record.ContentFingerprintData.AffectedPackages=$oldPackages
-        $stored.Record.SourceDetails.AffectedPackages=$oldPackages
-        $seen.Hash='a'*64
-        $stored.Fingerprint='b'*64
-        # Windows PowerShell 5.1 wrote the ALAS package text in culture order.
-        $cultureText='libpng10-0, libpng-2'
-        $alasSeen=$state.Sources.AmazonLinux2023.Seen[$alasId]
-        $alasStored=$review.Records["AmazonLinux2023:$alasId"]
-        foreach ($record in @($alasSeen.Record,$alasStored.Record)) { $record.Title="$alasId - $cultureText" }
-        $alasSeen.Record.ContentFingerprintData=$cultureText
-        $alasStored.Record.SourceDetails=$cultureText
-        $alasSeen.Hash='c'*64
-        $alasStored.Fingerprint='d'*64
-        # An interrupted legacy commit can still need archive import before
-        # the first upgraded fetch. The replayed text has the old encoding.
-        $archivePath=Join-Path $report.RunDirectory 'candidates.json'
-        $archive=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($archivePath)))
-        $archive.Remove('EvidenceVersion')
-        $redHatEvent=@($archive.Items | Where-Object { $_.Source -eq 'RedHat' })[0]
-        $redHatEvent.Title=$stored.Record.Title
-        $redHatEvent.SourceDetails.AffectedPackages=$oldPackages
-        $alasEvent=@($archive.Items | Where-Object { $_.Source -eq 'AmazonLinux2023' })[0]
-        $alasEvent.Title="$alasId - $cultureText"
-        $alasEvent.SourceDetails=$cultureText
-        Write-CWAtomicText $archivePath (ConvertTo-Json $archive -Depth 100)
-        $review.AppliedRuns=@{}
-        Write-CWAtomicText (Join-Path $Directory 'state.json') (ConvertTo-Json $state -Depth 100)
-        Write-CWAtomicText (Join-Path $Directory 'review-state.json') (ConvertTo-Json $review -Depth 100)
     } elseif ($Step -lt 3) {
-        Assert-Fingerprint ($report.CandidateCount -eq 0 -and $report.ReviewPendingCount -eq 0) 'Changing engines or upgrading legacy state must not emit an event or reopen review.'
+        Assert-Fingerprint ($report.CandidateCount -eq 0 -and $report.ReviewPendingCount -eq 0) 'Changing engines must not emit an event or reopen review.'
         $rows=@((ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $Directory 'review-all.json')))).Items)
         $row=@($rows | Where-Object { $_.Id -eq $id })[0]
-        Assert-Fingerprint ($row.Revision -eq 2 -and $row.Note -ceq 'keep' -and $row.Status -ceq '確認済み' -and $row.Evidence[0].Title -ceq $title) 'A no-op migration must retain the decision and display the corrected evidence.'
+        Assert-Fingerprint ($row.Revision -eq 2 -and $row.Note -ceq 'keep' -and $row.Status -ceq '確認済み' -and $row.Evidence[0].Title -ceq $title) 'Changing engines must preserve the reviewed decision and Unicode evidence.'
         $alasRow=@($rows | Where-Object { $_.Id -eq $alasCve })[0]
-        Assert-Fingerprint ($alasRow.Revision -eq 2 -and $alasRow.Status -ceq '確認済み' -and $alasRow.Evidence[0].Title -ceq "$alasId - libpng-2, libpng10-0") 'ALAS package order must not depend on the engine, and the legacy culture order must migrate silently.'
+        Assert-Fingerprint ($alasRow.Revision -eq 2 -and $alasRow.Status -ceq '確認済み' -and $alasRow.Evidence[0].Title -ceq "$alasId - libpng-2, libpng10-0") 'ALAS package order must not depend on the engine.'
     } else {
         $events=(ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $Directory 'latest.json')))).Items
         Assert-Fingerprint ($events.Count -eq 1 -and $events[0].ChangeReasons -contains 'ScoreChanged' -and $events[0].ChangeReasons -contains 'AffectedProductsChanged' -and $report.ReviewPendingCount -eq 1) 'Real score and package changes must still reopen review.'
@@ -97,16 +58,21 @@ if ($other) { $second=$other.Source }
 $engines=@($first,$second,$first,$second)
 $trial=Join-Path ([IO.Path]::GetTempPath()) ('cw-fingerprint-'+[guid]::NewGuid().ToString('N'))
 $shared=Join-Path $trial 'shared'
-$upgrade=Join-Path $trial 'upgrade-with-changes'
 try {
     for ($index=0;$index -lt $engines.Count;$index++) {
         & $engines[$index] -NoProfile -NonInteractive -File $PSCommandPath -Directory $shared -Step $index
         Assert-Fingerprint ($LASTEXITCODE -eq 0) ("Fingerprint fixture failed at step $index in "+$engines[$index])
-        if ($index -eq 0) { Copy-Item -LiteralPath $shared -Destination $upgrade -Recurse }
     }
-    & $second -NoProfile -NonInteractive -File $PSCommandPath -Directory $upgrade -Step 3
-    Assert-Fingerprint ($LASTEXITCODE -eq 0) 'A real change on the first upgraded collection must reach review.'
-    Write-Host 'PASS: legacy fingerprint migration, engine switches (including ALAS package order), preserved decisions and real changes'
+    $statePath=Join-Path $shared 'state.json'
+    $state=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($statePath)))
+    $state.Sources.RedHat.Seen['CVE-2026-12345'].Hash='a'*64
+    Write-CWAtomicText $statePath (ConvertTo-Json $state -Depth 100)
+    $savedHash=(Get-FileHash $statePath).Hash
+    $refused=$false
+    try { Invoke-CriticalWatch $shared ([ordered]@{RedHat={ throw 'must not fetch' }}) -NowUtc ([DateTimeOffset]'2026-12-04T00:00:00Z') | Out-Null }
+    catch { $refused=$_.Exception.Message -like '*state.json*' }
+    Assert-Fingerprint ($refused -and (Get-FileHash $statePath).Hash -eq $savedHash) 'An unversioned stored fingerprint must stop collection without altering checkpoints.'
+    Write-Host 'PASS: engine-independent fingerprints, preserved decisions, real changes and unsupported fingerprint rejection'
 } finally {
     if (Test-Path -LiteralPath $trial) { Remove-Item -LiteralPath $trial -Recurse -Force }
 }

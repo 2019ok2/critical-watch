@@ -60,9 +60,15 @@ try {
     $a.ContentFingerprintData.Remediations=@('patch 2')
     Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(48) | Out-Null
     Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items[0].ChangeReasons -contains 'RemediationChanged') 'changed repair information must require recheck'
+    $b.Severity='High'
+    $b.CvssScores[0].Score=7.0
     $a.Title='Changed wording with unknown significance'
     Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(60) | Out-Null
     Assert-Review ((Read-ReviewJson $temp 'latest.json').Items[0].ChangeKind -eq 'UnclassifiedChange') 'unknown change must be explicit, not discarded'
+    $pendingReasons=(Read-ReviewJson $temp 'review-queue.json').Items[0].ChangeReasons
+    foreach ($reason in @('RemediationChanged','ChangeContentUnconfirmed','NoLongerMeetsThreshold')) {
+        Assert-Review ($pendingReasons -contains $reason) ('A later update must preserve every outstanding reason for reviewing this CVE: '+$reason)
+    }
 
     # Replaying a committed run after an interrupted checkpoint must not reopen identical evidence.
     $all=Read-ReviewJson $temp 'review-all.json'
@@ -134,6 +140,46 @@ try {
     $failingFetch={param($Since,$Until) throw 'offline'}
     Invoke-CriticalWatch -OutputDirectory $observedDir -SourceFetchers ([ordered]@{A=$failingFetch}) -NowUtc $now.AddHours(24) | Out-Null
     Assert-Review (([DateTimeOffset]@((Read-ReviewJson $observedDir 'review-all.json').Items)[0].LastObservedUtc) -eq $now.AddHours(12)) 'a failed source must not count as an observation'
+
+    # Current KEV records preserve genuine changes.
+    $kevDir=Join-Path $temp 'kev-evidence'
+    $kev=New-ReviewFixture 'CISAKEV' 'CVE-2026-40001'
+    $kev.Severity=$null
+    $kev.CvssScores=@()
+    $kev.ContentFingerprintData=@{RequiredAction='update';ShortDescription='description';KnownRansomwareCampaignUse='Unknown'}
+    $kevSources=[ordered]@{CISAKEV={ [pscustomobject]@{Mode='Snapshot';Items=@($kev)} }.GetNewClosure()}
+    Invoke-CriticalWatch $kevDir $kevSources -NowUtc $now | Out-Null
+    Set-CWReview -Directory $kevDir -Id $kev.RecordId -Status '確認済み' -Note '保存' | Out-Null
+    $kev.ContentFingerprintData.KnownRansomwareCampaignUse='Known'
+    Invoke-CriticalWatch $kevDir $kevSources -NowUtc $now.AddHours(2) | Out-Null
+    $row=(Read-ReviewJson $kevDir 'review-queue.json').Items[0]
+    Assert-Review ($row.ChangeReasons -contains 'RansomwareUseChanged' -and $row.Note -eq '保存') 'An observed change of ransomware use must reopen review with the specific reason.'
+    $kev.ContentFingerprintData.ShortDescription='revised description'
+    Invoke-CriticalWatch $kevDir $kevSources -NowUtc $now.AddHours(3) | Out-Null
+    Assert-Review ((Read-ReviewJson $kevDir 'latest.json').Items[0].ChangeReasons -contains 'ChangeContentUnconfirmed') 'KEV description edits must enter the run history.'
+
+    $statePath=Join-Path $kevDir 'review-state.json'
+    $oldKev=Read-CWReviewState $kevDir
+    $oldKev.Records['CISAKEV:CVE-2026-40001'].Record.SourceDetails.Remove('KnownRansomwareCampaignUse')
+    Write-CWAtomicText $statePath (ConvertTo-Json $oldKev -Depth 100)
+    $saved=(Get-FileHash $statePath).Hash
+    $refused=$false
+    try { Set-CWReview $kevDir $kev.RecordId '確認済み' | Out-Null } catch { $refused=$_.Exception.Message -like '*review-state.json*' }
+    Assert-Review ($refused -and (Get-FileHash $statePath).Hash -eq $saved) 'An incompatible KEV record must not be augmented with current evidence or updated by a review command.'
+
+    $archiveDir=Join-Path $temp 'archive-evidence'
+    $archiveRun=Join-Path $archiveDir 'runs/R01'
+    [void][IO.Directory]::CreateDirectory($archiveRun)
+    $archive=@{SchemaVersion=2;RunId='R01';ObservedAt=$now.ToString('o');Status='Success';Items=@();ObservedRecords=@()}
+    Write-CWAtomicText (Join-Path $archiveRun 'candidates.json') (ConvertTo-Json $archive)
+    $refused=$false
+    try { Import-CWReviewRuns $archiveDir (Read-CWReviewState $archiveDir) } catch { $refused=$_.Exception.Message -like '*unsupported archived run*' }
+    Assert-Review $refused 'A schema 2 archive without EvidenceVersion must be refused.'
+    $badKevDir=Join-Path $temp 'malformed-kev-source'
+    $kev.ContentFingerprintData.Remove('ShortDescription')
+    $invalid=Invoke-CriticalWatch $badKevDir $kevSources -NowUtc $now
+    Assert-Review ($invalid.Status -eq 'Failed' -and $invalid.Sources[0].Error -like '*KEV evidence*' -and
+        -not (Test-Path -LiteralPath (Join-Path $badKevDir 'pending-commit.json'))) 'Incompatible incoming KEV evidence must fail at the source before publication, leaving recovery usable.'
 
     # Review commands and collectors must share the same exclusion lock.
     $lock=[IO.File]::Open((Join-Path $temp '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)

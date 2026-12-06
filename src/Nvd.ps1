@@ -28,6 +28,24 @@ function Get-NvdPageNumber {
     return [int] $value
 }
 
+function Get-NvdPage {
+    param($Response, [int]$StartIndex)
+
+    $responseStart = Get-NvdPageNumber $Response 'startIndex' $StartIndex
+    $pageSize = Get-NvdPageNumber $Response 'resultsPerPage' $StartIndex
+    $total = Get-NvdPageNumber $Response 'totalResults' $StartIndex
+    if ($responseStart -ne $StartIndex) { throw "NVD returned invalid pagination data at index $StartIndex." }
+    # Avoid pipeline unwrapping: an empty array is valid, a missing or scalar field is not.
+    if ($Response -is [Collections.IDictionary]) { $page = $Response['vulnerabilities'] }
+    else { $page = $Response.vulnerabilities }
+    if ($page -isnot [array]) { throw "NVD returned an invalid vulnerabilities array at index $StartIndex." }
+    $expectedCount = [Math]::Min($pageSize, [Math]::Max(0, $total - $StartIndex))
+    if ($page.Count -ne $expectedCount -or ($page.Count -eq 0 -and $StartIndex -lt $total)) {
+        throw "NVD returned an incomplete page at index $StartIndex."
+    }
+    return [pscustomobject]@{ Total = $total; Rows = $page }
+}
+
 function ConvertTo-NvdDateText {
     param($Value)
 
@@ -77,8 +95,14 @@ function ConvertTo-NvdCandidate {
 
     $id = [string] (Get-NvdProperty $Cve 'id')
     if ($id -notmatch '^CVE-\d{4}-\d{4,}$') { throw 'NVD returned a record without a valid CVE ID.' }
+    $publishedAt = ConvertTo-NvdDateText (Get-NvdProperty $Cve 'published')
+    $updatedAt = ConvertTo-NvdDateText (Get-NvdProperty $Cve 'lastModified')
+    if (-not $publishedAt -or -not $updatedAt) { throw "NVD returned $id without required publication or modification dates." }
 
     $metrics = Get-NvdProperty $Cve 'metrics'
+    if ($null -ne $metrics -and $metrics -isnot [Collections.IDictionary] -and $metrics -isnot [pscustomobject]) {
+        throw "NVD returned an invalid metrics object for $id."
+    }
     $versions = [ordered] @{ cvssMetricV2 = '2.0'; cvssMetricV30 = '3.0'; cvssMetricV31 = '3.1'; cvssMetricV40 = '4.0' }
     $scoreAtLeastNine = $false
     $publishedCritical = $false
@@ -89,6 +113,9 @@ function ConvertTo-NvdCandidate {
         foreach ($metricName in $versions.Keys) {
             foreach ($metric in (Get-NvdProperty $metrics $metricName)) {
                 $data = Get-NvdProperty $metric 'cvssData'
+                if ($null -eq $data -or ($data -isnot [Collections.IDictionary] -and $data -isnot [pscustomobject])) {
+                    throw "NVD returned a CVSS metric without valid cvssData for $id."
+                }
                 $source = [string] (Get-NvdProperty $metric 'source')
                 $metricSeverity = [string] (Get-NvdProperty $metric 'baseSeverity')
                 $dataSeverity = [string] (Get-NvdProperty $data 'baseSeverity')
@@ -97,9 +124,13 @@ function ConvertTo-NvdCandidate {
                 }
 
                 $score = 0.0
-                $scoreText = [Convert]::ToString((Get-NvdProperty $data 'baseScore'), [Globalization.CultureInfo]::InvariantCulture)
+                $scoreValue = Get-NvdProperty $data 'baseScore'
+                $scoreText = [Convert]::ToString($scoreValue, [Globalization.CultureInfo]::InvariantCulture)
                 $parsed = [double]::TryParse($scoreText, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref] $score)
                 $baseScore = $null
+                if ($null -ne $scoreValue -and (-not $parsed -or [double]::IsNaN($score) -or $score -lt 0 -or $score -gt 10)) {
+                    throw "NVD returned an invalid CVSS score for $id."
+                }
                 if ($parsed -and $score -ge 0 -and $score -le 10) {
                     $baseScore = $score
                     if ($score -ge 9) { $scoreAtLeastNine = $true }
@@ -175,8 +206,8 @@ function ConvertTo-NvdCandidate {
         Severity = $severity
         SeverityScope = 'CVE'
         CvssScores = $scores.ToArray()
-        PublishedAt = ConvertTo-NvdDateText (Get-NvdProperty $Cve 'published')
-        UpdatedAt = ConvertTo-NvdDateText (Get-NvdProperty $Cve 'lastModified')
+        PublishedAt = $publishedAt
+        UpdatedAt = $updatedAt
         Url = "https://nvd.nist.gov/vuln/detail/$id"
         Products = @($products | Sort-Object -Unique)
         MatchReasons = $matchReasons
@@ -217,34 +248,37 @@ function Get-NvdCandidates {
         $startDate = [uri]::EscapeDataString($windowStart.ToString($dateFormat, $culture))
         $endDate = [uri]::EscapeDataString($windowEnd.ToString($dateFormat, $culture))
         $startIndex = 0
+        $windowTotal = $null
+        $windowIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 
         do {
             # Query every modified record to retain CNA scores and version-specific severity labels.
             $url = "${endpoint}?lastModStartDate=$startDate&lastModEndDate=$endDate&startIndex=$startIndex&resultsPerPage=2000"
             $response = & $FetchJson $url
-            $responseStart = Get-NvdPageNumber $response 'startIndex' $startIndex
-            $pageSize = Get-NvdPageNumber $response 'resultsPerPage' $startIndex
-            $total = Get-NvdPageNumber $response 'totalResults' $startIndex
-            if ($responseStart -ne $startIndex) {
-                throw "NVD returned invalid pagination data at index $startIndex."
+            $page = Get-NvdPage $response $startIndex
+            $total = $page.Total
+            if ($null -ne $windowTotal -and $windowTotal -ne $total) {
+                throw "NVD changed its totalResults during pagination at index $startIndex."
             }
-
-            $page = @(Get-NvdProperty $response 'vulnerabilities')
-            $expectedCount = [Math]::Min($pageSize, [Math]::Max(0, $total - $startIndex))
-            if ($page.Count -ne $expectedCount -or ($page.Count -eq 0 -and $startIndex -lt $total)) {
-                throw "NVD returned an incomplete page at index $startIndex."
-            }
-
-            foreach ($entry in $page) {
+            $windowTotal = $total
+            foreach ($entry in $page.Rows) {
                 $cve = Get-NvdProperty $entry 'cve'
                 $recordId = [string] (Get-NvdProperty $cve 'id')
+                if (-not $windowIds.Add($recordId)) {
+                    throw "NVD repeated CVE $recordId in the same date window at index $startIndex."
+                }
                 $candidate = ConvertTo-NvdCandidate $cve -IncludeNonMatching:($tracked.ContainsKey($recordId))
                 if ($null -ne $candidate) {
                     # Date windows can overlap at the 120-day boundary.
                     $items[$candidate.RecordId] = $candidate
                 }
+                elseif ($items.Contains($recordId)) {
+                    # A later window can contain a newer, below-threshold revision.
+                    # Untracked CVEs should not retain the older qualifying result.
+                    $items.Remove($recordId)
+                }
             }
-            $startIndex += $page.Count
+            $startIndex += $page.Rows.Count
         } while ($startIndex -lt $total)
 
         $windowStart = $windowEnd

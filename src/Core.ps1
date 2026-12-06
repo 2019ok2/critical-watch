@@ -92,37 +92,41 @@ function Get-CWValueHash {
     return ('v2:'+(Get-CWHash $text))
 }
 
-function Update-CWLegacyEvidence {
-    param($Stored,$Current,$CurrentDetails,[string]$DetailsField)
-    # Repair only representations confirmed by the newly fetched evidence.
-    # All other differences, including a genuine title or package edit, survive.
-    if ($Stored.Title -cne $Current.Title) {
-        $oldDecoding=[Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::UTF8.GetBytes($Current.Title))
-        if ([string]::Equals($Stored.Title,$oldDecoding,[StringComparison]::Ordinal)) { $Stored.Title=$Current.Title }
+function Assert-CWKevEvidence {
+    param($Details, [string]$Context)
+    if ($Details -isnot [Collections.IDictionary] -or -not $Details.Contains('ShortDescription') -or -not $Details.Contains('KnownRansomwareCampaignUse')) {
+        throw "Unsupported KEV evidence in $Context. Both ShortDescription and KnownRansomwareCampaignUse fields are required."
     }
-    if ($Current.Source -eq 'AmazonLinux2023') {
-        # Older versions joined ALAS package names in culture order, which differs
-        # between engines. Adopt the ordinal text only when the names are the same.
-        $oldText=$Stored[$DetailsField]
-        if ($oldText -isnot [string] -or $CurrentDetails -isnot [string] -or $oldText -ceq $CurrentDetails) { return }
-        $oldNames=[string[]]($oldText -split ', ')
-        $newNames=[string[]]($CurrentDetails -split ', ')
-        [array]::Sort($oldNames,[StringComparer]::Ordinal)
-        [array]::Sort($newNames,[StringComparer]::Ordinal)
-        if (($oldNames -join "`n") -cne ($newNames -join "`n")) { return }
-        if ($Stored.Title -ceq ([string]$Current.RecordId+' - '+$oldText)) { $Stored.Title=$Current.Title }
-        $Stored[$DetailsField]=$CurrentDetails
-        return
+}
+
+function Assert-CWStoredEvidence {
+    param($Record, [string]$DetailsField, [string]$File)
+
+    if ($Record -isnot [Collections.IDictionary] -or -not $Record['RecordId'] -or -not $Record['Source'] -or
+        $Record['ObservationStatus'] -notin @('Observed','NotInLatestCandidateSnapshot') -or $Record['MeetsThreshold'] -isnot [bool] -or
+        -not $Record.Contains($DetailsField)) {
+        throw "Unsupported or incomplete record in $File. Preserve the file for recovery."
     }
-    if ($Current.Source -ne 'RedHat') { return }
-    $details=$Stored[$DetailsField]
-    if ($details -isnot [Collections.IDictionary] -or $CurrentDetails -isnot [Collections.IDictionary]) { return }
-    $oldNames=[string[]]$details['AffectedPackages']
-    $newNames=[string[]]$CurrentDetails['AffectedPackages']
-    if ($null -eq $oldNames -or $null -eq $newNames -or $oldNames.Count -ge $newNames.Count) { return }
-    $exact=[Collections.Generic.HashSet[string]]::new($newNames,[StringComparer]::Ordinal)
-    $folded=[Collections.Generic.HashSet[string]]::new($oldNames,[StringComparer]::OrdinalIgnoreCase)
-    if ($exact.IsSupersetOf($oldNames) -and $folded.SetEquals($newNames)) { $details.AffectedPackages=$newNames }
+    if ($Record.Source -eq 'CISAKEV') { Assert-CWKevEvidence $Record[$DetailsField] $File }
+}
+
+function Assert-CWCheckpointState {
+    param($State, [string]$File='state.json')
+
+    if ($State -isnot [Collections.IDictionary] -or $State['SchemaVersion'] -ne 2 -or $State['Sources'] -isnot [Collections.IDictionary]) {
+        throw "Unsupported or invalid $File. Preserve the file and use a new output directory if restarting."
+    }
+    foreach ($source in $State.Sources.Values) {
+        if ($source -isnot [Collections.IDictionary] -or $source['Seen'] -isnot [Collections.IDictionary] -or -not $source['BootstrapSinceUtc'] -or -not $source.Contains('LastSuccessUtc')) {
+            throw "Unsupported or incomplete source checkpoint in $File."
+        }
+        foreach ($seen in $source.Seen.Values) {
+            if ($seen -isnot [Collections.IDictionary] -or $seen['Hash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $seen['Present'] -isnot [bool]) {
+                throw "Unsupported stored fingerprint or presence flag in $File."
+            }
+            Assert-CWStoredEvidence $seen['Record'] 'ContentFingerprintData' $File
+        }
+    }
 }
 
 function ConvertTo-CWCandidate {
@@ -141,11 +145,14 @@ function ConvertTo-CWCandidate {
     $maximum = $null
     if ($scores.Count -gt 0) { $maximum = ($scores | Measure-Object -Property Score -Maximum).Maximum }
     $isCritical = ([string]$value.Severity).Trim() -ieq 'Critical'
-    $meetsThreshold=$isCritical -or ($null -ne $maximum -and $maximum -ge 9.0)
+    $knownExploited = $Source -eq 'CISAKEV'
+    if ($knownExploited) { Assert-CWKevEvidence $value['ContentFingerprintData'] 'source response' }
+    $meetsThreshold=$isCritical -or ($null -ne $maximum -and $maximum -ge 9.0) -or $knownExploited
     if (-not $meetsThreshold -and -not $AllowNonMatching) { return $null }
     $reasons = @()
     if ($null -ne $maximum -and $maximum -ge 9.0) { $reasons += 'CvssAtLeast9' }
     if ($isCritical) { $reasons += 'PublishedCritical' }
+    if ($knownExploited) { $reasons += 'KnownExploited' }
     return [pscustomobject][ordered]@{
         Source=$Source;RecordId=[string]$value.RecordId;RecordType=[string]$value.RecordType
         CveIds=@($value.CveIds | Where-Object { $_ } | Sort-Object -Unique)
@@ -225,7 +232,10 @@ function Invoke-CriticalWatch {
         $state = @{SchemaVersion=2;Sources=@{}}
         if (Test-Path -LiteralPath $statePath) {
             $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $statePath))
-            if ($state.SchemaVersion -ne 2 -or $state.Sources -isnot [Collections.IDictionary]) { throw 'Unsupported or invalid state.json (only schema version 2 is supported). Preserve the file and use a different output directory if restarting.' }
+            Assert-CWCheckpointState $state
+        }
+        elseif ((Test-Path -LiteralPath (Join-Path $directory 'review-state.json')) -or (Test-Path -LiteralPath (Join-Path $directory 'status.json'))) {
+            throw 'Missing state.json in an existing collection. Restore the source checkpoints from backup before collecting.'
         }
         $reviewState=Read-CWReviewState -Directory $directory
         Import-CWReviewRuns -Directory $directory -State $reviewState
@@ -245,25 +255,29 @@ function Invoke-CriticalWatch {
                 $state.Sources[$source] = @{Seen=@{};LastSuccessUtc=$null;BootstrapSinceUtc=$cutoff.ToString('o')}
             }
             $sourceState = ConvertTo-CWHashtable $state.Sources[$source]
-            if ($sourceState.Seen -isnot [Collections.IDictionary]) { throw ('Invalid state for source ' + $source) }
             $isFirst = -not $sourceState.LastSuccessUtc
-            $sourceCutoff = $cutoff
-            if ($sourceState.BootstrapSinceUtc) { $sourceCutoff = [DateTimeOffset]::Parse($sourceState.BootstrapSinceUtc) }
+            $sourceCutoff = [DateTimeOffset]::Parse($sourceState.BootstrapSinceUtc)
             $since = $sourceCutoff
-            if ($sourceState.LastSuccessUtc) { $since = [DateTimeOffset]::Parse($sourceState.LastSuccessUtc).AddHours(-$OverlapHours) }
+            if ($sourceState.LastSuccessUtc) {
+                $lastSuccess=[DateTimeOffset]::Parse($sourceState.LastSuccessUtc)
+                if ($lastSuccess -gt $NowUtc) { throw ('Source checkpoint is in the future: ' + $source + '. Check the system clock.') }
+                $since=$lastSuccess.AddHours(-$OverlapHours)
+            }
             if ($since -ge $NowUtc) { throw ('Source checkpoint is in the future: ' + $source + '. Check the system clock.') }
             try {
                 $result = & $SourceFetchers[$sourceName] $since $NowUtc @($sourceState.Seen.Keys)
-                if ($null -eq $result -or $null -eq $result.PSObject.Properties['Items']) { throw 'Source did not return an Items collection.' }
+                if ($null -eq $result -or -not $result.PSObject.Properties['Items'] -or $result.Items -isnot [Collections.IList]) { throw 'Source did not return an Items array.' }
+                if (-not $result.PSObject.Properties['Mode'] -or $result.Mode -notin @('Delta','Snapshot')) { throw 'Source returned an unknown collection mode.' }
+                if ($result.PSObject.Properties['Source'] -and $result.Source -ne $source) { throw 'Source result does not match the requested source.' }
                 $sourceEvents = New-Object 'Collections.Generic.List[object]'
                 $sourceObserved = New-Object 'Collections.Generic.List[string]'
-                $migratedReviewRecords=@{}
                 $unique = @{}
                 foreach ($rawItem in @($result.Items)) {
                     $rawIdentity=ConvertTo-CWHashtable $rawItem
                     $allowNonMatching=$sourceState.Seen.ContainsKey([string]$rawIdentity['RecordId'])
                     $item = ConvertTo-CWCandidate -Item $rawItem -Source $source -AllowNonMatching:$allowNonMatching
                     if ($null -eq $item) { continue }
+                    if ($unique.ContainsKey($item.RecordId)) { throw ('Duplicate source record ID: '+$item.RecordId) }
                     $unique[$item.RecordId] = $item
                 }
                 foreach ($id in ($unique.Keys | Sort-Object)) {
@@ -271,21 +285,9 @@ function Invoke-CriticalWatch {
                     $fingerprint = Get-CWValueHash $item
                     $known = $sourceState.Seen.ContainsKey($id)
                     $seen=$sourceState.Seen[$id]
-                    if ($known -and $seen.Hash -notlike 'v2:*' -and $seen['Record']) {
-                        Update-CWLegacyEvidence $seen.Record $item $item.ContentFingerprintData 'ContentFingerprintData'
-                        $seen.Hash=Get-CWValueHash $seen.Record
-                    }
-                    $reappeared = $known -and $result.Mode -eq 'Snapshot' -and $sourceState.Seen[$id].ContainsKey('Present') -and -not $sourceState.Seen[$id].Present
+                    $reappeared = $known -and -not $seen.Present
                     $reviewKey=$source+':'+$id
                     $durableRecord=$reviewState.Records[$reviewKey]
-                    if ($durableRecord -and ($durableRecord.Fingerprint -notlike 'v2:*' -or $durableRecord['LegacyEvidence'])) {
-                        # Commit the migration only after this source has completed.
-                        $durableRecord=ConvertTo-CWHashtable $durableRecord
-                        Update-CWLegacyEvidence $durableRecord.Record $item $item.ContentFingerprintData 'SourceDetails'
-                        $durableRecord.Fingerprint=Get-CWValueHash (Get-CWSemanticRecord $durableRecord.Record)
-                        $durableRecord.Remove('LegacyEvidence')
-                        $migratedReviewRecords[$reviewKey]=$durableRecord
-                    }
                     $durableDifference=$durableRecord -and $durableRecord.Fingerprint -ne (Get-CWValueHash (Get-CWSemanticRecord $item))
                     $changed = $durableDifference -or -not $known -or $sourceState.Seen[$id].Hash -ne $fingerprint -or $reappeared
                     $emit = $changed
@@ -305,10 +307,15 @@ function Invoke-CriticalWatch {
                         $previous=$null
                         if ($known) { $previous=$seen['Record'] }
                         if ($durableRecord) { $previous=$durableRecord.Record }
-                        $assessment=Get-CWChangeAssessment -Previous $previous -Current $item
-                        if (-not $known) { $assessment=[pscustomobject]@{Kind='NewCandidate';Reasons=@('NewCandidate');NeedsReview=$true} }
+                        $assessment=if ($known) { Get-CWChangeAssessment -Previous $previous -Current $item }
+                            else { [pscustomobject]@{Kind='NewCandidate';Reasons=@('NewCandidate');NeedsReview=$true} }
                         if ($reappeared) { $assessment=[pscustomobject]@{Kind='Reappeared';Reasons=@('Reappeared')+@($assessment.Reasons | Where-Object {$_ -ne 'TimestampOnly'});NeedsReview=$true} }
                         $event = [ordered]@{ChangeType=$(if($reappeared){'Reappeared'}elseif($known){'Updated'}else{'New'});ObservedAt=$NowUtc.ToString('o');TriageStatus='SeeReviewState';ChangeKind=$assessment.Kind;ChangeReasons=$assessment.Reasons;NeedsReview=$assessment.NeedsReview}
+                        if ($previous -and $source -ne 'CISAKEV' -and $event.ChangeType -eq 'Updated' -and
+                            $previous['CveIds'] -is [array] -and $previous['Products'] -is [array] -and $previous['ObservationStatus'] -eq 'Observed' -and
+                            ($assessment.Reasons -contains 'AffectedProductsChanged' -or $assessment.Reasons -contains 'CveAssociationChanged')) {
+                            $event.PreviousAssociation=[ordered]@{CveIds=$previous.CveIds;Products=$previous.Products;ObservationStatus=$previous.ObservationStatus}
+                        }
                         foreach ($property in $item.PSObject.Properties) {
                             if ($property.Name -eq 'ContentFingerprintData') { $event['SourceDetails'] = $property.Value }
                             else { $event[$property.Name] = $property.Value }
@@ -316,33 +323,34 @@ function Invoke-CriticalWatch {
                         $sourceEvents.Add([pscustomobject]$event)
                     }
                 }
+                $missingIds=@()
                 if ($result.Mode -eq 'Snapshot') {
-                    foreach ($seenId in $sourceState.Seen.Keys) {
-                        if (-not $unique.ContainsKey($seenId)) {
-                            $seen=$sourceState.Seen[$seenId]
-                            $wasPresent=-not $seen.ContainsKey('Present') -or $seen.Present
-                            if ($wasPresent -and $reviewState.Records.ContainsKey($source+':'+$seenId)) {
-                                $missing=$seen['Record']
-                                if ($null -eq $missing -and $reviewState.Records.ContainsKey($source+':'+$seenId)) { $missing=$reviewState.Records[$source+':'+$seenId].Record }
-                                if ($null -ne $missing) {
-                                    $missing=ConvertTo-CWHashtable $missing
-                                    $missing.ObservationStatus='NotInLatestCandidateSnapshot'
-                                    $event=[ordered]@{ChangeType='NoLongerListed';ChangeKind='UnclassifiedChange';ChangeReasons=@('CandidateNoLongerListed');NeedsReview=$true;ObservedAt=$NowUtc.ToString('o');TriageStatus='SeeReviewState'}
-                                    foreach ($field in $missing.Keys) {
-                                        if ($field -eq 'ContentFingerprintData') { $event['SourceDetails']=$missing[$field] }
-                                        else { $event[$field]=$missing[$field] }
-                                    }
-                                    $sourceEvents.Add([pscustomobject]$event)
-                                    $seen.Record=$missing
-                                }
-                            }
-                            $seen.Present=$false
-                        }
+                    $missingIds=@($sourceState.Seen.Keys | Where-Object { -not $unique.ContainsKey($_) })
+                }
+                elseif ($result.PSObject.Properties['MissingRecordIds']) {
+                    if ($result.MissingRecordIds -isnot [array]) { throw 'MissingRecordIds must be an array.' }
+                    $missingIds=$result.MissingRecordIds
+                }
+                foreach ($seenId in $missingIds) {
+                    if ($seenId -isnot [string] -or -not $sourceState.Seen.ContainsKey($seenId) -or $unique.ContainsKey($seenId)) {
+                        throw 'Source reported an unknown or contradictory missing record.'
                     }
+                    $seen=$sourceState.Seen[$seenId]
+                    if ($seen.Present -and $reviewState.Records.ContainsKey($source+':'+$seenId)) {
+                        $missing=ConvertTo-CWHashtable $seen.Record
+                        $missing.ObservationStatus='NotInLatestCandidateSnapshot'
+                        $event=[ordered]@{ChangeType='NoLongerListed';ChangeKind='UnclassifiedChange';ChangeReasons=@('CandidateNoLongerListed');NeedsReview=$true;ObservedAt=$NowUtc.ToString('o');TriageStatus='SeeReviewState'}
+                        foreach ($field in $missing.Keys) {
+                            if ($field -eq 'ContentFingerprintData') { $event['SourceDetails']=$missing[$field] }
+                            else { $event[$field]=$missing[$field] }
+                        }
+                        $sourceEvents.Add([pscustomobject]$event)
+                        $seen.Record=$missing
+                    }
+                    $seen.Present=$false
                 }
                 $sourceState.LastSuccessUtc = $NowUtc.ToString('o')
                 $state.Sources[$source] = $sourceState
-                foreach ($key in $migratedReviewRecords.Keys) { $reviewState.Records[$key]=$migratedReviewRecords[$key] }
                 foreach ($event in $sourceEvents) { $candidates.Add($event) }
                 foreach ($key in $sourceObserved) { $observedRecords.Add($key) }
                 $warnings = @()
@@ -418,7 +426,7 @@ function Invoke-CWHttpText {
         if ($isNvd) { $ClientState.LastNvdRequestUtc=[DateTimeOffset]::UtcNow }
         try {
             $response = Invoke-WebRequest -Uri $Url -Headers $headers -UserAgent 'CriticalWatch/2.1 (public vulnerability collection)' -UseBasicParsing -TimeoutSec $ClientState.TimeoutSeconds -ErrorAction Stop
-            return (ConvertFrom-CWHttpResponse -Response $response)
+            break
         }
         catch {
             $status = 0
@@ -432,4 +440,5 @@ function Invoke-CWHttpText {
             Start-Sleep -Seconds ([Math]::Min(30,5*[Math]::Pow(2,$attempt)))
         }
     }
+    return (ConvertFrom-CWHttpResponse -Response $response -Url $uri)
 }

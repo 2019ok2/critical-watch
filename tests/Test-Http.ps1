@@ -35,8 +35,22 @@ $response=[pscustomobject]@{
     Headers=@{'Content-Type'='application/json'}
 }
 try {
-    $decoded=ConvertFrom-CWHttpResponse $response
-    Assert-Http ($decoded -ceq ('{"names":["Joakim B'+[char]0xfc+'low"]}') -and (ConvertFrom-CWJsonText $decoded).names[0] -ceq ('Joakim B'+[char]0xfc+'low')) 'A body that is not valid UTF-8 must be read as Latin-1, identically on both engines'
+    $oracleUrl='https://www.oracle.com/docs/tech/security-alerts/cpuapr2026csaf.json'
+    $decoded=ConvertFrom-CWHttpResponse $response -Url $oracleUrl
+    Assert-Http ($decoded -ceq ('{"names":["Joakim B'+[char]0xfc+'low"]}') -and (ConvertFrom-CWJsonText $decoded).names[0] -ceq ('Joakim B'+[char]0xfc+'low')) 'The published Oracle name must decode identically on both engines'
+    $otherName = 'Marcos D' + [char]0xed + 'az Casti' + [char]0xf1 + 'eiras'
+    $otherUrl = 'https://www.oracle.com/docs/tech/security-alerts/cpuoct2024csaf.json'
+    $otherBytes = [Text.Encoding]::GetEncoding(28591).GetBytes($otherName)
+    Assert-Http ((ConvertFrom-CWHttpResponse @{Content=$otherBytes} -Url $otherUrl) -ceq $otherName) 'The two Latin-1 bytes in the October 2024 document must decode together.'
+    foreach ($case in @(
+        @{ Url='https://example.invalid/fixture.json'; Type='application/json'; Bytes=$latin1 }
+        @{ Url=$oracleUrl; Type='application/json; charset=utf-8'; Bytes=$latin1 }
+        @{ Url=$oracleUrl; Type='application/json'; Bytes=[byte[]]@($latin1 + 0xff) }
+    )) {
+        $failed=$false
+        try { $null=ConvertFrom-CWHttpResponse @{Content=$case.Bytes;Headers=@{'Content-Type'=$case.Type}} -Url $case.Url } catch { $failed=$true }
+        Assert-Http $failed 'Other sources, declared UTF-8, and additional corruption in the Oracle file must fail decoding.'
+    }
 } finally { $response.RawContentStream.Dispose() }
 $fixture.Content=[Text.Encoding]::UTF8.GetBytes($expected)
 $actual=Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client
@@ -74,4 +88,4 @@ $message=''
 try {Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client | Out-Null} catch {$message=$_.Exception.Message}
 Assert-Http ($message -eq 'Identifiable original transport failure') 'exceptions without Response must preserve the original error'
 Assert-Http ($fixture.Calls -eq 4 -and $fixture.Sleeps -eq 3) 'retryable transport errors must make bounded retries without masking the error'
-Write-Host 'PASS: HTTP byte/string decoding, Latin-1 fallback for bodies that are not UTF-8, raw gzip rejection, BOM handling and original exception preservation'
+Write-Host 'PASS: HTTP decoding, scoped Oracle charset exception, raw gzip rejection, BOM handling and original exception preservation'

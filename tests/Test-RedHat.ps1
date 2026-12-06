@@ -119,6 +119,18 @@ Assert-RedHatEqual 'CvssAtLeast9' ($byId['CVE-2022-10003'].MatchReasons -join ',
 Assert-RedHatEqual 'Red Hat Enterprise Linux' ($byId['CVE-2022-10003'].Products -join ',') 'A CVE returned by the RHEL product query is marked as listing RHEL'
 Assert-RedHatEqual 0 $byId['CVE-2022-10002'].Products.Count 'A CVE absent from the RHEL product query is not marked'
 Assert-RedHatEqual $false ($byId.ContainsKey('CVE-2022-10004')) 'CVSS 8.9 without Critical does not match'
+$tracked = Get-RedHatCandidates -FetchJson $fetchJson -TrackedRecordIds @($below.CVE,'CVE-2022-88888')
+$trackedBelow = @($tracked.Items | Where-Object RecordId -eq $below.CVE)
+Assert-RedHatEqual 1 $trackedBelow.Count 'A tracked below-threshold CVE actually returned by a filtered query must remain observed'
+Assert-RedHatEqual 8.9 $trackedBelow[0].CvssScores[0].Score 'Preserve the newly observed lower score'
+Assert-RedHatEqual 0 $trackedBelow[0].MatchReasons.Count 'A tracked downgrade earns no current threshold reason'
+Assert-RedHatEqual 0 @($tracked.Items | Where-Object RecordId -eq 'CVE-2022-88888').Count 'A CVE absent from all queries has no inferred lower score'
+try {
+    $below.cvss3_score = '9.2'
+    $raised = Get-RedHatCandidates -FetchJson $fetchJson -TrackedRecordIds @($below.CVE)
+    $raisedRow = @($raised.Items | Where-Object RecordId -eq $below.CVE)[0]
+    Assert-RedHatEqual 'CvssAtLeast9' ($raisedRow.MatchReasons -join ',') 'Re-escalation must restore the numeric threshold reason'
+} finally { $below.cvss3_score = '8.9' }
 Assert-RedHatEqual 'CvssAtLeast9' ($byId['CVE-2009-10005'].MatchReasons -join ',') 'CVSS v2-only candidate'
 Assert-RedHatEqual 'VendorCritical' ($byId['CVE-2020-10006'].MatchReasons -join ',') 'Old Critical candidate on second page'
 
@@ -184,4 +196,46 @@ foreach ($case in @(
         throw "An invalid page ('$($case.First)' then '$($case.Later)') must fail the snapshot. Observed '$failure'."
     }
 }
+foreach ($body in @(
+    '[{"CVE":"CVE-2026-50001"}]'
+    '[{"CVE":"CVE-2026-50001","severity":"important","cvss3_score":"broken"}]'
+    '[{"CVE":"CVE-2026-50001","severity":"critical","public_date":"invalid date"}]'
+)) {
+    $responseText.First = $body
+    $responseText.Later = '[]'
+    $failed = $false
+    try { $null = Get-RedHatCandidates -FetchJson $textPages } catch { $failed = $true }
+    if (-not $failed) { throw 'Missing classification evidence or malformed scores and dates must fail the Red Hat snapshot.' }
+}
+$overlappingPages = {
+    param($Url)
+    if ($Url -match '[?&]page=1&') { return ,@($both, $criticalOnly) }
+    if ($Url -match '[?&]page=2&') { return ,@($criticalOnly, $scoreOnly) }
+    return ,@()
+}
+$failed = $false
+try { $null = Get-RedHatCandidates -FetchJson $overlappingPages } catch { $failed = $true }
+if (-not $failed) { throw 'A CVE repeated across partial pages of the same filter must fail the snapshot.' }
+$revised = New-RedHatTestRow $both.CVE 'important' '8.0'
+foreach ($first in @($both, $revised)) {
+    $later = if ($first.severity -eq 'critical') { $revised } else { $both }
+    $changedDuringFetch = {
+        param($Url)
+        if ($Url -match 'page=1&' -and $Url -notmatch 'product=') {
+            if ($Url -match 'severity=critical') { return ,@($first) }
+            if ($Url -match 'cvss3_score=9.0') { return ,@($later) }
+        }
+        return ,@()
+    }
+    $failed = $false
+    try { $null = Get-RedHatCandidates -FetchJson $changedDuringFetch } catch { $failed = $true }
+    if (-not $failed) { throw 'Overlapping filters that both return the same CVE with contradictory threshold outcomes must not commit a stale snapshot.' }
+}
+$revised = New-RedHatTestRow $both.CVE 'critical' '9.0'
+$revised.cvss3_scoring_vector = $both.cvss3_scoring_vector.Replace('AV:A','AV:N')
+$first = $both
+$later = $revised
+$failed = $false
+try { $null = Get-RedHatCandidates -FetchJson $changedDuringFetch } catch { $failed = $true }
+if (-not $failed) { throw 'Conflicting source CVSS vectors cannot be merged as a stable snapshot even when the numeric score is unchanged.' }
 Write-Output 'Red Hat adapter tests passed.'

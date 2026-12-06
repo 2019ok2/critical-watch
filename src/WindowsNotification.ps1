@@ -27,7 +27,10 @@ function Show-CWToastWinRT {
     # The same tag and group replace an earlier copy, so a retried delivery does not stack.
     $toast.Tag = $Tag
     $toast.Group = $Group
-    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId).Show($toast)
+    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($AppId)
+    $setting = $notifier.Setting
+    if ([string]$setting -ne 'Enabled') { throw ('Windows通知が許可されていません（' + $setting + '）。') }
+    $notifier.Show($toast)
 }
 
 function Invoke-CWToastHost {

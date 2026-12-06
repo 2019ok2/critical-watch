@@ -41,18 +41,19 @@ try {
         RedHat = 'CVE-2026-91002'
         AmazonLinux2023 = 'ALAS2023-2026-91003'
         OracleMySQL = 'cpu-entrypoint/CVE-2026-91004'
+        CISAKEV = 'CVE-2026-91005'
     }
     foreach ($invocation in $invocations) {
         $report = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'status.json') | ConvertFrom-Json
         $sourceErrors = $report.Sources | Select-Object Source, Status, Error | ConvertTo-Json -Depth 5 -Compress
         Assert-EntryPoint ($invocation.ExitCode -eq 0 -and $report.Status -eq 'Success') ('Normally invoking Collect-Critical.ps1 must succeed for every source. ' + $sourceErrors)
         Assert-EntryPoint (@($invocation.LeakedFunctions).Count -eq 0) 'Collection must not export its helper functions into the caller or global scope.'
-        Assert-EntryPoint (@($report.Sources).Count -eq 4 -and $report.CandidateCount -eq 4) 'All four adapters must produce one candidate each.'
+        Assert-EntryPoint (@($report.Sources).Count -eq 5 -and $report.CandidateCount -eq 5) 'All five adapters must produce one candidate each.'
 
         $payload = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'latest.json') | ConvertFrom-Json
         $runPayload = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $report.RunDirectory 'candidates.json') | ConvertFrom-Json
         $state = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'state.json') | ConvertFrom-Json
-        Assert-EntryPoint (@($payload.Items).Count -eq 4 -and @($runPayload.Items).Count -eq 4) 'Latest and immutable run output must contain all four parsed candidates.'
+        Assert-EntryPoint (@($payload.Items).Count -eq 5 -and @($runPayload.Items).Count -eq 5) 'Latest and immutable run output must contain all five parsed candidates.'
         foreach ($source in $expected.Keys) {
             $status = @($report.Sources | Where-Object Source -eq $source)
             $item = @($payload.Items | Where-Object Source -eq $source)
@@ -71,21 +72,23 @@ try {
         Assert-EntryPoint ($redHat.MaxCvss -eq 9.1 -and $redHat.Title -ceq 'Red Hat entry-point fixture') 'Red Hat JSON must reach its real score and description parser.'
         Assert-EntryPoint ($alas.Severity -eq 'Critical' -and $alas.CveIds -contains 'CVE-2026-91003') 'ALAS HTML must reach its real severity and CVE parser.'
         Assert-EntryPoint ($oracle.MaxCvss -eq 9.7 -and $oracle.Products -contains 'MySQL Server 8.4.0') 'Oracle RSS and CSAF JSON must reach the real MySQL-scoped parser.'
-        Assert-EntryPoint ($report.ReviewTotalCount -eq 4 -and $report.ReviewPendingCount -eq 4) 'Each isolated invocation must build its own four-record review queue.'
+        Assert-EntryPoint ($report.ReviewTotalCount -eq 5 -and $report.ReviewPendingCount -eq 5) 'Each isolated invocation must build its own five-record review queue.'
+        $review = Import-Csv -LiteralPath (Join-Path $invocation.OutputDirectory 'review-queue.csv') | Where-Object Id -eq 'CVE-2026-91005'
+        Assert-EntryPoint ($review.MeetsThreshold -eq 'True' -and !$review.MaxCvss -and $review.CurrentMatchState -match '悪用') 'The unscored KEV item must show why it qualifies.'
 
         # Notification runs through the same normal invocation after the commit.
         $posts = @($invocation.TeamsPosts)
         Assert-EntryPoint ($posts.Count -eq 1) ('Each collection must post exactly one Teams message. Posts=' + $posts.Count)
-        foreach ($watched in @('CVE-2026-91002', 'ALAS2023-2026-91003', 'CVE-2026-91004', 'RHEL', 'Amazon Linux', 'MySQL')) {
+        foreach ($watched in @('CVE-2026-91002', 'ALAS2023-2026-91003', 'CVE-2026-91004', 'CVE-2026-91005', 'CISA KEV', '悪用', 'RHEL', 'Amazon Linux', 'MySQL')) {
             Assert-EntryPoint ($posts[0].Contains($watched)) ('The Teams message must include the watched item ' + $watched)
         }
         Assert-EntryPoint (-not $posts[0].Contains('CVE-2026-91001')) 'An NVD candidate without watched products must not be posted.'
         $notifyState = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'notify-state.json') | ConvertFrom-Json
-        Assert-EntryPoint ($notifyState.LastResult.Status -eq 'Sent' -and $notifyState.LastResult.Items -eq 3) 'notify-state.json must record the sent message.'
+        Assert-EntryPoint ($notifyState.LastResult.Status -eq 'Sent' -and $notifyState.LastResult.Items -eq 4) 'notify-state.json must record the sent message.'
         Assert-EntryPoint ((Get-Content -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'notify-state.json')) -notmatch 'fixture-signature') 'The webhook URL must not be written to the output directory.'
     }
     Assert-EntryPoint ($childExitCode -eq 0) ('The fixture wrapper must exit successfully. Output=' + $childOutput)
-    Write-Host 'PASS: entry point invoked twice in a clean child process; four real adapters, saved candidates, checkpoints and scope isolation'
+    Write-Host 'PASS: entry point invoked twice in a clean child process; five real adapters, saved candidates, checkpoints and scope isolation'
 }
 finally {
     $env:POWERSHELL_TELEMETRY_OPTOUT = $previousTelemetry

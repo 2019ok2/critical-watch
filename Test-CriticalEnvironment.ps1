@@ -33,6 +33,7 @@ Set-StrictMode -Version 2.0
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File,
 # so path defaults are resolved in the script body.
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'data' }
+. (Join-Path $PSScriptRoot 'src/Core.ps1')
 . (Join-Path $PSScriptRoot 'src/Environment.ps1')
 . (Join-Path $PSScriptRoot 'src/Notify.ps1')
 if (-not $NotifyConfigPath) { $NotifyConfigPath = Get-CWDefaultNotifyConfigPath -Root $PSScriptRoot }
@@ -94,7 +95,7 @@ if ($isWindowsPlatform) {
                 $info = Get-ScheduledTaskInfo -TaskName $TaskName -TaskPath '\' -ErrorAction Stop
                 $lastTaskInfo = $info | Select-Object LastRunTime, LastTaskResult, NextRunTime, NumberOfMissedRuns
             }
-            catch { $lastTaskInfo = [pscustomobject]@{ Error = $_.Exception.Message } }
+            catch { $taskError = $_.Exception.Message; $lastTaskInfo = [pscustomobject]@{ Error = $taskError } }
         }
     }
     catch { $taskError = $_.Exception.Message }
@@ -110,7 +111,7 @@ $assessment | Add-Member -NotePropertyMembers ([ordered]@{ TaskName = $TaskName;
 $notification = [ordered]@{
     Status = 'NotConfigured'; WebhookOrigin = $null; WebhookHost = $null; WebhookError = $null
     ConfigPath = $NotifyConfigPath; ConfigStatus = 'Default'; ConfigError = $null; Scope = $null; Targets = @()
-    LastResult = $null; RequirementMet = $true
+    LastResult = $null; StateError = $null; RequirementMet = $true
 }
 try {
     $config = Read-CWNotifyConfig -Path $NotifyConfigPath
@@ -129,20 +130,20 @@ try {
 }
 catch { $notification.Status = 'Unusable'; $notification.WebhookError = $_.Exception.Message }
 if ($resolvedOutput) {
-    $notifyStatePath = Join-Path $resolvedOutput 'notify-state.json'
-    if (Test-Path -LiteralPath $notifyStatePath -PathType Leaf) {
-        try { $notification.LastResult = (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($notifyStatePath))).LastResult }
-        catch { $notification.LastResult = [pscustomobject]@{ Error = 'notify-state.json is unreadable.' } }
+    try {
+        $notifyState = Read-CWNotifyState -Directory $resolvedOutput
+        if ($null -ne $notifyState) { $notification.LastResult = $notifyState['LastResult'] }
     }
+    catch { $notification.StateError = 'notify-state.json is unreadable or invalid.' }
 }
-if ($notification.Status -eq 'Unusable' -or $notification.ConfigStatus -eq 'Invalid' -or ($RequireNotification -and $notification.Status -ne 'Configured')) {
+if ($notification.StateError -or $notification.Status -eq 'Unusable' -or $notification.ConfigStatus -eq 'Invalid' -or ($RequireNotification -and $notification.Status -ne 'Configured')) {
     $notification.RequirementMet = $false
 }
 
 $exitCode = 0
 $status = 'ChecksPassed'
 if ($SkipNetwork) { $status = 'ChecksPassedWithNetworkSkipped' }
-if (-not $collectorExists -or $output.Status -ne 'Writable' -or -not $assessment.RequirementMet -or -not $notification.RequirementMet -or
+if (-not $collectorExists -or $output.Status -ne 'Writable' -or ($lastCollection -and $lastCollection.Status -eq 'Unreadable') -or -not $assessment.RequirementMet -or -not $notification.RequirementMet -or
     @($sources | Where-Object Status -eq 'Failed').Count -gt 0) {
     $status = 'ChecksFailed'
     $exitCode = 1

@@ -66,7 +66,7 @@ try {
     $op = $records[0]
     Assert-Operations ($op.Phase -eq 'Finished' -and $op.Origin -eq 'ScheduledTask' -and $op.TaskPath -eq '\CriticalWatch' -and $op.OperationsVersion -eq 1) 'A scheduled attempt must record its origin, task path and record version.'
     Assert-Operations ($op.RunId -eq $status.RunId -and $op.Sources.RedHat -eq 'Success' -and $op.Sources.NVD -eq 'Success' -and $op.OutputStatus -eq 'Success') 'The record must link the saved collection run and its per-source results.'
-    Assert-Operations ($op.TeamsStatus -eq 'Failed' -and $op.ErrorStage -eq 'TeamsSend' -and $op.ErrorCode -eq 'HTTP400' -and $op.PendingItems -eq 3) 'A failed Teams post after a saved collection must be recorded as a send failure with its unsent count.'
+    Assert-Operations ($op.TeamsStatus -eq 'Failed' -and $op.ErrorStage -eq 'TeamsSend' -and $op.ErrorCode -eq 'HTTP400' -and $op.PendingItems -eq 4) 'A failed Teams post after a saved collection must be recorded as a send failure with its unsent count.'
     Assert-Operations ($op.ExitCode -eq 2 -and $case.ExitCode -eq 2) 'A Teams failure must keep exit code 2 in both the record and the process.'
     Assert-Operations ($op.RunAsSid -match '^S-1-' -and $op.TeamsSettingId -match '^sha256:[0-9a-f]{16}$') 'The record must carry the account SID and a non-secret Teams setting identifier.'
     $operationsText = (Get-ChildItem -LiteralPath (Join-Path $case.OutputDirectory 'operations') -File | ForEach-Object { [IO.File]::ReadAllText($_.FullName) }) -join "`n"
@@ -92,8 +92,18 @@ try {
     $case = $results['Manual']
     $op = @(Read-OperationRecords $case.OutputDirectory)[0]
     Assert-Operations ($op.Origin -eq 'Manual' -and $null -eq $op.TaskPath -and $op.TeamsStatus -eq 'Skipped' -and $op.ExitCode -eq 0 -and $case.ExitCode -eq 0) 'A manual run is recorded as manual and keeps its exit code.'
+    Assert-Operations ($op.VulnerabilityNotice.Count -eq 4 -and $op.VulnerabilityNotice.Example -match 'CVE-2026-91005' -and $op.VulnerabilityNotice.Example -match 'MySQL' -and $op.VulnerabilityNotice.Example -match '悪用') 'A Teams-skipped collection still records a watched KEV notification for Windows.'
 
     $case = $results['RecordFailure']
+    Assert-Operations ($results['ManualRecordFailure'].ExitCode -eq 2) 'Manual collection must report failure to save the record used by the Windows monitor.'
+    $markerFailure=$results['StartMarkerFailure']
+    Assert-Operations ($markerFailure.ExitCode -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $markerFailure.OutputDirectory 'state.json'))) 'When the configured Teams baseline cannot be persisted, do not create unreachable notification history or advance checkpoints.'
+    $empty = $results['EmptyInvalidConfig']
+    $emptyOp = @(Read-OperationRecords $empty.OutputDirectory | Where-Object { $_.ErrorStage -eq 'WindowsNotify' })
+    Assert-Operations ($empty.ExitCode -eq 2 -and $emptyOp.Count -eq 1) 'An invalid Windows selection config must fail even with zero new candidates and Teams skipped.'
+    $held=$results['UnreadableHistory']
+    $failedHistory=@(Read-OperationRecords $held.OutputDirectory | Where-Object { $_.TeamsStatus -eq 'Failed' })
+    Assert-Operations ($held.ExitCode -eq 2 -and $failedHistory.Count -eq 1 -and $failedHistory[0].ErrorStage -eq 'NotifyState' -and $null -eq $failedHistory[0].PendingItems) 'Unreadable source history must be reported as notification state failure with unknown pending count.'
     $status = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $case.OutputDirectory 'status.json') | ConvertFrom-Json
     Assert-Operations ($status.Status -eq 'Success' -and $case.ExitCode -eq 2) 'A scheduled run that cannot write its operations record still saves the collection and exits with 2.'
     Assert-Operations (@($case.Warnings | Where-Object { $_ -like '*operations record*' }).Count -ge 1) 'A record failure must be reported as a warning.'
@@ -122,7 +132,7 @@ try {
     $observation = @{ Task = $monitorTask; Records = $read.Records; RecordsStatus = $read.Status; LaunchEvidence = @(); CorruptRecords = $read.Corrupt }
     $judged = Get-CWMonitorTransitions -Config $monitorConfig -State $null -Observation $observation -NowUtc ([DateTimeOffset]'2026-12-03T00:05:00Z')
     $opened = @($judged.Transitions | Where-Object { $_.Type -eq 'Opened' })
-    Assert-Operations ($opened.Count -eq 1 -and $opened[0].Kind -eq 'TeamsSendFailed' -and $opened[0].Detail.PendingItems -eq 3 -and $opened[0].Detail.ErrorCode -eq 'HTTP400') 'A saved Teams failure must open one Teams episode in the monitor with its unsent count.'
+    Assert-Operations ($opened.Count -eq 1 -and $opened[0].Kind -eq 'TeamsSendFailed' -and $opened[0].Detail.PendingItems -eq 4 -and $opened[0].Detail.ErrorCode -eq 'HTTP400') 'A saved Teams failure must open one Teams episode in the monitor with its unsent count.'
     $case = $results['Aborted']
     $read = Read-CWOperationRecords -OutputDirectory $case.OutputDirectory
     $monitorConfig.OutputDirectory = $case.OutputDirectory

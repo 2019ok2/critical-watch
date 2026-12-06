@@ -28,6 +28,11 @@ function Get-AlasCandidates {
     $source = 'AmazonLinux2023'
     $index = [uri]'https://alas.aws.amazon.com/alas2023.html'
     $html = [string](& $FetchText $index.AbsoluteUri)
+    if (($html -match '(?i)<html\b' -and $html -notmatch '(?i)</html\s*>') -or
+        [regex]::Matches($html, '(?i)<table\b').Count -ne [regex]::Matches($html, '(?i)</table\s*>').Count -or
+        [regex]::Matches($html, '(?i)<tr\b').Count -ne [regex]::Matches($html, '(?i)</tr\s*>').Count) {
+        throw 'The Amazon Linux 2023 advisory index contains an incomplete table or document.'
+    }
     $advisories = @{}
     $rowPattern = '(?is)<tr\b[^>]*>(.*?)</tr\s*>'
     $cellPattern = '(?is)<td\b[^>]*>(.*?)</td\s*>'
@@ -36,14 +41,20 @@ function Get-AlasCandidates {
     $tracked = @{}
     foreach ($recordId in $TrackedRecordIds) { $tracked[$recordId] = $true }
 
-    foreach ($row in [regex]::Matches($html, $rowPattern)) {
+    $rows = foreach ($table in [regex]::Matches($html, '(?is)<table\b[^>]*>.*?</table\s*>')) {
+        if ($table.Value -match '(?is)<th\b[^>]*>\s*ALAS\s*</th>|/AL2023/|ALAS2023[A-Z0-9-]*-\d{4}-\d+') {
+            [regex]::Matches($table.Value, $rowPattern)
+        }
+    }
+    foreach ($row in $rows) {
         $cells = [regex]::Matches($row.Groups[1].Value, $cellPattern)
+        if ($cells.Count -eq 0) { continue }
         if ($cells.Count -lt 3) {
-            continue
+            throw 'The Amazon Linux 2023 advisory index has an incomplete advisory row.'
         }
         $advisoryId = ConvertFrom-AlasHtmlCell $cells[2].Groups[1].Value
         if ($advisoryId -notmatch '^ALAS2023[A-Z0-9-]*-\d{4}-\d+$') {
-            continue
+            throw 'The Amazon Linux 2023 advisory index has a row without a valid advisory ID.'
         }
         if ($cells.Count -lt 6) {
             throw "The Amazon Linux 2023 advisory index is missing columns for $advisoryId."
@@ -59,13 +70,17 @@ function Get-AlasCandidates {
         }
 
         $severity = ConvertFrom-AlasHtmlCell $cells[3].Groups[1].Value
-        if (-not $severityRanks.ContainsKey($severity)) {
+        if (-not $severity -or -not $severityRanks.ContainsKey($severity)) {
             throw "The Amazon Linux 2023 advisory index has an unrecognized severity cell for $advisoryId."
         }
         $package = ConvertFrom-AlasHtmlCell $cells[4].Groups[1].Value
         $cveText = ConvertFrom-AlasHtmlCell $cells[5].Groups[1].Value
         $publishedAt = ConvertTo-AlasDate (ConvertFrom-AlasHtmlCell $cells[0].Groups[1].Value)
-        $updatedAt = ConvertTo-AlasDate (ConvertFrom-AlasHtmlCell $cells[1].Groups[1].Value)
+        $updateText = ConvertFrom-AlasHtmlCell $cells[1].Groups[1].Value
+        $updatedAt = ConvertTo-AlasDate $updateText
+        if (-not $publishedAt -or ($updateText -and -not $updatedAt)) {
+            throw "The Amazon Linux 2023 advisory index has an invalid date for $advisoryId."
+        }
 
         if (-not $advisories.ContainsKey($advisoryId)) {
             $advisories[$advisoryId] = @{

@@ -12,7 +12,7 @@ function Assert-Registration {
     if (-not $Condition) { throw ('FAIL: ' + $Message) }
 }
 
-$mutating = @('WriteConfig', 'RemoveSettingDirectory', 'RegisterApp', 'UnregisterApp', 'WriteShortcut', 'RemoveShortcut', 'RegisterMonitorTask', 'UnregisterMonitorTask')
+$mutating = @('WriteConfig', 'RemoveConfig', 'RemoveSettingDirectory', 'RegisterApp', 'UnregisterApp', 'WriteShortcut', 'RemoveShortcut', 'RegisterMonitorTask', 'UnregisterMonitorTask')
 
 function Invoke-FakeChange {
     param([string]$Name)
@@ -37,6 +37,7 @@ function New-FakeWorld {
             if ($script:world.Configs.ContainsKey($Path)) { return (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $script:world.Configs[$Path])) }
         }
         WriteConfig = { param($Path, $Text) Invoke-FakeChange 'WriteConfig'; $script:world.Configs[$Path] = $Text }
+        RemoveConfig = { param($Path) Invoke-FakeChange 'RemoveConfig'; $script:world.Configs.Remove($Path) }
         RemoveSettingDirectory = {
             param($Path)
             Invoke-FakeChange 'RemoveSettingDirectory'
@@ -130,14 +131,19 @@ try {
     $failed = $false
     try { [void](Invoke-CWMonitorRegistration -Plan $plan -Operations $operations -Confirm:$false) } catch { $failed = $true }
     Assert-Registration ($failed -and $script:world.Configs.Count -eq 0 -and $script:world.Apps.Count -eq 0 -and $script:world.Shortcuts.Count -eq 0 -and $script:world.Tasks.Count -eq 0) 'A failed first registration leaves nothing behind.'
+    Assert-Registration ($script:calls -notcontains 'RemoveSettingDirectory') 'A rollback must preserve preexisting ledgers and reports in the setting directory.'
     $operations = New-FakeWorld
     [void](Invoke-CWMonitorRegistration -Plan $plan -Operations $operations -Confirm:$false)
     $script:world.Apps.Clear()
     $script:world.FailOn = 'RegisterMonitorTask'
+    $originalRequirement = $plan.Config.TeamsRequired
+    $plan.Config.TeamsRequired = -not $originalRequirement
     $failed = $false
     try { [void](Invoke-CWMonitorRegistration -Plan $plan -Operations $operations -Confirm:$false) } catch { $failed = $true }
     Assert-Registration ($failed -and $script:world.Configs.ContainsKey($plan.ConfigPath) -and $script:world.Shortcuts.ContainsKey($plan.ShortcutPath) -and $script:world.Tasks.ContainsKey($plan.MonitorTaskName)) 'A failed update keeps the earlier registration.'
     Assert-Registration ($script:world.Apps.Count -eq 0) 'Only the sender this call added again is removed.'
+    Assert-Registration ((& $operations.ReadConfig $plan.ConfigPath).TeamsRequired -eq $originalRequirement) 'Updating a registration must restore its previous options if task setup fails.'
+    $plan.Config.TeamsRequired = $originalRequirement
 
     # 5. Another account's collector: access problems are explained, never fixed by
     #    widening permissions.
@@ -167,13 +173,13 @@ try {
     Assert-Registration ($status.MonitorStale -and $status.Overall -like '監視の確認が止まっています*') 'Checks that stopped coming are shown when the list is opened.'
     [IO.File]::WriteAllText((Join-Path $directory 'last-error.json'), '{"Utc":')
     $status = Get-CWBatchStatus -Directory $directory -Config $plan.Config -MonitorTaskSnapshot @{ Status = 'Present'; Enabled = $true } -NowUtc $at
-    Assert-Registration ($status.LastError.ErrorType -eq 'Unreadable') 'An unreadable error file is shown as an error.'
+    Assert-Registration ($status.LastError.ErrorType -eq 'Unreadable' -and $status.Overall -ne '正常') 'An unreadable error file cannot appear healthy.'
     [void](ConvertTo-CWBatchStatusHtml -Statuses @($status) -NowUtc $at)
 
     # 7. The list escapes everything it shows.
     $ledger.State.Episodes = @(@{
         EpisodeId = 'e1'; Kind = 'OutputFailed'; Target = 'report<script>alert(1)</script>.html'; Status = 'Open'; OpenedUtc = '2026-12-05T09:01:00Z'
-        LastSeenUtc = '2026-12-05T09:01:00Z'; RecoveredUtc = $null; Count = 1; CountKeys = @('a1'); Detail = $null; RecoveryDetail = $null; DisplayState = $null
+        LastSeenUtc = '2026-12-05T09:01:00Z'; RecoveredUtc = $null; Count = 1; CountKeys = @('a1'); Detail = $null; RecoveryDetail = $null; DisplayState = $null; Outcome = $null
     })
     Save-CWMonitorLedger -Path (Join-Path $directory 'ledger.json') -Ledger $ledger
     $escapeConfig = [ordered]@{}
@@ -186,11 +192,11 @@ try {
 
     # A Teams failure ended by a post through another webhook is listed as resolved with
     # its reason; a post by another account leaves the failure open with that state.
+    $failureDetail = @{ FirstFailure = @{ SettingId = 'sha256:0011223344556677'; RunAsSid = $plan.Config.ReceiverSid; ErrorStage = 'TeamsSend'; TeamsErrorCode = 'Transport' } }
     $ledger.State.Episodes = @(
-        @{ EpisodeId = 'e2'; Kind = 'TeamsSendFailed'; Target = 'Teams'; Status = 'Resolved'; OpenedUtc = '2026-12-05T09:01:00Z'; LastSeenUtc = '2026-12-05T09:01:00Z'; RecoveredUtc = '2026-12-05T09:04:00Z'; Count = 1; CountKeys = @('a2'); Detail = $null; RecoveryDetail = $null; DisplayState = $null; Outcome = 'SettingChanged' }
-        @{ EpisodeId = 'e3'; Kind = 'TeamsSendFailed'; Target = 'Teams'; Status = 'Open'; OpenedUtc = '2026-12-05T09:02:00Z'; LastSeenUtc = '2026-12-05T09:02:00Z'; RecoveredUtc = $null; Count = 1; CountKeys = @('a3'); Detail = $null; RecoveryDetail = $null; DisplayState = 'OtherAccountSent' }
-        # A ledger written before the outcome existed still reads.
-        @{ EpisodeId = 'e4'; Kind = 'SourceFailed'; Target = 'NVD'; Status = 'Recovered'; OpenedUtc = '2026-12-05T08:00:00Z'; LastSeenUtc = '2026-12-05T08:00:00Z'; RecoveredUtc = '2026-12-05T09:03:00Z'; Count = 1; CountKeys = @('a4'); Detail = $null; RecoveryDetail = $null; DisplayState = $null }
+        @{ EpisodeId = 'e2'; Kind = 'TeamsSendFailed'; Target = 'Teams'; Status = 'Resolved'; OpenedUtc = '2026-12-05T09:01:00Z'; LastSeenUtc = '2026-12-05T09:01:00Z'; RecoveredUtc = '2026-12-05T09:04:00Z'; Count = 1; CountKeys = @('a2'); Detail = $failureDetail; RecoveryDetail = $null; DisplayState = $null; Outcome = 'SettingChanged' }
+        @{ EpisodeId = 'e3'; Kind = 'TeamsSendFailed'; Target = 'Teams'; Status = 'Open'; OpenedUtc = '2026-12-05T09:02:00Z'; LastSeenUtc = '2026-12-05T09:02:00Z'; RecoveredUtc = $null; Count = 1; CountKeys = @('a3'); Detail = $failureDetail; RecoveryDetail = $null; DisplayState = 'OtherAccountSent'; Outcome = $null }
+        @{ EpisodeId = 'e4'; Kind = 'SourceFailed'; Target = 'NVD'; Status = 'Recovered'; OpenedUtc = '2026-12-05T08:00:00Z'; LastSeenUtc = '2026-12-05T08:00:00Z'; RecoveredUtc = '2026-12-05T09:03:00Z'; Count = 1; CountKeys = @('a4'); Detail = $null; RecoveryDetail = $null; DisplayState = $null; Outcome = $null }
     )
     Save-CWMonitorLedger -Path (Join-Path $directory 'ledger.json') -Ledger $ledger
     $status = Get-CWBatchStatus -Directory $directory -Config $plan.Config -MonitorTaskSnapshot @{ Status = 'Present'; Enabled = $true } -NowUtc $at

@@ -199,4 +199,50 @@ $failure = ''
 try { $null = Get-NvdCandidates -Since $since -Until $until -FetchJson { param($Url) $null } } catch { $failure = $_.Exception.Message }
 Assert-NvdTest ($failure -like '*invalid pagination data*') 'A null response must fail the batch.'
 
+foreach ($badPage in @(
+    @{startIndex=0; resultsPerPage=0; totalResults=0}
+    @{startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=$fixture[0]}
+    @{startIndex=0; resultsPerPage=2; totalResults=2; vulnerabilities=@($fixture[0],$fixture[0])}
+    @{startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=@(@{cve=@{id='CVE-2026-99123'; metrics=@{cvssMetricV31=@(@{cvssData=@{baseScore='corrupt'}})}}})}
+)) {
+    $failed = $false
+    try { $null = Get-NvdCandidates -Since $since -Until $until -FetchJson { $badPage } } catch { $failed = $true }
+    Assert-NvdTest $failed 'A malformed row list, duplicate CVE, or corrupt score must fail the NVD window.'
+}
+$validRow = $fixture[0].cve | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+foreach ($damaged in @('lastModified','cvssData','metricsType')) {
+    $badRow = $validRow | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+    switch ($damaged) {
+        'lastModified' { $badRow.PSObject.Properties.Remove('lastModified') }
+        'cvssData' { $badRow.metrics.cvssMetricV31[0].PSObject.Properties.Remove('cvssData') }
+        'metricsType' { $badRow.metrics = 'unexpected text' }
+    }
+    $failed = $false
+    try { $null = Get-NvdCandidates -Since $since -Until $until -FetchJson { @{startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=@(@{cve=$badRow})} } } catch { $failed=$true }
+    Assert-NvdTest $failed "NVD must report malformed $damaged even when the row has no qualifying score."
+}
+$changingTotal = {
+    param($Url)
+    if ($Url -match 'startIndex=0') { return @{ startIndex=0; resultsPerPage=1; totalResults=2; vulnerabilities=@($fixture[0]) } }
+    return @{ startIndex=1; resultsPerPage=0; totalResults=1; vulnerabilities=@() }
+}
+$failed = $false
+try { $null = Get-NvdCandidates -Since $since -Until $until -FetchJson $changingTotal } catch { $failed = $true }
+Assert-NvdTest $failed 'Changing totals must not complete an inconsistent paginated window.'
+$late = [DateTimeOffset]'2026-06-01T00:00:00Z'
+$boundaryFetch = {
+    param($Url)
+    $cve = ($fixture[1].cve | ConvertTo-Json -Depth 20 | ConvertFrom-Json)
+    $cve.lastModified = '2026-05-01T00:00:00Z'
+    if ([uri]::UnescapeDataString($Url) -match 'lastModStartDate=2026-05-01') {
+        $cve.lastModified = '2026-05-01T01:00:00Z'
+        $cve.metrics.cvssMetricV30[0].cvssData.baseScore = 8
+    }
+    return @{startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=@(@{cve=$cve})}
+}
+$bounds = @{Since=[DateTimeOffset]'2026-01-01T00:00:00Z'; Until=$late; FetchJson=$boundaryFetch}
+$boundary = Get-NvdCandidates @bounds
+Assert-NvdTest ($boundary.Items.Count -eq 0) 'An untracked CVE corrected below threshold in the next window must not emit the stale score.'
+$boundary = Get-NvdCandidates @bounds -TrackedRecordIds @('CVE-2026-10002')
+Assert-NvdTest ($boundary.Items.Count -eq 1 -and $boundary.Items[0].CvssScores[0].Score -eq 8) 'The last observation supplies the corrected score for an existing tracked CVE.'
 Write-Output 'NVD adapter tests passed.'

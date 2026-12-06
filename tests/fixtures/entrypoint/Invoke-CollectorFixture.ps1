@@ -23,6 +23,10 @@ function Invoke-WebRequest {
     $fixture = $null
     $contentType = 'application/json; charset=utf-8'
     switch ($Uri.Host) {
+        'raw.githubusercontent.com' {
+            if ($Uri.AbsolutePath -cne '/cisagov/kev-data/develop/known_exploited_vulnerabilities.json') { throw 'Unexpected KEV URL.' }
+            $fixture = 'cisa-kev.json'
+        }
         'teams.example.invalid' {
             if ($Method -ne 'Post' -or $Body -isnot [byte[]]) { throw 'Teams fixture expects a UTF-8 POST body.' }
             $teamsPosts.Add([Text.Encoding]::UTF8.GetString($Body))

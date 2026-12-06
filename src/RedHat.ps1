@@ -20,6 +20,7 @@ function ConvertTo-RedHatUtcTimestamp {
     if ([datetimeoffset]::TryParse([string]$Value, $culture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$timestamp)) {
         return $timestamp.ToUniversalTime().ToString($format, $culture)
     }
+    if (-not [string]::IsNullOrWhiteSpace([string]$Value)) { throw 'Red Hat returned an invalid public_date.' }
     return $null
 }
 
@@ -51,7 +52,7 @@ function Get-RedHatRows {
     param([scriptblock]$FetchJson, [string]$Filter)
 
     $baseUrl = 'https://access.redhat.com/hydra/rest/securitydata/cve.json'
-    $seenPages = @{}
+    $seenIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     for ($page = 1; ; $page++) {
         $url = '{0}?{1}&per_page=1000&page={2}&isCompressed=false' -f $baseUrl, $Filter, $page
         $response = ConvertFrom-RedHatEncodedJson (& $FetchJson $url)
@@ -64,7 +65,7 @@ function Get-RedHatRows {
             break
         }
 
-        $pageIds = foreach ($row in @($response)) {
+        foreach ($row in @($response)) {
             if ($null -eq $row) {
                 throw "Red Hat Security Data API returned an empty row for '$Filter' page $page."
             }
@@ -72,21 +73,18 @@ function Get-RedHatRows {
             if ($id -notmatch '^CVE-[0-9]{4}-[0-9]{4,}$') {
                 throw "Red Hat Security Data API returned a row without a valid CVE ID for '$Filter' page $page."
             }
-            $id.ToUpperInvariant()
+            if (-not $seenIds.Add($id)) {
+                throw "Red Hat Security Data API repeated CVE $id for '$Filter' on page $page."
+            }
         }
 
-        $pageKey = ($pageIds | Sort-Object) -join ','
-        if ($seenPages.ContainsKey($pageKey)) {
-            throw "Red Hat Security Data API repeated a result page for '$Filter' at page $page."
-        }
-        $seenPages[$pageKey] = $true
         @($response)
     }
 }
 
 function Get-RedHatCandidates {
     [CmdletBinding()]
-    param([Parameter(Mandatory)][scriptblock]$FetchJson)
+    param([Parameter(Mandatory)][scriptblock]$FetchJson, [string[]]$TrackedRecordIds = @())
 
     # The list API documents CVSS v2 and v3 filters. Run them separately from the
     # vendor severity filter because the API combines query parameters with AND.
@@ -100,6 +98,9 @@ function Get-RedHatCandidates {
     )
     $culture = [System.Globalization.CultureInfo]::InvariantCulture
     $byId = @{}
+    $tracked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($recordId in $TrackedRecordIds) { [void]$tracked.Add($recordId) }
+    $ratingsById = @{}
     $rhelIds = @{}
 
     foreach ($query in $queries) {
@@ -109,6 +110,7 @@ function Get-RedHatCandidates {
                 $rhelIds[$id] = $true
             }
             $severity = ([string](Get-RedHatListField -Row $row -Name 'severity')).Trim().ToLowerInvariant()
+            $cvss2Vector = [string](Get-RedHatListField -Row $row -Name 'cvss_scoring_vector')
             $cvss3Vector = [string](Get-RedHatListField -Row $row -Name 'cvss3_scoring_vector')
             $cvss3Version = '3'
             if ($cvss3Vector -match '^CVSS:(3\.[0-9]+)/') {
@@ -123,16 +125,33 @@ function Get-RedHatCandidates {
                 foreach ($field in $scoreFields.GetEnumerator()) {
                     $number = [decimal]0
                     $scoreText = [Convert]::ToString($field.Value, $culture)
-                    if ([decimal]::TryParse($scoreText, [System.Globalization.NumberStyles]::Float, $culture, [ref]$number) -and $number -ge 0 -and $number -le 10) {
-                        [pscustomobject]@{ Version = $field.Key; Source = 'RedHat'; Score = $number }
+                    if ([string]::IsNullOrWhiteSpace($scoreText)) { continue }
+                    if (-not [decimal]::TryParse($scoreText, [System.Globalization.NumberStyles]::Float, $culture, [ref]$number) -or $number -lt 0 -or $number -gt 10) {
+                        throw "Red Hat returned an invalid CVSS $($field.Key) score for $id."
                     }
+                    [pscustomobject]@{ Version = $field.Key; Source = 'RedHat'; Score = $number }
                 }
             )
+            if (-not $severity -and $scores.Count -eq 0) {
+                throw "Red Hat returned no severity or score for $id in a filtered result."
+            }
+            # The six queries overlap. A revision between queries must not mix
+            # yesterday's score with today's severity or mark a stale RHEL match.
+            $rating = @(
+                $severity
+                $cvss2Vector
+                $cvss3Vector
+                foreach ($score in $scores) { $score.Version + '=' + $score.Score.ToString('G29', $culture) }
+            ) -join '|'
+            if ($ratingsById.ContainsKey($id) -and $ratingsById[$id] -cne $rating) {
+                throw "Red Hat returned conflicting ratings for $id across queries."
+            }
+            $ratingsById[$id] = $rating
             $reasons = @(
                 if ($scores | Where-Object { $_.Score -ge 9 }) { 'CvssAtLeast9' }
                 if ($severity -eq 'critical') { 'VendorCritical' }
             )
-            if ($reasons.Count -eq 0) {
+            if ($reasons.Count -eq 0 -and -not $tracked.Contains($id)) {
                 continue
             }
 
@@ -147,7 +166,7 @@ function Get-RedHatCandidates {
             $fingerprintData = [pscustomobject]@{
                 Advisories        = [string[]]@(Get-RedHatUniqueNames (Get-RedHatListField -Row $row -Name 'advisories'))
                 AffectedPackages  = [string[]]@(Get-RedHatUniqueNames (Get-RedHatListField -Row $row -Name 'affected_packages'))
-                Cvss2Vector       = [string](Get-RedHatListField -Row $row -Name 'cvss_scoring_vector')
+                Cvss2Vector       = $cvss2Vector
                 Cvss3Vector       = $cvss3Vector
             }
 

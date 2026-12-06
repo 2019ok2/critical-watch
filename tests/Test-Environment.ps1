@@ -26,7 +26,7 @@ $task = [pscustomobject]@{
     })
     Actions = @([pscustomobject]@{
         Execute = $engine; WorkingDirectory = 'C:\Critical Watch'
-        Arguments = '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\Critical Watch\data"'
+        Arguments = '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\Critical Watch\data" -ScheduledTaskPath "\CriticalWatch" -OperationsVersion 1'
     })
 }
 
@@ -113,9 +113,10 @@ $assessment.WindowsPlatform = $true
 $assessment.Task = $task
 $task.Principal.LogonType = 'Password'
 $monitoredArguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output -ScheduledTaskPath '\CriticalWatch'
-Assert-Environment ($monitoredArguments -ceq ($goodArguments + ' -ScheduledTaskPath "\CriticalWatch" -OperationsVersion 1')) 'A new task adds the task path and record version after the quoted paths'
+Assert-Environment ($monitoredArguments -ceq $goodArguments) 'The registration command must include the task path and record version.'
+$task.Actions[0].Arguments = $goodArguments.Replace(' -ScheduledTaskPath "\CriticalWatch" -OperationsVersion 1','')
 $result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment ($result.RequirementMet -and $null -eq $result.OperationsVersion -and $null -eq $result.Actions[0].OperationsVersion) 'A task registered before operations records stays valid and reports no record version'
+Assert-Environment (-not $result.RequirementMet -and 'UnexpectedActionArguments' -in $result.Issues) 'A scheduled action missing its record identity must be flagged for re-registration.'
 $task.Actions[0].Arguments = $monitoredArguments
 $result = Get-CWTaskAssessment @assessment -RequireTask
 Assert-Environment ($result.RequirementMet -and $result.OperationsVersion -eq 1 -and $result.Actions[0].ScheduledTaskPath -ceq '\CriticalWatch' -and $result.Actions[0].CollectorPath -ceq $collector) 'A monitored task with spaces in its paths must parse every argument'
@@ -131,9 +132,8 @@ $result = Get-CWTaskAssessment @assessment -RequireTask
 Assert-Environment (-not $result.RequirementMet -and 'UnsupportedOperationsVersion' -in $result.Issues -and $null -eq $result.OperationsVersion) 'An unknown record version must not count as monitored'
 $task.Actions[0].Arguments = $goodArguments
 
-$arguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory 'C:\'
-Assert-Environment ($arguments -ceq '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\\"') 'Trailing backslash must be escaped for Windows native argument parsing'
-Assert-Environment ((New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output) -ceq $goodArguments) 'Ordinary paths preserve v1 scheduling arguments'
+$arguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory 'C:\' -ScheduledTaskPath '\CriticalWatch'
+Assert-Environment ($arguments -ceq $goodArguments.Replace($output, 'C:\\')) 'Trailing backslash must be escaped for Windows native argument parsing'
 
 $specifiedStart = [datetime]::SpecifyKind([datetime]'2026-12-05T09:30:45', [DateTimeKind]::Unspecified)
 Assert-Environment ((Format-CWTaskStartBoundary -StartAt $specifiedStart) -ceq '2026-12-05T09:30:45') 'An unspecified start time must use the local clock without a timezone conversion'
@@ -150,13 +150,11 @@ try {
     Assert-Environment ($result.Status -eq 'NotWritable' -and [IO.File]::ReadAllText($file) -ceq 'keep this content') 'An existing file at the output directory must fail without being modified'
 
     $statusPath = Join-Path $path 'status.json'
-    $failedSources = @(
-        [pscustomobject]@{ Source = 'NVD'; Status = 'Failed'; Error = "The term 'Get-NvdCandidates' is not recognized as a name of a cmdlet, function, script file, or executable program."; ErrorType = 'CommandNotFoundException'; ErrorId = 'CommandNotFoundException'; ErrorScript = 'C:\Critical Watch\Collect-Critical.ps1'; ErrorLine = 42 }
-        [pscustomobject]@{ Source = 'RedHat'; Status = 'Failed'; Error = "The term 'Get-RedHatCandidates' is not recognized as a name of a cmdlet, function, script file, or executable program." }
-        [pscustomobject]@{ Source = 'AmazonLinux2023'; Status = 'Failed'; Error = "The term 'Get-AlasCandidates' is not recognized as a name of a cmdlet, function, script file, or executable program." }
-        [pscustomobject]@{ Source = 'OracleMySQL'; Status = 'Failed'; Error = "The term 'Get-OracleMySqlCandidates' is not recognized as a name of a cmdlet, function, script file, or executable program." }
-    )
-    $storedStatus = [pscustomobject]@{ RunId = 'fixture-run'; Status = 'Failed'; ExitCode = 2; Sources = $failedSources }
+    $failedSources = @(foreach ($source in @('NVD','RedHat','AmazonLinux2023','OracleMySQL')) {
+        [pscustomobject]@{ Source=$source; Status='Failed'; Error=('Fixture failure for '+$source)
+            ErrorType='CommandNotFoundException'; ErrorId='CommandNotFoundException'; ErrorScript='Collect-Critical.ps1'; ErrorLine=42 }
+    })
+    $storedStatus = [pscustomobject]@{ SchemaVersion=2; RunId='fixture-run'; Status='Failed'; ExitCode=2; Sources=$failedSources }
     [IO.File]::WriteAllText($statusPath, (ConvertTo-Json -InputObject $storedStatus -Depth 10))
     $lastCollection = Get-CWLastCollection -Path $path
     Assert-Environment ($lastCollection.Status -eq 'Failed' -and $lastCollection.ExitCode -eq 2 -and $lastCollection.Sources.Count -eq 4) 'Preflight observation must retain the last failed collection and all four source outcomes'
@@ -168,7 +166,10 @@ try {
         $observedDetail = $lastCollection.Sources[0].PSObject.Properties[$name]
         Assert-Environment ($observedDetail -and $observedDetail.Value -ceq $failedSources[0].PSObject.Properties[$name].Value) "Preflight must retain stored error detail $name"
     }
-    Assert-Environment (-not $lastCollection.Sources[1].PSObject.Properties['ErrorLine']) 'Older stored errors without optional details must remain readable'
+    $storedStatus.SchemaVersion=1
+    [IO.File]::WriteAllText($statusPath, (ConvertTo-Json -InputObject $storedStatus -Depth 10))
+    Assert-Environment ((Get-CWLastCollection -Path $path).Status -eq 'Unreadable') 'Unsupported report versions must fail diagnostics.'
+    $storedStatus.SchemaVersion=2
 
     $savedApiKey = $env:NVD_API_KEY
     try {
@@ -189,7 +190,7 @@ try {
     $lines = & $executable -NoProfile -NonInteractive -File $entry -OutputDirectory $reportPath -TaskName ('CriticalWatch-' + [guid]::NewGuid().ToString('N')) -SkipNetwork
     $exitCode = $LASTEXITCODE
     $report = ($lines -join "`n") | ConvertFrom-Json
-    Assert-Environment (@($report.Sources).Count -eq 4 -and @($report.Sources | Where-Object Status -NE 'Skipped').Count -eq 0) 'Offline CLI emits four explicit skipped probes in clean JSON'
+    Assert-Environment (@($report.Sources).Count -eq 5 -and 'CISAKEV' -in $report.Sources.Source -and @($report.Sources | Where-Object Status -NE 'Skipped').Count -eq 0) 'Offline CLI emits five explicit skipped probes in clean JSON'
     if ($env:OS -ne 'Windows_NT') {
         Assert-Environment ($exitCode -eq 1 -and $report.ExitCode -eq 1 -and $report.Runtime.IsWindows -eq $false -and $report.Task.Status -eq 'UnsupportedPlatform') 'Non-Windows CLI must return JSON and a nonzero exit code'
         $register = Join-Path $PSScriptRoot '../Register-CriticalTask.ps1'
@@ -203,7 +204,11 @@ finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Re
 # endpoint selection, and report generation all execute against explicit fixtures.
 & {
     $script:environmentRedHatContent = '[{"CVE":"CVE-2026-99999","severity":"critical"}]'
+    $script:environmentKevContent = '{"catalogVersion":"2026.12.05","dateReleased":"2026-12-05T19:00:00Z","count":1,"vulnerabilities":[{"cveID":"CVE-2026-99999","vendorProject":"Example","product":"App","vulnerabilityName":"Example issue","shortDescription":"Example","dateAdded":"2026-12-05","dueDate":"2026-12-26","requiredAction":"Update."}]}'
     $script:environmentProbeUrls = New-Object 'Collections.Generic.List[string]'
+    $script:environmentNvdContent = '{"startIndex":0,"resultsPerPage":1,"totalResults":2,"vulnerabilities":[{"cve":{"id":"CVE-2026-99999","published":"2026-12-01T10:00:00Z","lastModified":"2026-12-02T10:00:00Z"}}]}'
+    $script:environmentAlasContent = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/entrypoint/alas.html'))
+    $script:environmentOracleContent = '<rss><channel><item><link>https://www.oracle.com/docs/tech/security-alerts/cpu.json</link></item></channel></rss>'
     function Invoke-WebRequest {
         [CmdletBinding()]
         param([string]$Uri, $Headers, [string]$UserAgent, [switch]$UseBasicParsing, [int]$TimeoutSec, [int]$MaximumRedirection)
@@ -212,10 +217,11 @@ finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Re
         $body = $null
         $responseHeaders = @{'Content-Type' = 'application/json; charset=utf-8'; 'Content-Encoding' = 'identity'}
         switch -Wildcard ($Uri) {
-            '*services.nvd.nist.gov/*' { $body = '{"vulnerabilities":[]}' }
+            '*services.nvd.nist.gov/*' { $body = $script:environmentNvdContent }
             '*access.redhat.com/*' { $body = $script:environmentRedHatContent }
-            '*alas.aws.amazon.com/*' { $body = '<html>ALAS2023</html>'; $responseHeaders['Content-Type'] = 'text/html' }
-            '*www.oracle.com/*' { $body = '<rss />'; $responseHeaders['Content-Type'] = 'application/xml' }
+            'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json' { $body = $script:environmentKevContent }
+            '*alas.aws.amazon.com/*' { $body = $script:environmentAlasContent; $responseHeaders['Content-Type'] = 'text/html' }
+            '*www.oracle.com/*' { $body = $script:environmentOracleContent; $responseHeaders['Content-Type'] = 'application/xml' }
             default { throw 'Unexpected fixture URL.' }
         }
         [pscustomobject]@{ StatusCode = 200; Headers = $responseHeaders; Content = $body }
@@ -223,7 +229,15 @@ finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Re
 
     $probes = @(Get-CWEnvironmentConnectivity -TimeoutSeconds 5)
     Assert-Environment ($script:environmentProbeUrls -contains 'https://access.redhat.com/hydra/rest/securitydata/cve.json?page=1&per_page=1&isCompressed=false') 'Red Hat connectivity must request the same uncompressed response mode as its collector'
-    Assert-Environment (@($probes | Where-Object Status -NE 'Reachable').Count -eq 0) 'All four ordinary endpoint fixtures must remain reachable'
+    Assert-Environment ($probes.Count -eq 5 -and @($probes | Where-Object Status -NE 'Reachable').Count -eq 0) 'All five ordinary endpoint fixtures must remain reachable'
+    $script:environmentNvdContent = '{"vulnerabilities":null}'
+    $script:environmentAlasContent = '<html>Temporarily unable to provide ALAS2023 updates</html>'
+    $script:environmentOracleContent = '<rss><channel/></rss>'
+    $badSources = @(Get-CWEnvironmentConnectivity -TimeoutSeconds 5 | Where-Object { $_.Source -in @('NVD','AmazonLinux2023','OracleMySQL') })
+    Assert-Environment (@($badSources | Where-Object Status -NE 'Failed').Count -eq 0) 'An advisory page or feed header without usable records must not pass preflight.'
+    $script:environmentKevContent = '{"catalogVersion":"2026.12.05","dateReleased":"2026-12-05T19:00:00Z","count":1,"vulnerabilities":[]}'
+    $kev = @(Get-CWEnvironmentConnectivity -TimeoutSeconds 5 | Where-Object Source -EQ 'CISAKEV')[0]
+    Assert-Environment ($kev.Status -eq 'Failed' -and $kev.ContentKind -eq 'JsonObject') 'A truncated KEV response is a failed JSON probe.'
 
     $cases = @(
         @{ Name = 'one-record array'; Body = '[{"CVE":"CVE-2026-99999"}]'; WantStatus = 'Reachable'; WantKind = 'JsonArray'; WantProperties = '' }
@@ -282,4 +296,24 @@ finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Re
     }
 }
 
+& {
+    function Get-ScheduledTask { [CmdletBinding()] param($TaskName,$TaskPath) }
+    $diagnosticDir=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('cw-diagnostic-'+[guid]::NewGuid().ToString('N')))).FullName
+    $notificationPath=Join-Path $diagnosticDir 'notify-state.json'
+    $lastReportPath=Join-Path $diagnosticDir 'status.json'
+    try {
+        [IO.File]::WriteAllText($notificationPath,'{"SchemaVersion":1,"HandledRuns":null,"LastResult":null}')
+        $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
+        Assert-Environment ($probe.ExitCode -eq 1 -and -not $probe.Notification.RequirementMet) 'A damaged notification ledger must fail the environment check.'
+        [IO.File]::Delete($notificationPath)
+        [IO.File]::WriteAllText($lastReportPath,'{"RunId":"older","Status":"Success","ExitCode":0,"Sources":[]}')
+        $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
+        Assert-Environment ($probe.ExitCode -eq 1 -and $probe.LastCollection.Status -eq 'Unreadable') 'An unreadable previous collection report must fail the environment check.'
+    }
+    finally {
+        [IO.File]::Delete($lastReportPath)
+        [IO.File]::Delete($notificationPath)
+        [IO.Directory]::Delete($diagnosticDir)
+    }
+}
 Write-Host 'PASS: environment assessment, stored collection errors, response diagnostics, and platform guards'

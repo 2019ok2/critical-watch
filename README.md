@@ -1,6 +1,6 @@
-# Critical Watch v2.2 — 9以上／Critical の収集、確認台帳、Teams 通知
+# Critical Watch v2.2 — CVSS 9.0 以上・Critical・CISA KEV の収集と通知
 
-Windows で半日に一度、公開情報を取得する PowerShell スクリプトです。**新しく収集する条件は「公表された CVSS 基本値のいずれかが 9.0 以上、または明示的な Critical 評価」**です。まず広く集め、対象システムへの該当性は後から確認します。収集後、RHEL・Amazon Linux・MySQL に関係する新しい候補と取得元の失敗を Teams に通知できます（第4章）。定期収集や Teams 送信の障害は、この PC の Windows 通知でも受け取れます（第6章）。
+Windows で半日に一度、5つの公開情報源から脆弱性の候補を集める PowerShell スクリプトです。**CVSS 基本値のいずれかが 9.0 以上、公開元が Critical と評価、または CISA KEV に掲載**のいずれかで収集します。KEV（Known Exploited Vulnerabilities）は、CISA が実際の悪用を確認した脆弱性のカタログです。掲載された CVE はスコアが低くても未公表でも対象になります。資産への該当性は確認台帳で判断します。第6章の監視を登録すると、既定では RHEL・Amazon Linux・MySQL の新規候補や重要な更新が Windows に日本語で届きます。チームでも受け取るには第4章で Teams の Webhook を設定します。
 
 | 取得元 | 取得方法 |
 |---|---|
@@ -8,6 +8,7 @@ Windows で半日に一度、公開情報を取得する PowerShell スクリプ
 | Red Hat | Security Data API（RHEL の記載有無も判定） |
 | Amazon Linux 2023 | ALAS2023 インデックス |
 | Oracle MySQL | 公式 CSAF RSS と JSON |
+| CISA KEV | CISA 公式 GitHub ミラーの KEV カタログ（JSON） |
 
 RHEL、Amazon Linux 2023、RDS for MySQL の資産への影響を自動判定するものではありません。NVD は全製品を対象にします。Oracle の MySQL 情報は上流製品の根拠として保持し、RDS への影響とは区別します。
 
@@ -20,6 +21,8 @@ git clone https://github.com/2019ok2/critical-watch.git
 cd critical-watch
 ```
 
+`git clone` はソースと Git 履歴を新しいディレクトリに取得し、`cd` は現在の PowerShell の作業ディレクトリをそこに移します。以下の `.\` はそのディレクトリを指します。
+
 タスクは clone したフォルダーのスクリプトを直接実行し、収集結果も既定でその中の `data` に保存します。後から移動しない場所に clone してください。サインアウト中も動かす構成（第5章）では、タスクの実行アカウントがこのフォルダーを読み書きできる場所（例：`C:\Tools\critical-watch`）を選びます。
 
 clone したファイルにはインターネットから取得した印（Zone.Identifier）が付かないため、実行ポリシーが RemoteSigned ならブロックを解除する手順は不要です。スクリプト自身が実行ポリシーを変更・回避する処理はありません。
@@ -30,19 +33,21 @@ whoami
 Get-ExecutionPolicy -List
 ```
 
+`whoami` は現在の Windows アカウントを表示し、`Get-ExecutionPolicy -List` はスコープごとの実行ポリシーを表示します。
+
 ローカルスクリプトの実行が禁止されている場合、組織管理の PC では管理者に署名・実行許可を確認します。自分で管理する PC で現在の利用者にローカルスクリプトの実行を許可する場合は、使う PowerShell で `Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned` を実行します。Windows 通知の監視タスクは Windows PowerShell 5.1 を使うため、収集に PowerShell 7 を使う場合も、通知を受ける利用者の `powershell.exe` で実行ポリシーを確認します。[Microsoft の実行ポリシーの説明](https://learn.microsoft.com/ja-jp/powershell/module/microsoft.powershell.core/about/about_execution_policies)
 
 ### 全機能を使う場合の設定順
 
 | 順番 | 誰が、どこで設定するか | 次に進む前の確認 |
 |---|---|---|
-| 1. 接続と保存先 | 収集用 Windows アカウントで、下記の環境診断を実行 | `Output.Status` が `Writable`、4件の `Sources[].Status` がすべて `Reachable` |
+| 1. 接続と保存先 | 収集用 Windows アカウントで、下記の環境診断を実行 | `Output.Status` が `Writable`、5件の `Sources[].Status` がすべて `Reachable` |
 | 2. Teams 通知 | チャネルの担当者が第4章のワークフローを作成し、収集用 Windows アカウントで URL を保存 | 指定したチャネルに「Critical Watch：Teams 通知のテスト」が届く。初回の候補も通知するには収集前に設定する |
-| 3. 手動収集と確認台帳 | 同じアカウントで収集し、下記のコマンドで結果を開く | 4取得元すべてが `Success`。候補があれば第3章の手順で確認状態とメモを保存できる |
+| 3. 手動収集と確認台帳 | 同じアカウントで収集し、下記のコマンドで結果を開く | 5取得元すべてが `Success`。候補があれば第3章の手順で確認状態とメモを保存できる |
 | 4. 定期収集 | 第5章でサインイン中のみ、またはサインアウト中も動く方式を1つ選んで登録 | 初回の定期実行が完了し、タスクの最終実行結果が `0`、出力先の `status.json` がその回の時刻に更新される |
-| 5. Windows 障害通知 | 通知を受ける利用者が第6章で監視を登録。Teams 未設定も検出するには `-TeamsRequired` を付ける | テスト通知が画面に届き、スタートメニューの「Critical Watch 運用状況」で監視の最終確認時刻が更新される |
+| 5. Windows 通知 | 脆弱性の候補と運用障害を受け取る利用者が第6章で監視を登録。Teams 未設定も検出するには `-TeamsRequired` を付ける | テスト通知が画面に届き、スタートメニューの「Critical Watch 運用状況」で監視の最終確認時刻が更新される |
 
-社内ネットワークでは、収集アカウントから外向きの HTTPS（TCP 443）で `services.nvd.nist.gov`、`access.redhat.com`、`alas.aws.amazon.com`、`www.oracle.com`（フィード内のリンクによっては `oracle.com`）とリダイレクト先に接続できるようにします。Teams 用には第4章で発行した URL のホストへの HTTPS POST も必要です。プロキシを使う場合はタスクの実行アカウントでも接続を確認します。NVD API キーは任意です（第7章）。
+社内ネットワークでは、収集アカウントから外向きの HTTPS（TCP 443）で `services.nvd.nist.gov`、`access.redhat.com`、`alas.aws.amazon.com`、`www.oracle.com`（フィード内のリンクによっては `oracle.com`）、`raw.githubusercontent.com` とリダイレクト先に接続できるようにします。Teams 用には第4章で発行した URL のホストへの HTTPS POST も必要です。プロキシを使う場合はタスクの実行アカウントでも接続を確認します。NVD API キーは任意です（第7章）。
 
 ```powershell
 .\Test-CriticalEnvironment.ps1 | Out-File .\environment-report.json -Encoding utf8
@@ -50,6 +55,8 @@ $report = Get-Content .\environment-report.json -Raw -Encoding utf8 | ConvertFro
 $report.Output
 $report.Sources | Format-Table Source, Status, HttpStatusCode, Error -Wrap
 ```
+
+診断スクリプトは結果を JSON 文字列として出力します。`Out-File` はその文字列を指定ファイルに書き込みます（既存なら上書き）。`Get-Content -Raw` はファイル全体を1つの文字列として読み、`ConvertFrom-Json` が PowerShell オブジェクトに変換します。`$report.Output` は保存先の診断、`$report.Sources` は取得元ごとの診断です。`Format-Table` は選んだ列を画面表示用に整形します。
 
 第4章で Teams のテスト投稿を確認したら、手動で一度収集します。初回は直前1日を開始範囲にします。
 
@@ -62,6 +69,8 @@ $LASTEXITCODE
 # 継続して確認する一覧。Excel で確認した後は閉じます。
 Invoke-Item .\data\review-queue.csv
 ```
+
+`$LASTEXITCODE` は直前の収集スクリプトが返した終了コードです。自動化ではこの値で分岐し（第9章）、失敗した取得元は `status.json` の `Sources` で特定します。`Invoke-Item` は CSV に関連付けられたアプリで確認一覧を開きます。
 
 `environment-report.json` は HTTP 接続、Teams 通知の設定（URL は出力しません）とタスク設定の診断です。HTTP 接続が成功しても、全ページ・全 JSON の解析成功や別アカウントでの実行成功は保証しません。収集後は `data/status.json` の各 `Sources[].Status` と `Status` を確認してください。
 
@@ -78,6 +87,20 @@ Invoke-Item .\data\review-queue.csv
 ```powershell
 .\Collect-Critical.ps1 -OutputDirectory 'D:\CriticalWatchData'
 ```
+
+### スクリプトの入出力と実装箇所
+
+| 呼び出すスクリプト | 処理と副作用 | 実装をたどる場所 |
+|---|---|---|
+| `Collect-Critical.ps1` | 1回収集し、指定した出力先の前回状態と照合して差分履歴・確認台帳・チェックポイントを保存します。既定は全取得元。`-Sources CISAKEV` で KEV だけに絞れます。`-NoNotify` は今回の Teams 送信を省き、収集結果は保存します。 | `Collect-Critical.ps1` の取得元分岐 → `src/Core.ps1` の `Invoke-CriticalWatch` → `src/Notify.ps1` |
+| `Test-CriticalEnvironment.ps1` | 実行中のアカウントで出力先の書き込み、各取得元への HTTP 接続、タスクと Webhook の設定を調べ、JSON を返します。`-RequireTask` は対応するタスクの登録を、`-RequireUnattended` は Password ログオンでの登録を成功条件に加えます。 | `src/Environment.ps1`、`src/Notify.ps1` |
+| `Set-CriticalReview.ps1` | 一覧から取得した `-Id` の確認状態と任意のメモを台帳に保存し、CSV・JSON を再生成します。`-ExpectedRevision` が現在値と違えば書き込まず終了コード 1 を返します。 | `src/Review.ps1` の `Set-CWReview` |
+| `Set-CriticalTeamsWebhook.ps1` | 収集アカウント用に URL を暗号化保存してテスト投稿します。`-Test` はテスト投稿のみ、`-Remove` はそのアカウントの保存ファイルを削除します。 | `Set-CriticalTeamsWebhook.ps1`、`src/Notify.ps1` |
+| `Register-CriticalTask.ps1` | スクリプト・出力先のパスと PowerShell 実行ファイルを Windows タスク スケジューラに登録します。収集は登録されたトリガーで始まります。`-TaskName` はタスク名、`-Credential` はサインアウト中に収集するアカウントの資格情報です。 | `Register-CriticalTask.ps1` のタスク定義と `RegisterTaskDefinition` |
+| `Register-CriticalBatchMonitor.ps1` | 通知を受けるユーザーに監視タスク・通知送信元・スタートメニュー項目を登録します。`-TaskPath` で監視対象を指定し、`-WhatIf` で予定操作を表示、`-Remove` でその監視を解除します。 | `src/MonitorSetup.ps1` |
+| `Watch-CriticalBatch.ps1` | `-SettingId` の監視設定で収集タスク・実行記録を確認し、通知対象の脆弱性や運用障害・復旧を Windows に通知して監視台帳を更新します。`-TestNotification` は表示確認用の通知を1回送ります。 | `src/BatchMonitor.ps1`、`src/WindowsNotification.ps1` |
+| `Show-CriticalBatchStatus.ps1` | 監視設定、台帳、タスクの現状を読み、監視フォルダーの `status.html` を再生成して開きます。コードから状態オブジェクトを受け取るには `-NoOpen -PassThru` を指定します。 | `Show-CriticalBatchStatus.ps1`、`src/BatchMonitor.ps1` |
+| `Test-CriticalWatch.ps1` | リポジトリ内の PowerShell ファイルを構文解析し、`tests/Test-*.ps1` を名前順に実行します。失敗時は例外で停止し、全スイートの成功時に `PASS: all offline validation suites` を表示します。 | `Test-CriticalWatch.ps1`、`tests/` |
 
 ## 2. 普段見るファイル
 
@@ -108,7 +131,7 @@ CSV は Excel 用に UTF-8 BOM を付けています。JSON は UTF-8 です。C
 | `Note` | 人が入力したメモ。 |
 | `MaxCvss` | 現在この CVE に対応する保存済み根拠の最大値。自社の環境スコアではありません。 |
 | `MeetsThreshold` | 現在の保存済み根拠の中に9以上／Criticalがあるか。 |
-| `CurrentMatchState` | 9以上またはCritical／現在は条件外／現在の情報なし。 |
+| `CurrentMatchState` | 9以上またはCritical／悪用確認（CISA KEV）／現在は条件外／現在の情報なし。 |
 | `HasCveLevelCritical` | CVE単位の明示的なCritical評価があるか。 |
 | `HasAdvisoryLevelCritical` | 関連する勧告単位のCritical評価があるか。各CVEの個別評価とは区別します。 |
 | `ChangeSummary` | スコア変更、修正情報変更、変更内容未確認など。 |
@@ -148,17 +171,17 @@ CSV は Excel 用に UTF-8 BOM を付けています。JSON は UTF-8 です。C
 
 ### 再確認の扱い
 
-Windows PowerShell 5.1 と PowerShell 7 は同じ出力先を使えます。CVSS の `10` と `10.0`、Red Hat のパッケージ一覧と ALAS のパッケージ名の並び順は同じ内容として扱います。旧版の台帳は、次にそのレコードを取得したときに保存済みの根拠から比較用ハッシュを更新します。`data` の初期化は不要です。すでに確認待ちに入った行の判断は利用者の台帳に残ります。
+Windows PowerShell 5.1 と PowerShell 7 は同じ形式で収集結果を保存します。CVSS の `10` と `10.0`、Red Hat や ALAS のパッケージの並び順だけの違いは同じ内容として扱います。2回目以降は同じ出力先を使うと、評価の変更を追いながら確認状態とメモを保持できます。
 
 | 変化 | 扱い |
 |---|---|
 | 新規の9以上／Critical、情報源の追加 | 確認一覧へ追加。 |
 | 更新日時だけの変更 | 実行履歴へ記録。確認済みを再確認に戻しません。 |
-| 点数、評価、影響製品・範囲、修正情報の変更 | メモと人の確認状態を保持し、`NeedsReview=true`。 |
+| 点数、評価、影響製品・範囲、修正情報の変更 | メモと人の確認状態を保持し、`NeedsReview=true`。同じ CVE に更新が続いた場合、確認を完了するまで各変更理由を一覧に残します。時系列は実行ID別の履歴で確認できます。 |
 | 説明やリンクなど重要性を自動判別できない変更 | 「変更内容未確認」として残します。 |
-| 追跡済みの NVD・Oracle・ALAS の明示的な格下げ | 条件外の値も更新として保存し、再確認へ回します。新規の低スコアを集めることはしません。 |
-| Oracle の改訂で、勧告に残る脆弱性の対象製品から MySQL が外れた | 追跡済みのレコードを「MySQL の製品・スコアなし」の更新として保存し、再確認へ回します。以前の MySQL のスコアは現在の根拠として残しません。勧告から脆弱性そのものが消えた場合は、理由を判断できないため更新として扱いません。 |
-| Red Hat などの候補スナップショットから消失 | 「取得元の候補一覧から消失・理由未確認」。修正・格下げとは断定しません。初回範囲外として記憶しただけの項目は、この消失だけでは追加しません。 |
+| 追跡中の CVE・勧告の明示的な格下げ | NVD・Red Hat・Oracle・ALAS が返した新しい評価を保存して再確認に回します。Red Hat の検索結果から消えただけなら、新しいスコアは不明です。 |
+| Oracle の改訂で MySQL や CVE の記載が外れた | MySQL の対象製品が外れた場合は製品・スコアの変更を記録します。同じ勧告の改訂版を最後まで正常に読み、追跡中の CVE 自体が外れていた場合も再確認に回し、以前の評価を現在値から外します。掲載終了の理由は不明です。RSS に勧告がない場合や取得に失敗した場合は、掲載終了と判定しません。 |
+| Red Hat や CISA KEV の候補スナップショットから消失 | 「取得元の候補一覧から消失・理由未確認」。修正・格下げとは断定しません。初回範囲外として記憶しただけの項目は、この消失だけでは追加しません。 |
 | 候補一覧へ再登場 | 再確認へ回します。保存途中の停止から同じ事象を復旧した場合は二重に戻しません。 |
 | 勧告と CVE の対応が変化 | 以前の対応関係と根拠を保持し、別の CVE の新スコアを旧 CVE に転記しません。 |
 
@@ -168,8 +191,8 @@ Windows PowerShell 5.1 と PowerShell 7 は同じ出力先を使えます。CVSS
 
 収集が保存された後、その実行で記録された変更から次の条件をすべて満たすものを1通にまとめて送ります。
 
-- 新規、取得元の候補一覧への再登場、または実質的な更新（CVSS・Critical 評価・影響製品・CVE 対応・修正情報の変更）。説明文やリンクだけの変更、日時だけの変更は送りません。
-- 現在の根拠で 9.0 以上または Critical。格下げは送りません（確認一覧には残ります）。
+- 新規、再登場、または実質的な更新（CVSS・Critical 評価・影響製品・CVE 対応・修正情報・KEV のランサムウェア悪用情報の変更）。説明文やリンクだけの変更は確認一覧で扱い、日時だけの変更は履歴に残します。
+- 現在の根拠が CVSS 9.0 以上、Critical、または KEV 掲載のいずれかに該当する。
 - 監視対象に関係する（既定）。
 
 | 監視対象 | 判定 |
@@ -177,6 +200,10 @@ Windows PowerShell 5.1 と PowerShell 7 は同じ出力先を使えます。CVSS
 | RHEL | Red Hat のデータに RHEL の記載がある CVE、または NVD の CPE に `redhat:enterprise_linux` がある CVE |
 | Amazon Linux | ALAS2023 の Critical 勧告すべて、または NVD の CPE に `amazon:linux` がある CVE |
 | MySQL | Oracle CSAF の MySQL 製品の候補すべて、または NVD の CPE に `mysql` がある CVE。RDS for MySQL への影響は判定しません |
+
+KEV の候補はカタログのベンダー名・製品名に加え、同じ CVE について台帳に残っている現在の製品情報でも照合します。たとえば KEV が上流の製品名のみを記載していても、Red Hat 側にその CVE の RHEL の根拠があれば対象になります。全製品を通知したい場合は `Scope` を `All` に変更します。
+
+KEV の説明文、ランサムウェア悪用情報、対応期限、必要な対策は初回収集から保存し、次回の成功時に比較します。
 
 NVD の新しい CVE は多くの場合まだ CPE（製品情報）がなく、監視対象と判定できません。そのため NVD だけの候補は、CPE が付いた時点（「影響製品・範囲変更」の更新）で通知されることがあります。全製品の候補は従来どおり `review-queue.csv` で確認します。
 
@@ -186,11 +213,11 @@ NVD の新しい CVE は多くの場合まだ CPE（製品情報）がなく、�
 
 Webhook を設定した後に最初に始まった収集から通知の対象にします。この開始は収集を始める前に `notify-state.json` に記録するため、その回の通知が設定ファイルの誤りなどで失敗しても、修正後の通知でその回の CVE を1回だけ送ります。それより前に始まった実行は通知済みとして扱います。
 
-送信に失敗した実行は通知済みにせず、次回の通知でまとめて再送します。再送時はレコードごとに最新の状態で判定し、その間に候補一覧から消えたもの・9.0 未満になったものは送りません。表示するスコアも最新の値です。取得元の失敗・復旧も、未送信の各回の記録（`runs/<実行ID>/status.json`）を古い順に読み直して送ります。
+送信に失敗した実行は通知済みにせず、次回の通知でまとめて再送します。再送時はレコードごとに最新の状態で判定し、現在も収集条件に該当する候補を送ります。表示するスコアも最新の値です。取得元の失敗・復旧も、未送信の各回の記録（`runs/<実行ID>/status.json`）を古い順に読み直して送ります。
 
 - 次の回が一部の取得元だけを収集した場合も、まだ送れていない失敗は「（日時）の収集から」として送ります。
 - 未送信の間に失敗して復旧した取得元は、「一時的な取得失敗（すでに復旧）」として1通にまとめます。何度も失敗と復旧を繰り返した場合も取得元ごとに1行で、回数・最初の失敗・最後の復旧・最後のエラーだけを表示します。失敗した期間は、復旧した収集が同じ範囲から取り直しています。
-- 未送信の回の `status.json` が読めない（ロック中・破損）場合は、取得元の失敗がなかったとはみなしません。その回以降の取得元の成否は読み取れるようになるまで保留し、読めた後の通知で1回だけ送ります（CVE の通知は保留しません）。保留中に送る通知には、読めない実行IDを表示します。破損したファイルは修復するか取り除くと、その回を成否不明として読み飛ばし、続きの回から送ります。
+- 未送信の回の `status.json` が欠落・破損している場合、その回以降の取得元の失敗・復旧は保留し、収集コマンドは終了コード `2` を返します。読み取れる CVE は先に送信できます。該当する `runs/<実行ID>/status.json` をバックアップから復元すると、次回は保留分から再開します。未処理の `candidates.json` が壊れている場合も、その実行を未送信として保持します。
 - 送信できた後は、同じ失敗・復旧を繰り返し送りません。
 
 ### 設定手順
@@ -214,7 +241,7 @@ Webhook を設定した後に最初に始まった収集から通知の対象に
 ```powershell
 .\Set-CriticalTeamsWebhook.ps1 -Test     # テスト通知だけ送る
 .\Set-CriticalTeamsWebhook.ps1 -Remove   # 保存した URL を削除
-.\Collect-Critical.ps1 -NoNotify         # この実行だけ通知しない（次回の通知に含まれます）
+.\Collect-Critical.ps1 -NoNotify         # 今回の Teams 投稿を省く。Windows 通知は有効
 ```
 
 Webhook URL を知っている人は誰でもチャネルに投稿できます。URL をファイル・チケット・チャットに貼らないでください。保存したファイルは、同じ PC の同じ Windows アカウントでしか復号できません。サインアウト中も動かす別アカウントのタスクでは、そのアカウントで手順2を実行します（例：`runas /user:<アカウント> pwsh`）。環境変数 `CRITICAL_WATCH_TEAMS_WEBHOOK_URL` を設定すると、保存ファイルより優先します。
@@ -227,6 +254,8 @@ Webhook URL を知っている人は誰でもチャネルに投稿できます�
 Copy-Item .\config\notify.json .\config\notify.local.json
 notepad .\config\notify.local.json
 ```
+
+`Copy-Item` でローカル設定を初めて作成し、`notepad` で編集・保存します。すでにローカル設定がある場合は2行目だけ実行すれば、それまでの設定に追記できます。
 
 | 項目 | 意味 |
 |---|---|
@@ -264,6 +293,8 @@ Remove-Variable credential
   Out-File .\environment-report.json -Encoding utf8
 ```
 
+`Get-Credential` は入力された資格情報を `PSCredential` として返します。`Register-CriticalTask.ps1` に渡した後、`Remove-Variable` でこのセッションの変数を削除します。
+
 スクリプトはパスワードをファイルやログへ保存しません。Windows Task Scheduler の Password ログオンに渡し、資格情報の管理は Windows が行います。アカウントの権限・バッチログオン・パスワード期限・プロキシなどの影響は実機で確認してください。
 
 無人実行だけログオンエラーになる場合は、管理者に［ローカル セキュリティ ポリシー］または適用中のグループポリシーの［ローカル ポリシー］→［ユーザー権利の割り当て］で、実行アカウントの「バッチ ジョブとしてログオン」と、その拒否設定を確認してもらいます。指定時刻の収集が必要な PC は、Windows の［設定］→［システム］の電源設定で、その時間帯にスリープに入らないようにします。登録スクリプトはスリープ解除を設定しません。[Microsoft のタスク実行権限の確認手順](https://learn.microsoft.com/ja-jp/troubleshoot/windows-server/system-management-components/troubleshooting-task-scheduler-access-denied-error)
@@ -275,11 +306,17 @@ Get-ScheduledTaskInfo -TaskName 'CriticalWatch-Unattended' |
   Select-Object LastRunTime, LastTaskResult, NextRunTime
 ```
 
+`Get-ScheduledTaskInfo` は登録済みタスクの実行情報を読み取り、`Select-Object` は前回実行時刻・前回終了コード・次回予定時刻の3プロパティを取り出します。
+
 診断は実行ポリシーを表示しますが変更しません。スクリプトが組織の実行ポリシーで拒否された場合は、署名や配置許可を含めて管理方針に従ってください。
 
-## 6. 収集と Teams 送信の障害を Windows 通知で受け取る
+## 6. 脆弱性の候補と運用障害を Windows 通知で受け取る
 
-半日ごとの収集が始まらない、途中で止まる、取得元や一覧ファイルの更新に失敗する、Teams へ送れない、といった障害を、この PC の Windows 通知で知らせます。監視は収集とは別の、通知を受け取る利用者のタスクで動きます。サインイン中に、サインイン時と5分ごとに確認します。監視が収集を起動したり、Teams へ送信したりすることはありません。
+監視を登録した利用者には、登録後の収集で監視対象の脆弱性に新規・重要な更新があると、収集回ごとに日本語の Windows 通知が1通届きます。通知には対象件数と代表1件の ID・製品・理由が表示され、KEV の候補があれば代表例に優先されます。その回の全変更は通知にある `runs/<実行ID>/candidates.csv` で確認できます。対象製品は第4章の通知設定で決まります。監視対象の定期タスクに加え、同じ保存先での手動収集も対象です。Teams の Webhook が未設定でも、収集時に `-NoNotify` を付けても Windows 通知は利用できます。
+
+監視タスクは、通知を受け取る利用者のサインイン時と、その後5分ごとに実行記録を確認します。定期収集の未起動・中断・取得失敗や Teams の送信失敗も、次の条件で通知します。
+
+Windows 通知用の対象判定に失敗した場合は、通知設定や該当回の `candidates.json` を確認します。同じ設定ファイルのパスで収集すると、新規候補が0件でも、保存期間内に残っている失敗分を再判定します。後から配信する通知には元の収集日時を表示します。
 
 | 通知の名前 | 内容 | 復旧とみなす時 |
 |---|---|---|
@@ -311,7 +348,7 @@ Teams は、対象0件・送信スキップ・収集成功だけでは復旧と�
 
 ### 前提：収集タスクを実行記録に対応させる
 
-監視は、定期収集が出力先の `operations` フォルダー（例：`data\operations\<試行ID>.json`）に書く実行記録を読みます。実行記録は、タスクの引数に `-ScheduledTaskPath` と `-OperationsVersion 1` がある時だけ書かれます。この版の `Register-CriticalTask.ps1` は自動で付けます。手動の `Collect-Critical.ps1` は「手動」として記録し、定期収集の判定には使いません。記録は90日で削除します。
+監視は、収集が出力先の `operations` フォルダー（例：`data\operations\<試行ID>.json`）に書く実行記録を読みます。`Register-CriticalTask.ps1` はタスクの引数に `-ScheduledTaskPath` と `-OperationsVersion 1` を付け、定期収集の実行記録を識別できるようにします。手動実行は `Manual` と記録され、脆弱性の候補通知には使われますが、定期収集の成否判定からは除かれます。実行記録の保存期間は90日です。
 
 **この版より前に登録した収集タスクには、この引数がありません。** 監視では「収集タスク更新待ち」と表示します。既存のタスクは自動では書き換えないため、次の手順で登録し直してください（例は既定のタスク名）。
 
@@ -321,6 +358,8 @@ Unregister-ScheduledTask -TaskName 'CriticalWatch' -Confirm:$false
 .\Test-CriticalEnvironment.ps1 -RequireTask |
   Out-File .\environment-report.json -Encoding utf8
 ```
+
+1行目は指定名の収集タスクを削除します。`-Confirm:$false` は確認プロンプトを省く指定です。2行目で現在のスクリプトと引数を使うタスクを新規登録し、最後の診断で登録結果を読み取ります。
 
 サインアウト中も動かす構成では、`-TaskName 'CriticalWatch-Unattended' -Credential $credential` を付けて登録し直します（第5章）。登録後、`environment-report.json` の `Task.OperationsVersion` が `1` になっていることを確認します。
 
@@ -382,7 +421,8 @@ Windows 11 では、通知を受ける利用者が［設定］→［システム
 | 障害あり（N件） | 継続中の障害がある。表で発生時刻・最終確認・回数を確認 |
 | 監視の確認が止まっています | 最後の確認から15分以上たっている |
 | 監視停止 | 監視タスクが無効または未登録 |
-| 監視不能（監視台帳の破損） | 監視の記録 `ledger.json` を読めない。元のファイルは残し、判定を止めています。調べる場合は `ledger.json` を控えてから、監視を解除して登録し直します（それまでの障害の記録は引き継ぎません） |
+| 監視不能（監視台帳の破損） | `ledger.json` を保全して判定を停止しています。監視の記録フォルダーを控え、バックアップから同じ監視設定の台帳を復元します。監視の解除・再登録は過去の障害記録と未配信通知を失うため、履歴を初期化すると決めた場合に使います |
+| Windows通知に未配信があります | Windows に引き渡せていない通知があります。監視状況の未配信一覧と、Windows の通知設定を確認します |
 | 未確認 | 監視がまだ1回も確認していない |
 
 一覧には、復旧・解消済み（30日以内。送信先の変更で閉じたものは状態欄に表示）、判定できなかった時間（観測空白）、まだ表示できていない通知の件数も表示します。
@@ -415,38 +455,40 @@ Windows 11 では、通知を受ける利用者が［設定］→［システム
 | Red Hat | Security Data API の Critical、CVSS v3 9以上、CVSS v2 9以上を併合。同じ3条件に `product=Red Hat Enterprise Linux` を付けた一覧も取得。候補一覧を比較。 | Red Hat の全対象製品から収集。RHEL 一覧に含まれる CVE は `Products` が `Red Hat Enterprise Linux` になります。これは Red Hat のデータに RHEL の記載があるという意味で、影響あり・修正済みの区別は CVE ページで確認します。一覧の候補から消えた理由は取得結果だけで断定できません。 |
 | Amazon Linux 2023 | ALAS2023 の全公開インデックス。 | 初回対象は勧告の Critical。インデックスにCVSS数値はないため、そこで数値による判定はしません。Critical勧告と各CVEを関連づけます。追跡済み勧告の重要度変更も保持。 |
 | Oracle MySQL | 公式 CSAF RSS → 掲載 JSON。 | MySQL 製品IDに結びつく個別スコア・重要度を使用。他のOracle製品の高スコアや「Critical Patch Update」という文書名だけでは判定しません。明示的な勧告全体のCriticalは勧告の評価として保持。 |
+| CISA KEV（`CISAKEV`） | CISA 公式 GitHub ミラーの JSON カタログ。初回は掲載日 `dateAdded` が収集期間に入る CVE を対象にします。 | 以降は成功した取得時のカタログと比較し、新規掲載、内容変更、追跡中の CVE の掲載終了を検出します。KEV 掲載は実際の悪用の根拠として保存します。CVSS や Critical 評価は他の取得元の根拠を参照できます。 |
 
 Red Hat API は `isCompressed=false` を付けると JSON 全体を JSON 文字列として返すため、この1層を展開して読みます。環境診断では `JsonEncodedAsString: true` と表示されます。
 
-Oracle はフィードに掲載された文書を読み、文書の `current_release_date` を更新範囲として使います。**フィードから消えた文書の改訂、配信元が更新日を変えない改訂、長期間の停止による配信期間外の情報まで完全に取得できるとは保証しません。** 日付が取得できない候補は、古いと推測して除外しません。`current_release_date` が `initial_release_date` より前になっている文書（例：`cpuoct2025csaf.json`）は、その1文書で取得元全体を失敗にせず、遅い方の日付を更新日として使い、警告に残します。
+Oracle は RSS 掲載文書の `current_release_date` を使って更新範囲を判定します。フィードから消えた文書や、更新日の変わらない改訂は見逃す可能性があります。公開日と更新日が逆転した文書は取得失敗になります。既知の `cpuoct2025csaf.json` に限り、公開日・更新日・改訂履歴を照合して、すべてが確認期間より前、またはすべてが後のときだけ、警告を残して範囲外と判定します。この日付に重なる期間を指定すると失敗します。
 
 Amazon Linux 2 はこの版の ALAS 取得対象に含みません（2026年6月30日にサポート終了）。RDS 固有の影響、パッチ適用状況、利用中のエンジンバージョンは判定しません。公表済みデータを基にするため、未公表・未採点の脆弱性の検出を保証するものでもありません。
 
-後続実行は取得元ごとの前回成功時刻から2時間重ねて取得します。取得に失敗した元の成功時刻は進めず、成功した元の結果は保持します。新規取得元の最初の接続失敗後も、保存した初回開始範囲から再試行します。
+更新日時による差分取得は、取得元ごとの前回成功時刻から2時間重ねて取得します。KEV などの一覧形式の取得元は毎回一覧を比較します。取得に失敗した元の成功時刻は進めず、成功した元の結果は保持します。新規取得元の最初の接続失敗後も、保存した初回開始範囲から再試行します。
 
 API キーなしで NVD を利用できます。NVD へのリクエスト間隔は6.5秒以上です。必要なら実行アカウントの環境変数 `NVD_API_KEY` に設定できます。キーは出力・ログへ保存しません。タスクは別のログオンセッションを使うため、対話セッションだけで設定した環境変数を引き継ぐとは限りません。
 
 ## 8. 新しい版に更新する
 
-1. タスクを止め、`data` フォルダー全体をバックアップします。
-2. clone したフォルダーで `git pull` を実行します。`data`、`environment-report.json`、`config\notify.local.json` は Git の管理外なので上書きされません。タスクはこのフォルダーのスクリプトを直接実行するため、登録し直す必要はありません。ただし第6章の監視を使う場合、この版より前に登録した収集タスクは第6章の手順で一度登録し直します。
-3. `.\Collect-Critical.ps1` を手動実行し、全取得元が Success、終了コード0であることを確認してからタスクを再開します。
+1. タスクを止め、使用中の出力フォルダーをバックアップします。
+2. clone したフォルダーで `git pull` を実行します。タスクはこのフォルダーのスクリプトを直接実行します。
+3. **旧形式から新規運用を始める場合**は、未作成の出力先で初回収集します。例として `.\Collect-Critical.ps1 -OutputDirectory .\data\watch -NoNotify` を実行すると、収集結果を保存して今回の Teams 投稿を省きます。現行形式で運用中の場合は同じ出力先で手動収集し、前回との差分、確認メモ、未送信通知を引き継ぎます。
+4. 全取得元が `Success`、終了コードが `0` であることを確認します。出力先を変えた場合は、収集タスクと Windows 監視を同じ出力先で登録し直します。環境診断でタスクの引数が不正と表示された場合も、第5・6章の手順で該当タスクを登録し直します。確認が済んだらタスクを再開します。
+
+台帳や通知履歴を読み込む際に対応外の形式や必須項目の欠落を検出すると、エラーを記録して該当処理を停止します。新しい出力先を選ぶと、そこに作成した今回以降の履歴を基に差分を判定します。
 
 `git pull` が「ローカルの変更が上書きされる」と表示して止まった場合は、`git status` で変更したファイルを確認します。`config\notify.json` を直接編集していた場合は、内容を `notify.local.json` に移してから `git checkout -- config/notify.json` で元に戻し、もう一度 `git pull` します。
 
-**`data` や既存の `runs` を上書き・削除しないでください。** チェックポイント・確認状態・メモはそのまま引き継がれます。
-
-v2 以降の `data`（`state.json` の `SchemaVersion` が 2）に対応しています。v1 の `data` は読み込みません。v1 の `state.json` や実行履歴を見つけると停止し（終了コード1）、それらのファイルは変更しません。v1 から移る場合は、別の `-OutputDirectory` で新しく収集を始めてください。
+`git status` は作業ツリーとステージの変更を表示します。`git checkout -- config/notify.json` はそのファイルの作業ツリー上の変更を破棄してステージの内容を復元します。`git pull` はリモートの更新を取得し、現在のブランチに統合します。
 
 ## 9. 終了コードと障害時
 
 | コマンド | 0 | 1 | 2 |
 |---|---|---|---|
-| `Collect-Critical.ps1` | 全指定取得元の処理と出力更新に成功（Teams 通知が未設定、または通知に成功） | 状態破損・ロック・書き込みなどで中断 | 取得元の失敗、生成一覧の更新失敗、Teams 通知の失敗（収集結果は保存済み、通知は次回再送）、またはタスク実行で実行記録を保存できなかった（開始の記録だけ失敗した場合も含む。終了の記録には `ErrorStage` を `Record` として残し、記録と終了コードを一致させます） |
+| `Collect-Critical.ps1` | 全指定取得元の処理と出力更新に成功し、必要な通知処理が完了 | 状態破損、ロック、復旧用ファイルとの不一致、設定済み Teams の通知開始位置の保存失敗などで中断 | 取得元、生成一覧の更新、Windows 通知用の要約作成、Teams の送信・履歴読み取り、手動・定期実行の記録保存のいずれかが失敗。保存済みの収集結果は保持 |
 | `Set-CriticalReview.ps1` | 台帳と一覧の更新成功 | ID・Revision・ロックなどの問題 | 判断は保存済みだが生成一覧の更新に失敗 |
 | `Set-CriticalTeamsWebhook.ps1` | 保存・テスト送信・削除に成功 | URL 不正、送信失敗など | 使用しません |
 | `Register-CriticalBatchMonitor.ps1` | 登録・解除・`-WhatIf` の完了 | 登録・解除の失敗（登録はその実行で追加した分を取り消し。監視タスクを照会できない場合、解除は何も削除しない） | 使用しません |
-| `Watch-CriticalBatch.ps1` | 確認またはテスト通知の完了（別の確認が実行中で何もしなかった場合を含む） | 設定や監視の記録を読み書きできない等（監視の記録フォルダーの `last-error.json` に種類だけを残す） | 使用しません |
+| `Watch-CriticalBatch.ps1` | 確認またはテスト通知の完了（別の確認が実行中の場合を含む） | Windows への通知の引き渡しに失敗、台帳の破損、設定・記録のアクセスエラーなど | 使用しません |
 | `Test-CriticalEnvironment.ps1` | 指定条件の診断成功 | 指定条件を満たさない（保存した Webhook を復号できない、`notify.json` が不正、`-RequireNotification` 指定時の未設定を含む） | 使用しません |
 
 失敗は0件扱いにしません。NVD のページ情報（`startIndex`・`resultsPerPage`・`totalResults`）が整数で揃っていない応答や、Red Hat の `null`・空の本文・エラー本体も取得失敗として扱います。その取得元の成功時刻は進めず、Red Hat の既存候補を消失扱いにもしません。`status.json` の `Sources[].Error` と実行履歴を見ます。取得に失敗したときは、エラー本文、例外の種類、エラーID、スクリプト名、行番号を保存し、環境診断の `LastCollection.Sources` にも含めます。Red Hat の接続診断は本文の型、Content-Type、Content-Encoding、文字数、JSON のルートプロパティ名も記録します。
@@ -454,6 +496,10 @@ v2 以降の `data`（`state.json` の `SchemaVersion` が 2）に対応して�
 ExcelがCSVをロックした場合はCSVを閉じて次回実行します。台帳は保存済みであれば維持されます。収集と確認状態の更新は同じ排他ロックを使います。`state.json` や台帳の JSON が壊れているときは、空の状態で処理を続けず停止します。
 
 保存途中の停止では、復旧用ファイルから履歴・台帳・チェックポイントを整合させて次回処理を続けます。既に出力した履歴ファイルのバイト列を変更せず、失敗した取得元の情報も残します。容量上限や自動削除機能はありません。運用時は出力フォルダー全体のバックアップと容量管理を行ってください。
+
+**収集後の確認先**　取得元の結果は `runs/<実行ID>/status.json`、Teams 送信や Windows 通知用の要約作成を含む実行結果は同じ `RunId` の `operations/*.json` にあります。記録自体を書けなかった場合はコンソールの警告と終了コードを確認してください。Windows への引き渡しは別の監視タスクが行います。第6章の監視状況で確認できます。
+
+**復旧時の注意**　保存済みの履歴と `pending-commit.json` が食い違うと、処理はチェックポイントを進める前に止まります。該当ファイルを保全し、同じ実行のバックアップを照合してください。`notify-state.json` を含め履歴を丸ごと失うと、初回設定と区別できず、過去の未送信分を特定できないことがあります。
 
 ## 10. 検証
 
@@ -472,6 +518,7 @@ ExcelがCSVをロックした場合はCSVを閉じて次回実行します。台
 - [Amazon Linux 2023 セキュリティ通知](https://docs.aws.amazon.com/linux/al2023/ug/alas.html)
 - [ALAS2023 インデックス](https://alas.aws.amazon.com/alas2023.html)
 - [Oracle CSAF の説明とRSSへのリンク](https://www.oracle.com/security-alerts/cpufaq.html)
+- [CISA KEV カタログ](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)・[収集に使う CISA 公式ミラーの JSON](https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json)
 - [RDS for MySQL バージョン管理資料](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.html)
 - [Task Scheduler ログオン方式](https://learn.microsoft.com/en-us/windows/win32/taskschd/principal-logontype)
 - [Microsoft Teams：Workflows で受信 Webhook を作成する](https://support.microsoft.com/en-us/office/create-incoming-webhooks-with-workflows-for-microsoft-teams-8ae491c7-0394-4861-ba59-055e33f75498)
