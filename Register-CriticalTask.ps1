@@ -67,7 +67,8 @@ $trigger.StartBoundary = Format-CWTaskStartBoundary -StartAt $StartAt
 $trigger.Repetition.Interval = 'PT12H'
 $action = $definition.Actions.Create($taskActionExec)
 $action.Path = $engine
-$action.Arguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output
+# The task path marks scheduled runs in the operations records that the batch monitor reads.
+$action.Arguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output -ScheduledTaskPath ('\' + $TaskName)
 $action.WorkingDirectory = $PSScriptRoot
 
 $passwordForScheduler = $null

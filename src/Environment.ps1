@@ -11,12 +11,15 @@ function Resolve-CWEnvironmentOutputPath {
 }
 
 function New-CWTaskArguments {
-    param([string]$CollectorPath, [string]$OutputDirectory)
+    param([string]$CollectorPath, [string]$OutputDirectory, [string]$ScheduledTaskPath)
 
     # Windows native argument parsing halves an even run of backslashes before a closing quote.
     $escapedCollector = $CollectorPath -replace '(\\+)$', '$1$1'
     $escapedOutput = $OutputDirectory -replace '(\\+)$', '$1$1'
-    return '-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}"' -f $escapedCollector, $escapedOutput
+    $arguments = '-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}"' -f $escapedCollector, $escapedOutput
+    # A task path never ends with a backslash, so it needs no escaping.
+    if ($ScheduledTaskPath) { $arguments += (' -ScheduledTaskPath "{0}" -OperationsVersion 1' -f $ScheduledTaskPath) }
+    return $arguments
 }
 
 function Format-CWTaskStartBoundary {
@@ -32,6 +35,83 @@ function Get-CWRegisteredTask {
     try { Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction Stop }
     catch {
         if ($_.CategoryInfo.Category -ne 'ObjectNotFound') { throw }
+    }
+}
+
+function ConvertTo-CWTaskLogonTypeName {
+    param([int]$Value)
+    switch ($Value) {
+        1 { return 'Password' }
+        2 { return 'S4U' }
+        3 { return 'Interactive' }
+        4 { return 'Group' }
+        5 { return 'ServiceAccount' }
+        6 { return 'InteractiveOrPassword' }
+        default { return 'None' }
+    }
+}
+
+function Get-CWScheduledTaskSnapshot {
+    # Task Scheduler COM tells a missing task (0x80070002) from one this account may not
+    # read (0x80070005); the CIM cmdlets report both as not found. The task is returned
+    # in the shape Get-CWTaskAssessment reads.
+    param([Parameter(Mandatory = $true)][string]$TaskPath)
+    $index = $TaskPath.LastIndexOf('\')
+    $folderPath = '\'
+    if ($index -gt 0) { $folderPath = $TaskPath.Substring(0, $index) }
+    $name = $TaskPath.Substring($index + 1)
+    try {
+        $service = New-Object -ComObject 'Schedule.Service'
+        $service.Connect()
+        $registered = $service.GetFolder($folderPath).GetTask($name)
+    }
+    catch {
+        $code = $_.Exception.GetBaseException().HResult
+        if ($code -in @(0x80070002, 0x80070003)) { return @{ Status = 'Missing' } }
+        if ($code -eq 0x80070005) { return @{ Status = 'AccessDenied' } }
+        return @{ Status = 'Error'; ErrorCode = ('0x{0:X8}' -f $code) }
+    }
+    $definition = $registered.Definition
+    $stateName = switch ([int]$registered.State) { 1 { 'Disabled' } 2 { 'Queued' } 3 { 'Ready' } 4 { 'Running' } default { 'Unknown' } }
+    $triggers = @(foreach ($trigger in $definition.Triggers) {
+        $className = 'MSFT_TaskTrigger' + [int]$trigger.Type
+        if ([int]$trigger.Type -eq 1) { $className = 'MSFT_TaskTimeTrigger' }
+        $randomDelay = $null
+        try { $randomDelay = [string]$trigger.RandomDelay } catch { $randomDelay = $null }
+        [pscustomobject]@{
+            CimClass = [pscustomobject]@{ CimClassName = $className }; Enabled = [bool]$trigger.Enabled
+            StartBoundary = [string]$trigger.StartBoundary; EndBoundary = [string]$trigger.EndBoundary; RandomDelay = $randomDelay
+            Repetition = [pscustomobject]@{ Interval = [string]$trigger.Repetition.Interval; Duration = [string]$trigger.Repetition.Duration }
+        }
+    })
+    $actions = @(foreach ($action in $definition.Actions) {
+        $execute = $null; $arguments = $null; $workingDirectory = $null
+        if ([int]$action.Type -eq 0) { $execute = [string]$action.Path; $arguments = [string]$action.Arguments; $workingDirectory = [string]$action.WorkingDirectory }
+        [pscustomobject]@{ Execute = $execute; Arguments = $arguments; WorkingDirectory = $workingDirectory }
+    })
+    $settings = $definition.Settings
+    $taskFolder = $folderPath.TrimEnd('\') + '\'
+    $task = [pscustomobject]@{
+        TaskPath = $taskFolder; TaskName = $name; State = $stateName
+        Principal = [pscustomobject]@{ UserId = [string]$definition.Principal.UserId; LogonType = (ConvertTo-CWTaskLogonTypeName ([int]$definition.Principal.LogonType)); RunLevel = [string]$definition.Principal.RunLevel }
+        Settings = [pscustomobject]@{
+            Enabled = [bool]$settings.Enabled; StartWhenAvailable = [bool]$settings.StartWhenAvailable; MultipleInstances = $settings.MultipleInstances
+            ExecutionTimeLimit = [string]$settings.ExecutionTimeLimit; WakeToRun = [bool]$settings.WakeToRun
+            DisallowStartIfOnBatteries = [bool]$settings.DisallowStartIfOnBatteries; StopIfGoingOnBatteries = [bool]$settings.StopIfGoingOnBatteries
+            RunOnlyIfIdle = [bool]$settings.RunOnlyIfIdle; RunOnlyIfNetworkAvailable = [bool]$settings.RunOnlyIfNetworkAvailable
+        }
+        Triggers = $triggers; Actions = $actions
+    }
+    # A task that never ran reports 1899-12-30 (the OLE zero date).
+    $lastRun = $null
+    try {
+        $value = [datetime]$registered.LastRunTime
+        if ($value.Year -ge 2000) { $lastRun = ([DateTimeOffset]$value).ToUniversalTime().ToString('o') }
+    }
+    catch { $lastRun = $null }
+    return @{
+        Status = 'Present'; Task = $task; Enabled = ([bool]$registered.Enabled -and $stateName -ne 'Disabled'); Running = ($stateName -eq 'Running')
+        LastRunUtc = $lastRun; LastTaskResult = [long]$registered.LastTaskResult
     }
 }
 
@@ -68,6 +148,7 @@ function Get-CWTaskAssessment {
         Status = 'UnsupportedPlatform'; RequirementMet = $false; State = $null
         UserId = $null; LogonType = $null; RunLevel = $null
         Settings = $null; Triggers = @(); Actions = @(); Issues = @(); LastRunVerified = $false
+        OperationsVersion = $null
     }
     if (-not $WindowsPlatform) { return $assessment }
     if ($null -eq $Task) {
@@ -126,6 +207,7 @@ function Get-CWTaskAssessment {
             Execute = $execute
             WorkingDirectory = $workingDirectory
             CollectorPath = $null; OutputDirectory = $null
+            ScheduledTaskPath = $null; OperationsVersion = $null
         }
     })
     if ($assessment.Actions.Count -ne 1) { $issues.Add('ExpectedSingleAction') }
@@ -137,13 +219,26 @@ function Get-CWTaskAssessment {
         if (([string]$action.WorkingDirectory).TrimEnd('\') -ine $collectorDirectory.TrimEnd('\')) { $issues.Add('WrongWorkingDirectory') }
 
         $arguments = $Task.Actions[0].PSObject.Properties['Arguments']
-        # Only report the two expected path arguments. Other text may contain secrets.
-        if ($arguments -and $arguments.Value -match '^\s*-NoProfile\s+-NonInteractive\s+-File\s+"([^"]+)"\s+-OutputDirectory\s+"([^"]+)"\s*$') {
+        # Only report the expected path arguments. Other text may contain secrets.
+        # Tasks registered before operations records lack the last two arguments; they
+        # stay valid for collection and are reported with OperationsVersion $null.
+        if ($arguments -and $arguments.Value -match '^\s*-NoProfile\s+-NonInteractive\s+-File\s+"([^"]+)"\s+-OutputDirectory\s+"([^"]+)"(?:\s+-ScheduledTaskPath\s+"([^"]+)"\s+-OperationsVersion\s+([0-9]+))?\s*$') {
             $action.CollectorPath = $Matches[1]
             $action.OutputDirectory = $Matches[2] -replace '(\\\\)+$', '\'
             if ($action.CollectorPath -ine $CollectorPath) { $issues.Add('WrongCollectorPath') }
             if ($action.OutputDirectory.TrimEnd('\') -ine $OutputDirectory.TrimEnd('\')) { $issues.Add('WrongOutputDirectory') }
             if ($Matches[2] -match '(?<!\\)\\(?:\\\\)*$') { $issues.Add('UnexpectedActionArguments') }
+            if ($Matches[3]) {
+                $action.ScheduledTaskPath = $Matches[3]
+                $action.OperationsVersion = [int]$Matches[4]
+                if ($action.OperationsVersion -ne 1) { $issues.Add('UnsupportedOperationsVersion') }
+                else { $assessment.OperationsVersion = 1 }
+                $pathProperty = $Task.PSObject.Properties['TaskPath']
+                $nameProperty = $Task.PSObject.Properties['TaskName']
+                if ($pathProperty -and $nameProperty -and ([string]$pathProperty.Value + [string]$nameProperty.Value) -ine $action.ScheduledTaskPath) {
+                    $issues.Add('WrongScheduledTaskPath')
+                }
+            }
         }
         else { $issues.Add('UnexpectedActionArguments') }
     }

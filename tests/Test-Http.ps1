@@ -13,6 +13,31 @@ function Invoke-WebRequest {
 function Start-Sleep {param($Seconds,$Milliseconds) $fixture.Sleeps++}
 $client=@{NvdApiKey=$null;LastNvdRequestUtc=$null;TimeoutSeconds=10}
 $expected='{"title":"日本語の説明","score":9.8}'
+$wire=[Text.Encoding]::UTF8.GetBytes($expected)
+$response=[pscustomobject]@{
+    Content=[Text.Encoding]::GetEncoding(28591).GetString($wire)
+    RawContentStream=[IO.MemoryStream]::new($wire)
+    Headers=@{'Content-Type'='application/json'}
+}
+try {
+    $response.RawContentStream.Position=$wire.Length
+    Assert-Http ((ConvertFrom-CWHttpResponse $response) -ceq $expected) 'JSON without a charset must use the original UTF-8 bytes'
+    $response.Headers=[Net.WebHeaderCollection]::new()
+    $response.Headers['Content-Type']='text/html; charset=iso-8859-1'
+    Assert-Http ((ConvertFrom-CWHttpResponse $response) -ceq $response.Content) 'An explicit alternative charset must retain the HTTP client decoding'
+} finally { $response.RawContentStream.Dispose() }
+# Oracle's cpuapr2026csaf.json is ASCII except one Latin-1 byte (0xFC) and has no
+# charset. It must read as Latin-1 on both engines, not fail the source.
+$latin1=[byte[]]([Text.Encoding]::ASCII.GetBytes('{"names":["Joakim B')+@(0xfc)+[Text.Encoding]::ASCII.GetBytes('low"]}'))
+$response=[pscustomobject]@{
+    Content=[Text.Encoding]::UTF8.GetString($latin1)
+    RawContentStream=[IO.MemoryStream]::new($latin1)
+    Headers=@{'Content-Type'='application/json'}
+}
+try {
+    $decoded=ConvertFrom-CWHttpResponse $response
+    Assert-Http ($decoded -ceq ('{"names":["Joakim B'+[char]0xfc+'low"]}') -and (ConvertFrom-CWJsonText $decoded).names[0] -ceq ('Joakim B'+[char]0xfc+'low')) 'A body that is not valid UTF-8 must be read as Latin-1, identically on both engines'
+} finally { $response.RawContentStream.Dispose() }
 $fixture.Content=[Text.Encoding]::UTF8.GetBytes($expected)
 $actual=Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client
 Assert-Http ($actual -ceq $expected) 'UTF-8 byte responses must decode to text, not decimal byte numbers'
@@ -49,4 +74,4 @@ $message=''
 try {Invoke-CWHttpText -Url 'https://example.invalid/fixture.json' -ClientState $client | Out-Null} catch {$message=$_.Exception.Message}
 Assert-Http ($message -eq 'Identifiable original transport failure') 'exceptions without Response must preserve the original error'
 Assert-Http ($fixture.Calls -eq 4 -and $fixture.Sleeps -eq 3) 'retryable transport errors must make bounded retries without masking the error'
-Write-Host 'PASS: HTTP byte/string decoding, raw gzip rejection, BOM handling and original exception preservation'
+Write-Host 'PASS: HTTP byte/string decoding, Latin-1 fallback for bodies that are not UTF-8, raw gzip rejection, BOM handling and original exception preservation'

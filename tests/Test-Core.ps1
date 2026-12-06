@@ -92,6 +92,39 @@ try {
     Assert-True ($publicationState.Sources.Fixture.LastSuccessUtc -eq $now.ToString('o')) 'immutable output must permit checkpoint progress when latest.csv is locked'
     Assert-True (Test-Path -LiteralPath (Join-Path $publicationResult.RunDirectory 'candidates.csv')) 'collected records must remain available in the immutable run'
 
+    # Real NVD and Red Hat adapters behind the collector's parser. An error body or
+    # a null page must fail its source: the checkpoint stays, and no known Red Hat
+    # CVE is marked as delisted (then reappeared) because of a bad response.
+    . (Join-Path $PSScriptRoot '../src/Nvd.ps1')
+    . (Join-Path $PSScriptRoot '../src/RedHat.ps1')
+    $cwTestResponses = @{ Healthy = $true }
+    $cwTestNvdPage = '{"resultsPerPage":1,"startIndex":0,"totalResults":1,"vulnerabilities":[{"cve":{"id":"CVE-2026-0041","published":"2026-12-02T12:00:00.000","lastModified":"2026-12-02T12:00:00.000","metrics":{"cvssMetricV31":[{"source":"nvd@nist.gov","cvssData":{"version":"3.1","baseScore":9.8,"baseSeverity":"CRITICAL"}}]}}}]}'
+    $cwTestRedHatPage = '[{"CVE":"CVE-2026-0040","severity":"critical","public_date":"2026-12-02T12:00:00Z","cvss3_score":"9.8","cvss3_scoring_vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H","cvss_score":null,"cvss_scoring_vector":null,"advisories":[],"affected_packages":[],"bugzilla_description":"core fixture"}]'
+    # Plain script blocks, like Collect-Critical.ps1, so they resolve the dot-sourced adapters.
+    $cwTestFetchJson = {
+        param($Url)
+        $text = if ($Url -like 'https://services.nvd.nist.gov/*') {
+            if ($cwTestResponses.Healthy) { $cwTestNvdPage } else { '{"error":"temporary"}' }
+        } elseif (-not $cwTestResponses.Healthy) { 'null' } elseif ($Url -match '[?&]page=1&') { $cwTestRedHatPage } else { '[]' }
+        return ,(ConvertFrom-CWJsonText $text)
+    }
+    $cwTestSources = [ordered]@{
+        NVD = { param($Since,$Until,$TrackedRecordIds) Get-NvdCandidates -Since $Since -Until $Until -FetchJson $cwTestFetchJson -TrackedRecordIds $TrackedRecordIds }
+        RedHat = { param($Since,$Until) Get-RedHatCandidates -FetchJson $cwTestFetchJson }
+    }
+    $responseDirectory = Join-Path $temp 'invalid-responses'
+    $healthy = Invoke-CriticalWatch -OutputDirectory $responseDirectory -SourceFetchers $cwTestSources -NowUtc $now
+    Assert-True ($healthy.ExitCode -eq 0 -and $healthy.CandidateCount -eq 2) ('real adapters must collect the fixture: ' + ($healthy.Sources | Out-String))
+    $cwTestResponses.Healthy = $false
+    $invalid = Invoke-CriticalWatch -OutputDirectory $responseDirectory -SourceFetchers $cwTestSources -NowUtc $now.AddHours(12)
+    Assert-True ($invalid.ExitCode -eq 2 -and $invalid.Status -eq 'Failed' -and $invalid.CandidateCount -eq 0 -and @($invalid.Sources | Where-Object Status -eq 'Failed').Count -eq 2) ('invalid responses must fail both sources without events: ' + ($invalid.Sources | Out-String))
+    $responseState = Get-Content -Raw -LiteralPath (Join-Path $responseDirectory 'state.json') | ConvertFrom-Json
+    Assert-True ($responseState.Sources.NVD.LastSuccessUtc -eq $now.ToString('o') -and $responseState.Sources.RedHat.LastSuccessUtc -eq $now.ToString('o')) 'an invalid response must not advance a checkpoint'
+    Assert-True ($responseState.Sources.RedHat.Seen.'CVE-2026-0040'.Present -eq $true) 'a null Red Hat page must not mark known CVEs as delisted'
+    $cwTestResponses.Healthy = $true
+    $restored = Invoke-CriticalWatch -OutputDirectory $responseDirectory -SourceFetchers $cwTestSources -NowUtc $now.AddHours(24)
+    Assert-True ($restored.ExitCode -eq 0 -and $restored.CandidateCount -eq 0) 'the next healthy run must not report a reappearance or update'
+
     $before = Get-Content -Raw -LiteralPath (Join-Path $temp 'state.json') | ConvertFrom-Json
     $failureFetchers = [ordered]@{Fixture={param($Since,$Until) throw 'Simulated HTTP failure'}}
     $r4 = Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $failureFetchers -NowUtc $now.AddHours(36)
@@ -116,7 +149,7 @@ try {
     $blocked = $false
     try { Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $fetchers -NowUtc $now.AddHours(72) | Out-Null } catch { $blocked = $true }
     Assert-True $blocked 'corrupt state must not silently reset deduplication'
-    Write-Host 'PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, partial failure, locking, corrupt-state handling'
+    Write-Host 'PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, invalid NVD and Red Hat responses, partial failure, locking, corrupt-state handling'
 }
 finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

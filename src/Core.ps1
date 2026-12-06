@@ -42,23 +42,87 @@ function Get-CWHash {
     finally { $hash.Dispose() }
 }
 
-function ConvertTo-CWStableValue {
-    param($Value)
-    if ($null -eq $Value) { return $null }
-    if ($Value -is [string]) { return [string]$Value }
-    if ($Value -is [ValueType]) { return $Value }
-    if ($Value -is [Collections.IDictionary] -or $Value -is [pscustomobject]) {
-        $map = ConvertTo-CWHashtable $Value
-        $ordered = [ordered]@{}
-        foreach ($key in ($map.Keys | Sort-Object)) { $ordered[[string]$key] = ConvertTo-CWStableValue $map[$key] }
-        return $ordered
+function ConvertTo-CWFingerprintText {
+    param($Value,[string]$Field)
+    # Type tags and string lengths make punctuation in evidence unambiguous.
+    # These tokens are private to comparison; published JSON retains its types.
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [string]) { return ('s'+$Value.Length+':'+$Value) }
+    if ($Value -is [bool]) { return $Value.ToString() }
+    if ($Value -is [Collections.IDictionary]) {
+        $keys=[string[]]@($Value.Keys)
+        [array]::Sort($keys,[StringComparer]::Ordinal)
+        $text=[Text.StringBuilder]::new('{')
+        foreach ($key in $keys) {
+            [void]$text.Append((ConvertTo-CWFingerprintText $key))
+            [void]$text.Append((ConvertTo-CWFingerprintText $Value[$key] $key))
+        }
+        return $text.Append('}').ToString()
     }
-    if ($Value -is [Collections.IEnumerable] -and $Value -isnot [string]) {
-        $items = @()
-        foreach ($entry in $Value) { $items += ,(ConvertTo-CWStableValue $entry) }
-        return ,$items
+    if ($Value -is [array]) {
+        $parts=[string[]]@(foreach ($entry in $Value) { ConvertTo-CWFingerprintText $entry })
+        # Sort only collections whose members describe independent facts.
+        if ($Field -in @(
+            'AffectedPackages','Advisories','Packages','CveIds','Products','MatchReasons','CvssScores','CvssMetrics',
+            'References','Tags','ScoreProducts','AffectedProducts','ProductIds','CriticalProductIds','Remediations',
+            'Entitlements','VendorIds','Notes','known_affected','first_affected','last_affected','known_not_affected',
+            'fixed','first_fixed','recommended','under_investigation'
+        )) {
+            [array]::Sort($parts,[StringComparer]::Ordinal)
+        }
+        return ('['+($parts -join '')+']')
     }
-    return $Value
+    $culture=[Globalization.CultureInfo]::InvariantCulture
+    # 5.1 reads fractional JSON numbers as Decimal, 7 as Double. Compare
+    # fractional values at their shared precision, retaining exact integers.
+    if ($Value -is [double] -or $Value -is [single] -or
+        ($Value -is [decimal] -and [decimal]::Truncate($Value) -ne $Value)) {
+        return ('n'+([double]$Value).ToString('G17',$culture)+';')
+    }
+    if ($Value -is [decimal]) { return ('n'+$Value.ToString('G29',$culture)+';') }
+    if ($Value -is [datetime] -or $Value -is [datetimeoffset]) {
+        return ConvertTo-CWFingerprintText ($Value.ToUniversalTime().ToString('o',$culture))
+    }
+    return ('n'+[Convert]::ToString($Value,$culture)+';')
+}
+
+function Get-CWValueHash {
+    param($Value,[string]$Field)
+    $text=ConvertTo-CWFingerprintText (ConvertTo-CWHashtable $Value) $Field
+    return ('v2:'+(Get-CWHash $text))
+}
+
+function Update-CWLegacyEvidence {
+    param($Stored,$Current,$CurrentDetails,[string]$DetailsField)
+    # Repair only representations confirmed by the newly fetched evidence.
+    # All other differences, including a genuine title or package edit, survive.
+    if ($Stored.Title -cne $Current.Title) {
+        $oldDecoding=[Text.Encoding]::GetEncoding(28591).GetString([Text.Encoding]::UTF8.GetBytes($Current.Title))
+        if ([string]::Equals($Stored.Title,$oldDecoding,[StringComparison]::Ordinal)) { $Stored.Title=$Current.Title }
+    }
+    if ($Current.Source -eq 'AmazonLinux2023') {
+        # Older versions joined ALAS package names in culture order, which differs
+        # between engines. Adopt the ordinal text only when the names are the same.
+        $oldText=$Stored[$DetailsField]
+        if ($oldText -isnot [string] -or $CurrentDetails -isnot [string] -or $oldText -ceq $CurrentDetails) { return }
+        $oldNames=[string[]]($oldText -split ', ')
+        $newNames=[string[]]($CurrentDetails -split ', ')
+        [array]::Sort($oldNames,[StringComparer]::Ordinal)
+        [array]::Sort($newNames,[StringComparer]::Ordinal)
+        if (($oldNames -join "`n") -cne ($newNames -join "`n")) { return }
+        if ($Stored.Title -ceq ([string]$Current.RecordId+' - '+$oldText)) { $Stored.Title=$Current.Title }
+        $Stored[$DetailsField]=$CurrentDetails
+        return
+    }
+    if ($Current.Source -ne 'RedHat') { return }
+    $details=$Stored[$DetailsField]
+    if ($details -isnot [Collections.IDictionary] -or $CurrentDetails -isnot [Collections.IDictionary]) { return }
+    $oldNames=[string[]]$details['AffectedPackages']
+    $newNames=[string[]]$CurrentDetails['AffectedPackages']
+    if ($null -eq $oldNames -or $null -eq $newNames -or $oldNames.Count -ge $newNames.Count) { return }
+    $exact=[Collections.Generic.HashSet[string]]::new($newNames,[StringComparer]::Ordinal)
+    $folded=[Collections.Generic.HashSet[string]]::new($oldNames,[StringComparer]::OrdinalIgnoreCase)
+    if ($exact.IsSupersetOf($oldNames) -and $folded.SetEquals($newNames)) { $details.AffectedPackages=$newNames }
 }
 
 function ConvertTo-CWCandidate {
@@ -132,6 +196,13 @@ function Get-CWCsvText {
     return (($rows | ConvertTo-Csv -NoTypeInformation) -join [Environment]::NewLine) + [Environment]::NewLine
 }
 
+function Get-CWRunIdPrefix {
+    # Run ids start with the collection time, so ordinal order is start order and a
+    # prefix taken before a run marks where it will sort.
+    param([DateTimeOffset]$NowUtc)
+    return $NowUtc.UtcDateTime.ToString('yyyyMMddTHHmmssfffZ')
+}
+
 function Invoke-CriticalWatch {
     [CmdletBinding()]
     param(
@@ -158,10 +229,13 @@ function Invoke-CriticalWatch {
         }
         $reviewState=Read-CWReviewState -Directory $directory
         Import-CWReviewRuns -Directory $directory -State $reviewState
-        $runId = $NowUtc.UtcDateTime.ToString('yyyyMMddTHHmmssfffZ') + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
+        $runId = (Get-CWRunIdPrefix $NowUtc) + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
         $runDirectory = Join-Path (Join-Path $directory 'runs') $runId
         [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
         $candidates = New-Object 'Collections.Generic.List[object]'
+        # Review records the sources returned again unchanged: the run file carries them so
+        # the review list can show when each record was last actually returned.
+        $observedRecords = New-Object 'Collections.Generic.List[string]'
         $statuses = New-Object 'Collections.Generic.List[object]'
         $cutoff = $NowUtc.AddDays(-$InitialLookbackDays)
         foreach ($sourceName in $SourceFetchers.Keys) {
@@ -182,6 +256,8 @@ function Invoke-CriticalWatch {
                 $result = & $SourceFetchers[$sourceName] $since $NowUtc @($sourceState.Seen.Keys)
                 if ($null -eq $result -or $null -eq $result.PSObject.Properties['Items']) { throw 'Source did not return an Items collection.' }
                 $sourceEvents = New-Object 'Collections.Generic.List[object]'
+                $sourceObserved = New-Object 'Collections.Generic.List[string]'
+                $migratedReviewRecords=@{}
                 $unique = @{}
                 foreach ($rawItem in @($result.Items)) {
                     $rawIdentity=ConvertTo-CWHashtable $rawItem
@@ -192,11 +268,24 @@ function Invoke-CriticalWatch {
                 }
                 foreach ($id in ($unique.Keys | Sort-Object)) {
                     $item = $unique[$id]
-                    $fingerprint = Get-CWHash (ConvertTo-Json -InputObject (ConvertTo-CWStableValue $item) -Depth 100 -Compress)
+                    $fingerprint = Get-CWValueHash $item
                     $known = $sourceState.Seen.ContainsKey($id)
+                    $seen=$sourceState.Seen[$id]
+                    if ($known -and $seen.Hash -notlike 'v2:*' -and $seen['Record']) {
+                        Update-CWLegacyEvidence $seen.Record $item $item.ContentFingerprintData 'ContentFingerprintData'
+                        $seen.Hash=Get-CWValueHash $seen.Record
+                    }
                     $reappeared = $known -and $result.Mode -eq 'Snapshot' -and $sourceState.Seen[$id].ContainsKey('Present') -and -not $sourceState.Seen[$id].Present
                     $reviewKey=$source+':'+$id
                     $durableRecord=$reviewState.Records[$reviewKey]
+                    if ($durableRecord -and ($durableRecord.Fingerprint -notlike 'v2:*' -or $durableRecord['LegacyEvidence'])) {
+                        # Commit the migration only after this source has completed.
+                        $durableRecord=ConvertTo-CWHashtable $durableRecord
+                        Update-CWLegacyEvidence $durableRecord.Record $item $item.ContentFingerprintData 'SourceDetails'
+                        $durableRecord.Fingerprint=Get-CWValueHash (Get-CWSemanticRecord $durableRecord.Record)
+                        $durableRecord.Remove('LegacyEvidence')
+                        $migratedReviewRecords[$reviewKey]=$durableRecord
+                    }
                     $durableDifference=$durableRecord -and $durableRecord.Fingerprint -ne (Get-CWValueHash (Get-CWSemanticRecord $item))
                     $changed = $durableDifference -or -not $known -or $sourceState.Seen[$id].Hash -ne $fingerprint -or $reappeared
                     $emit = $changed
@@ -210,14 +299,15 @@ function Invoke-CriticalWatch {
                     }
                     $firstSeen = $NowUtc.ToString('o')
                     if ($known) { $firstSeen = $sourceState.Seen[$id].FirstSeenUtc }
-                    $previous=$null
-                    if ($known) { $previous=$sourceState.Seen[$id]['Record'] }
-                    if ($durableRecord) { $previous=$durableRecord.Record }
-                    $assessment=Get-CWChangeAssessment -Previous $previous -Current $item
-                    if (-not $known) { $assessment=[pscustomobject]@{Kind='NewCandidate';Reasons=@('NewCandidate');NeedsReview=$true} }
-                    if ($reappeared) { $assessment=[pscustomobject]@{Kind='Reappeared';Reasons=@('Reappeared')+@($assessment.Reasons | Where-Object {$_ -ne 'TimestampOnly'});NeedsReview=$true} }
                     $sourceState.Seen[$id] = @{Hash=$fingerprint;FirstSeenUtc=$firstSeen;LastSeenUtc=$NowUtc.ToString('o');Present=$true;Record=(ConvertTo-CWHashtable $item)}
+                    if (-not $emit -and $reviewState.Records.ContainsKey($reviewKey)) { $sourceObserved.Add($reviewKey) }
                     if ($emit) {
+                        $previous=$null
+                        if ($known) { $previous=$seen['Record'] }
+                        if ($durableRecord) { $previous=$durableRecord.Record }
+                        $assessment=Get-CWChangeAssessment -Previous $previous -Current $item
+                        if (-not $known) { $assessment=[pscustomobject]@{Kind='NewCandidate';Reasons=@('NewCandidate');NeedsReview=$true} }
+                        if ($reappeared) { $assessment=[pscustomobject]@{Kind='Reappeared';Reasons=@('Reappeared')+@($assessment.Reasons | Where-Object {$_ -ne 'TimestampOnly'});NeedsReview=$true} }
                         $event = [ordered]@{ChangeType=$(if($reappeared){'Reappeared'}elseif($known){'Updated'}else{'New'});ObservedAt=$NowUtc.ToString('o');TriageStatus='SeeReviewState';ChangeKind=$assessment.Kind;ChangeReasons=$assessment.Reasons;NeedsReview=$assessment.NeedsReview}
                         foreach ($property in $item.PSObject.Properties) {
                             if ($property.Name -eq 'ContentFingerprintData') { $event['SourceDetails'] = $property.Value }
@@ -252,7 +342,9 @@ function Invoke-CriticalWatch {
                 }
                 $sourceState.LastSuccessUtc = $NowUtc.ToString('o')
                 $state.Sources[$source] = $sourceState
+                foreach ($key in $migratedReviewRecords.Keys) { $reviewState.Records[$key]=$migratedReviewRecords[$key] }
                 foreach ($event in $sourceEvents) { $candidates.Add($event) }
+                foreach ($key in $sourceObserved) { $observedRecords.Add($key) }
                 $warnings = @()
                 if ($result.PSObject.Properties['Warnings']) { $warnings = @($result.Warnings | Where-Object { $_ }) }
                 $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Success';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');MatchingRecords=$unique.Count;NewOrUpdated=$sourceEvents.Count;Warnings=$warnings;Error=$null})
@@ -268,7 +360,7 @@ function Invoke-CriticalWatch {
         $exitCode = 0
         if ($failures -gt 0) { $exitCode=2 }
         $report = [pscustomobject][ordered]@{SchemaVersion=2;RunId=$runId;StartedAt=$NowUtc.ToString('o');FinishedAt=[DateTimeOffset]::UtcNow.ToString('o');Status=$runStatus;CollectionStatus=$runStatus;ExitCode=$exitCode;CandidateCount=$candidates.Count;RecoveredPendingCommit=[bool]$recoveredCommit;ReviewTotalCount=0;ReviewPendingCount=0;ReviewRequiredChanges=@($candidates | Where-Object {$_.NeedsReview}).Count;Sources=@($statuses.ToArray());RunDirectory=$runDirectory;LatestRefreshErrors=@()}
-        $payload = [ordered]@{SchemaVersion=2;RunId=$runId;ObservedAt=$NowUtc.ToString('o');Status=$runStatus;Items=@($candidates.ToArray())}
+        $payload = [ordered]@{SchemaVersion=2;EvidenceVersion=2;RunId=$runId;ObservedAt=$NowUtc.ToString('o');Status=$runStatus;Items=@($candidates.ToArray());ObservedRecords=@($observedRecords.ToArray())}
         $json = ConvertTo-Json -InputObject $payload -Depth 100
         $csv = Get-CWCsvText -Items $candidates.ToArray()
         # Prepare an atomic recovery journal before publishing evidence or checkpoints.

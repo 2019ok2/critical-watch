@@ -216,6 +216,47 @@ $revised.vulnerabilities[0].scores = @($revised.vulnerabilities[0].scores[1])
 $nonAffected = Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchRevisionFeed -FetchJson $fetchRevised -TrackedRecordIds $trackedIds
 Assert-OracleTest ($nonAffected.Items.Count -eq 1 -and ($nonAffected.Items[0].ContentFingerprintData.ProductStatus.known_not_affected -join ',') -eq 'MYSQL-84') 'Preserve an explicit Oracle change to a tracked MySQL product status even when the document contains no MySQL score.'
 
+# A later revision corrects the affected product from MySQL to Java. Oracle still
+# lists the vulnerability, so the tracked MySQL record must report the correction.
+function New-OracleProductCorrection {
+    param([string]$Current, [string]$Product, [double]$Score)
+    $document = New-OracleTestDocument -Current $Current
+    $document.vulnerabilities = @($document.vulnerabilities[1])
+    $document.vulnerabilities[0].product_status = [pscustomobject]@{ known_affected = @($Product) }
+    $document.vulnerabilities[0].scores = @([pscustomobject]@{ products = @($Product); cvss_v3 = [pscustomobject]@{ baseScore = $Score; baseSeverity = 'CRITICAL'; version = '3.1' } })
+    return $document
+}
+$correction = @{ Document = (New-OracleProductCorrection '2026-11-20T20:00:00Z' 'JAVA' 9.7) }
+$fetchCorrection = { $correction.Document }.GetNewClosure()
+$corrected = Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchRevisionFeed -FetchJson $fetchCorrection -TrackedRecordIds $trackedIds
+Assert-OracleTest ($corrected.Items.Count -eq 1 -and $corrected.Items[0].RecordId -eq 'cpu-test/CVE-2025-1002') 'A tracked record whose vulnerability no longer lists MySQL must be returned.'
+$correctedItem = $corrected.Items[0]
+Assert-OracleTest (@($correctedItem.Products).Count -eq 0 -and @($correctedItem.CvssScores).Count -eq 0 -and @($correctedItem.MatchReasons).Count -eq 0 -and $correctedItem.Severity -eq '') 'The correction must carry no MySQL product, score or Critical rating, and must not inherit the Java score.'
+$untrackedCorrection = Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchRevisionFeed -FetchJson $fetchCorrection -TrackedRecordIds @()
+Assert-OracleTest ($untrackedCorrection.Items.Count -eq 0) 'A vulnerability outside MySQL that was never tracked stays out.'
+
+# The same correction through the collector reopens the review and replaces the
+# stored MySQL CVSS 9.7 evidence, keeping the human note.
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/Core.ps1')
+$ledger = Join-Path ([IO.Path]::GetTempPath()) ('cw-oracle-' + [guid]::NewGuid().ToString('N'))
+try {
+    $correction.Document = New-OracleProductCorrection '2026-11-17T13:00:00-07:00' 'MYSQL-84' 9.7
+    # Plain script blocks, like Collect-Critical.ps1, so they resolve the dot-sourced adapter.
+    $oracleSources = [ordered]@{ OracleMySQL = { param($Since, $Until, $TrackedRecordIds) Get-OracleMySqlCandidates -Since $Since -Until $Until -FetchText $fetchRevisionFeed -FetchJson $fetchCorrection -TrackedRecordIds $TrackedRecordIds } }
+    $firstRun = Invoke-CriticalWatch -OutputDirectory $ledger -SourceFetchers $oracleSources -NowUtc ([DateTimeOffset]'2026-11-18T00:00:00Z')
+    Assert-OracleTest ($firstRun.ExitCode -eq 0 -and $firstRun.CandidateCount -eq 1) ('The MySQL 9.7 record must be collected first. ' + ($firstRun.Sources | Out-String))
+    Set-CWReview -Directory $ledger -Id 'CVE-2025-1002' -Status '確認済み' -Note 'MySQL 8.4 is not used' | Out-Null
+    $correction.Document = New-OracleProductCorrection '2026-11-20T20:00:00Z' 'JAVA' 9.7
+    $secondRun = Invoke-CriticalWatch -OutputDirectory $ledger -SourceFetchers $oracleSources -NowUtc ([DateTimeOffset]'2026-11-21T00:00:00Z')
+    Assert-OracleTest ($secondRun.ExitCode -eq 0 -and $secondRun.CandidateCount -eq 1 -and $secondRun.ReviewRequiredChanges -eq 1) ('The product correction must be an update that needs review. ' + ($secondRun.Sources | Out-String))
+    $row = @((Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $ledger 'review-all.json') | ConvertFrom-Json).Items | Where-Object Id -eq 'CVE-2025-1002')[0]
+    Assert-OracleTest ($row.WorkStatus -eq '再確認必要' -and $row.Note -eq 'MySQL 8.4 is not used' -and -not $row.MeetsThreshold -and $null -eq $row.MaxCvss -and @($row.Products).Count -eq 0) ('The ledger must stop showing MySQL CVSS 9.7 and reopen the review with the note. ' + ($row | Select-Object WorkStatus, Note, MeetsThreshold, MaxCvss, Products | ConvertTo-Json -Compress))
+    Assert-OracleTest (@($row.ChangeReasons) -contains 'NoLongerMeetsThreshold' -and @($row.ChangeReasons) -contains 'AffectedProductsChanged') ('The change must say why. ' + (@($row.ChangeReasons) -join ','))
+}
+finally {
+    if (Test-Path -LiteralPath $ledger) { Remove-Item -LiteralPath $ledger -Recurse -Force }
+}
+
 # Oracle published CPUOct2025 with current_release_date one day before
 # initial_release_date. That must not fail the whole source.
 $invertedRss = '<rss version="2.0"><channel><item><link>https://www.oracle.com/docs/tech/security-alerts/cpu-inverted.json</link></item></channel></rss>'
@@ -234,4 +275,4 @@ $blockedRss = '<rss version="2.0"><channel><item><link>https://www.oracle.com.in
 $fetchBlockedRss = { $blockedRss }.GetNewClosure()
 Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchBlockedRss -FetchJson { throw 'Unexpected fetch' } } 'Oracle HTTPS'
 
-Write-Host 'PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence and failures'
+Write-Host 'PASS: Oracle MySQL RSS discovery, scoped CSAF scores, dates, evidence, product corrections and failures'

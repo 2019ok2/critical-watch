@@ -8,6 +8,26 @@
     if ($null -ne $property) { return $property.Value }
 }
 
+function Get-NvdPageNumber {
+    param($Response, [string] $Name, [int] $StartIndex)
+
+    # The field must be present as a JSON integer. -as [int] turns a missing
+    # value into 0, which would record an error body as an empty successful page.
+    $value = $null
+    if ($Response -is [System.Collections.IDictionary]) {
+        if ($Response.Contains($Name)) { $value = $Response[$Name] }
+    }
+    elseif ($null -ne $Response) {
+        $property = $Response.PSObject.Properties[$Name]
+        if ($null -ne $property) { $value = $property.Value }
+    }
+    $isInteger = $value -is [int] -or $value -is [long] -or $value -is [int16] -or $value -is [byte]
+    if (-not $isInteger -or $value -lt 0 -or $value -gt [int]::MaxValue) {
+        throw "NVD returned invalid pagination data at index $StartIndex."
+    }
+    return [int] $value
+}
+
 function ConvertTo-NvdDateText {
     param($Value)
 
@@ -202,11 +222,10 @@ function Get-NvdCandidates {
             # Query every modified record to retain CNA scores and version-specific severity labels.
             $url = "${endpoint}?lastModStartDate=$startDate&lastModEndDate=$endDate&startIndex=$startIndex&resultsPerPage=2000"
             $response = & $FetchJson $url
-            $responseStart = (Get-NvdProperty $response 'startIndex') -as [int]
-            $pageSize = (Get-NvdProperty $response 'resultsPerPage') -as [int]
-            $total = (Get-NvdProperty $response 'totalResults') -as [int]
-            if ($null -eq $responseStart -or $null -eq $pageSize -or $null -eq $total -or
-                $responseStart -ne $startIndex -or $pageSize -lt 0 -or $total -lt 0) {
+            $responseStart = Get-NvdPageNumber $response 'startIndex' $startIndex
+            $pageSize = Get-NvdPageNumber $response 'resultsPerPage' $startIndex
+            $total = Get-NvdPageNumber $response 'totalResults' $startIndex
+            if ($responseStart -ne $startIndex) {
                 throw "NVD returned invalid pagination data at index $startIndex."
             }
 

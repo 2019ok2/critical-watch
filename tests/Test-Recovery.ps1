@@ -17,8 +17,7 @@ try {
     $normal=ConvertTo-CWCandidate -Item $item -Source 'Fixture'
     Assert-Recovery ($normal.Products[0] -is [string] -and $normal.Products[0] -eq 'MySQL Shell 26.10.0') 'wrapped product strings must survive normalization'
     Assert-Recovery ($normal.ContentFingerprintData.ProductIds[0] -is [string]) 'wrapped product IDs must remain strings'
-    $stable=ConvertTo-CWStableValue $item
-    Assert-Recovery ($stable.Products[0] -eq 'MySQL Shell 26.10.0') 'stable hashing must retain primitive values'
+    Assert-Recovery ((Get-CWValueHash $normal.Products[0]) -eq (Get-CWValueHash 'MySQL Shell 26.10.0')) 'stable hashing must retain primitive values'
 
     $context=@{Items=@($item)}
     $fetch={param($Since,$Until,$TrackedRecordIds) [pscustomobject]@{Mode='Snapshot';Items=$context.Items;Warnings=@()}}.GetNewClosure()
@@ -37,7 +36,9 @@ try {
     $revision=$queue.Items[0].Revision
     Set-CWReview -Directory $temp -Id 'CVE-2026-40001' -Status '確認中' -Note 'editor one' -ExpectedRevision $revision | Out-Null
     $conflict=$false
-    try { Set-CWReview -Directory $temp -Id 'CVE-2026-40001' -Status '確認済み' -Note 'editor two' -ExpectedRevision $revision | Out-Null } catch {$conflict=$true}
+    try { Set-CWReview -Directory $temp -Id 'CVE-2026-40001' -Status '確認済み' -Note 'editor two' -ExpectedRevision $revision | Out-Null } catch {
+        $conflict=$_.Exception.Message -like ('*Revision '+($revision+1)+'*') -and $_.Exception.Message -notmatch 'Evidence changed'
+    }
     Assert-Recovery $conflict 'same stale revision must reject a second human edit'
 
     # Moving an advisory to another CVE must not lend its new rating/products to the old CVE.

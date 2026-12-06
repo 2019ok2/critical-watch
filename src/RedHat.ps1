@@ -23,6 +23,13 @@ function ConvertTo-RedHatUtcTimestamp {
     return $null
 }
 
+function Get-RedHatUniqueNames {
+    param([string[]]$Names)
+    $unique=[Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $Names) { if ($name) { [void]$unique.Add($name) } }
+    return $unique
+}
+
 function ConvertFrom-RedHatEncodedJson {
     param([object]$Value)
 
@@ -32,10 +39,12 @@ function ConvertFrom-RedHatEncodedJson {
     if ($Value -isnot [string] -or $Value.TrimStart() -notmatch '^[\[\{]') {
         return ,$Value
     }
-    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
-        return ,(ConvertFrom-Json -InputObject $Value -DateKind String)
-    }
-    return ,(ConvertFrom-Json -InputObject $Value)
+    $parameters = @{ InputObject = $Value }
+    $available = (Get-Command ConvertFrom-Json).Parameters
+    if ($available.ContainsKey('DateKind')) { $parameters['DateKind'] = 'String' }
+    # Keep "[]" an empty array so that it stays distinct from a null response.
+    if ($available.ContainsKey('NoEnumerate')) { $parameters['NoEnumerate'] = $true }
+    return ,(ConvertFrom-Json @parameters)
 }
 
 function Get-RedHatRows {
@@ -46,7 +55,12 @@ function Get-RedHatRows {
     for ($page = 1; ; $page++) {
         $url = '{0}?{1}&per_page=1000&page={2}&isCompressed=false' -f $baseUrl, $Filter, $page
         $response = ConvertFrom-RedHatEncodedJson (& $FetchJson $url)
-        if ($null -eq $response -or @($response).Count -eq 0) {
+        # Only an empty JSON array ends the pages. Accepting null or an empty
+        # body would complete the snapshot and mark every known CVE as delisted.
+        if ($null -eq $response) {
+            throw "Red Hat Security Data API returned an empty or null response for '$Filter' page $page."
+        }
+        if ($response -is [array] -and $response.Count -eq 0) {
             break
         }
 
@@ -131,8 +145,8 @@ function Get-RedHatCandidates {
             }
 
             $fingerprintData = [pscustomobject]@{
-                Advisories        = [string[]]@(Get-RedHatListField -Row $row -Name 'advisories' | Sort-Object -Unique)
-                AffectedPackages  = [string[]]@(Get-RedHatListField -Row $row -Name 'affected_packages' | Sort-Object -Unique)
+                Advisories        = [string[]]@(Get-RedHatUniqueNames (Get-RedHatListField -Row $row -Name 'advisories'))
+                AffectedPackages  = [string[]]@(Get-RedHatUniqueNames (Get-RedHatListField -Row $row -Name 'affected_packages'))
                 Cvss2Vector       = [string](Get-RedHatListField -Row $row -Name 'cvss_scoring_vector')
                 Cvss3Vector       = $cvss3Vector
             }
@@ -144,8 +158,8 @@ function Get-RedHatCandidates {
                 if ($severity -eq 'critical') {
                     $existing.Severity = $severity
                 }
-                $existing.ContentFingerprintData.Advisories = [string[]]@($existing.ContentFingerprintData.Advisories + $fingerprintData.Advisories | Sort-Object -Unique)
-                $existing.ContentFingerprintData.AffectedPackages = [string[]]@($existing.ContentFingerprintData.AffectedPackages + $fingerprintData.AffectedPackages | Sort-Object -Unique)
+                $existing.ContentFingerprintData.Advisories = [string[]]@(Get-RedHatUniqueNames ($existing.ContentFingerprintData.Advisories + $fingerprintData.Advisories))
+                $existing.ContentFingerprintData.AffectedPackages = [string[]]@(Get-RedHatUniqueNames ($existing.ContentFingerprintData.AffectedPackages + $fingerprintData.AffectedPackages))
                 continue
             }
 

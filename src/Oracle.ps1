@@ -159,6 +159,16 @@ function Get-OracleContextProductIds {
     }
 }
 
+function Get-OracleOrdinalUnique {
+    param([string[]]$Values)
+
+    # Ordinal order is the same on Windows PowerShell 5.1 and PowerShell 7, so
+    # identities and titles joined from these values do not change by engine.
+    $unique = [System.Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($value in $Values) { if ($value) { [void]$unique.Add($value) } }
+    return [string[]]@($unique)
+}
+
 function Get-OracleUniqueEvidence {
     param($Values)
 
@@ -181,7 +191,7 @@ function ConvertTo-OracleMySqlEvidence {
         }
     )
     $identity = if ($cve) { $cve.ToUpperInvariant() }
-        elseif ($vendorIds.Count -gt 0) { 'Advisory/' + (($vendorIds | Sort-Object -Unique) -join ' | ') }
+        elseif ($vendorIds.Count -gt 0) { 'Advisory/' + ((Get-OracleOrdinalUnique $vendorIds) -join ' | ') }
         else { 'Advisory' }
 
     $statuses = Get-OracleValue $Vulnerability 'product_status'
@@ -254,7 +264,32 @@ function ConvertTo-OracleMySqlEvidence {
             [pscustomobject]@{ ProductId = $id; Name = $product.Name; Version = $product.Version; VersionRange = $product.VersionRange; Cpe = $product.Cpe }
         }
     )
-    if ($affected.Count -eq 0 -and $productStatus.Count -eq 0) { return }
+    $released = Get-OracleValue $Vulnerability 'release_date'
+    if ($affected.Count -eq 0 -and $productStatus.Count -eq 0) {
+        # Oracle lists this vulnerability, but not for MySQL. Keep its identity so
+        # that a record tracked as MySQL can follow Oracle's product correction.
+        # Dates of other products' entries were never validated, so a bad one
+        # only leaves the date empty here.
+        $published = $null
+        if ($null -ne $released) {
+            try { $published = ConvertTo-OracleDate $released 'vulnerability release_date' } catch { $published = $null }
+        }
+        return [pscustomobject]@{
+            Identity = $identity
+            Cve = if ($cve) { $cve.ToUpperInvariant() } else { '' }
+            Title = [string](Get-OracleValue $Vulnerability 'title')
+            PublishedAt = $published
+            MySqlScope = $false
+            AffectedProducts = @()
+            ProductStatus = [ordered]@{}
+            ScoreProducts = @()
+            Remediations = @()
+            CriticalProducts = @()
+            Notes = @(Get-OracleValue $Vulnerability 'notes')
+            References = @(Get-OracleValue $Vulnerability 'references')
+            VendorIds = $vendorIds
+        }
+    }
 
     $remediations = @(
         foreach ($remediation in (Get-OracleValue $Vulnerability 'remediations')) {
@@ -271,13 +306,13 @@ function ConvertTo-OracleMySqlEvidence {
             }
         }
     )
-    $released = Get-OracleValue $Vulnerability 'release_date'
     $published = if ($null -ne $released) { ConvertTo-OracleDate $released 'vulnerability release_date' }
     return [pscustomobject]@{
         Identity = $identity
         Cve = if ($cve) { $cve.ToUpperInvariant() } else { '' }
         Title = [string](Get-OracleValue $Vulnerability 'title')
         PublishedAt = $published
+        MySqlScope = $true
         AffectedProducts = $affected
         ProductStatus = $productStatus
         ScoreProducts = $scores
@@ -335,8 +370,15 @@ function ConvertTo-OracleMySqlCandidates {
     )
 
     foreach ($record in ($evidence | Group-Object Identity)) {
-        $entries = $record.Group
         $recordId = $documentId + '/' + $record.Name
+        $entries = @($record.Group | Where-Object { $_.MySqlScope })
+        if ($entries.Count -eq 0) {
+            # The revised document still lists this vulnerability, but no longer for
+            # MySQL. A tracked record reports that as an update below the threshold;
+            # an untracked one stays out, as before.
+            if ($recordId -notin $TrackedRecordIds) { continue }
+            $entries = @($record.Group)
+        }
         $products = @(Get-OracleUniqueEvidence -Values @($entries | ForEach-Object { $_.AffectedProducts }))
         $advisoryCritical = $vendorCritical -and $onlyMySql -and $products.Count -gt 0
         $scoreProducts = @(Get-OracleUniqueEvidence -Values @($entries | ForEach-Object { $_.ScoreProducts }))
@@ -358,7 +400,7 @@ function ConvertTo-OracleMySqlCandidates {
         $severityScope = if ($explicit) { $recordType }
             elseif ($advisoryCritical) { 'Advisory' }
             else { $recordType }
-        $titles = @($entries | ForEach-Object { $_.Title } | Where-Object { $_ } | Sort-Object -Unique)
+        $titles = @(Get-OracleOrdinalUnique @($entries | ForEach-Object { $_.Title }))
         $recordTitle = if ($titles.Count -gt 0) { $titles -join ' / ' } elseif ($cve) { $cve } else { $title }
         $firstRelease = $entries | ForEach-Object { $_.PublishedAt } | Where-Object { $_ } | Sort-Object | Select-Object -First 1
         if ($null -eq $firstRelease) { $firstRelease = $published }

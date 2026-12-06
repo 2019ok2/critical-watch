@@ -108,6 +108,29 @@ $assessment.WindowsPlatform = $false
 $result = Get-CWTaskAssessment @assessment
 Assert-Environment ($result.Status -eq 'UnsupportedPlatform' -and -not $result.RequirementMet) 'Non-Windows must never report operational readiness'
 
+# Tasks registered for the batch monitor pass the task path and the record version.
+$assessment.WindowsPlatform = $true
+$assessment.Task = $task
+$task.Principal.LogonType = 'Password'
+$monitoredArguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output -ScheduledTaskPath '\CriticalWatch'
+Assert-Environment ($monitoredArguments -ceq ($goodArguments + ' -ScheduledTaskPath "\CriticalWatch" -OperationsVersion 1')) 'A new task adds the task path and record version after the quoted paths'
+$result = Get-CWTaskAssessment @assessment -RequireTask
+Assert-Environment ($result.RequirementMet -and $null -eq $result.OperationsVersion -and $null -eq $result.Actions[0].OperationsVersion) 'A task registered before operations records stays valid and reports no record version'
+$task.Actions[0].Arguments = $monitoredArguments
+$result = Get-CWTaskAssessment @assessment -RequireTask
+Assert-Environment ($result.RequirementMet -and $result.OperationsVersion -eq 1 -and $result.Actions[0].ScheduledTaskPath -ceq '\CriticalWatch' -and $result.Actions[0].CollectorPath -ceq $collector) 'A monitored task with spaces in its paths must parse every argument'
+$task | Add-Member -NotePropertyMembers @{ TaskPath = '\'; TaskName = 'CriticalWatch' }
+$result = Get-CWTaskAssessment @assessment -RequireTask
+Assert-Environment ($result.RequirementMet) 'The task path argument must match the registered task'
+$task.TaskName = 'CriticalWatch-Test'
+$result = Get-CWTaskAssessment @assessment -RequireTask
+Assert-Environment (-not $result.RequirementMet -and 'WrongScheduledTaskPath' -in $result.Issues) 'A task path argument of another task must be visible'
+$task.TaskName = 'CriticalWatch'
+$task.Actions[0].Arguments = $monitoredArguments.Replace('-OperationsVersion 1', '-OperationsVersion 2')
+$result = Get-CWTaskAssessment @assessment -RequireTask
+Assert-Environment (-not $result.RequirementMet -and 'UnsupportedOperationsVersion' -in $result.Issues -and $null -eq $result.OperationsVersion) 'An unknown record version must not count as monitored'
+$task.Actions[0].Arguments = $goodArguments
+
 $arguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory 'C:\'
 Assert-Environment ($arguments -ceq '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\\"') 'Trailing backslash must be escaped for Windows native argument parsing'
 Assert-Environment ((New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output) -ceq $goodArguments) 'Ordinary paths preserve v1 scheduling arguments'

@@ -5,7 +5,7 @@ Save a human review status and optional note without editing generated CSV files
 .PARAMETER Id
 Id column from review-queue.csv or review-all.csv.
 .PARAMETER ExpectedRevision
-Use the row's Revision to reject completion when evidence changed since review.
+Use the row's Revision to reject a stale edit after evidence or a human decision changes.
 #>
 [CmdletBinding(SupportsShouldProcess=$true)]
 param(

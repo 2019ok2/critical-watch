@@ -105,13 +105,20 @@ function Get-AlasCandidates {
         if (-not $isCritical -and -not $tracked.ContainsKey($advisoryId)) {
             continue
         }
-        $packageText = ($advisory.Packages.Keys | Sort-Object) -join ', '
+        # Ordinal order is the same on Windows PowerShell 5.1 and PowerShell 7.
+        # Culture order is not ('libpng-2' and 'libpng10-0' swap), and this text is
+        # part of both the title and the compared evidence.
+        $packageNames = [string[]]@($advisory.Packages.Keys)
+        [array]::Sort($packageNames, [StringComparer]::Ordinal)
+        $packageText = $packageNames -join ', '
+        $cveIds = [string[]]@($advisory.CveIds.Keys)
+        [array]::Sort($cveIds, [StringComparer]::Ordinal)
         $title = if ($packageText) { "$advisoryId - $packageText" } else { $advisoryId }
         [pscustomobject]@{
             Source                 = $source
             RecordId               = $advisoryId
             RecordType             = 'Advisory'
-            CveIds                 = [string[]]@($advisory.CveIds.Keys | Sort-Object)
+            CveIds                 = $cveIds
             Title                  = $title
             Severity               = if ($isCritical) { 'Critical' } else { $advisory.Severity }
             CvssScores             = @()

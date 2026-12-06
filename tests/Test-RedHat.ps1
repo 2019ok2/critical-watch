@@ -8,6 +8,8 @@ if (Test-Path -LiteralPath $adapterPath) {
 if (-not (Get-Command Get-RedHatCandidates -ErrorAction SilentlyContinue)) {
     throw 'The Red Hat candidate adapter is missing.'
 }
+# The collector parses response text with this function before the adapter sees it.
+. (Join-Path (Split-Path $PSScriptRoot -Parent) 'src/Review.ps1')
 
 function Assert-RedHatEqual {
     param([object]$Expected, [object]$Actual, [string]$What)
@@ -44,7 +46,7 @@ function New-RedHatTestRow {
 
 $both = New-RedHatTestRow 'CVE-2022-10001' 'critical' '9.0'
 $both.cvss3_scoring_vector = 'CVSS:3.1/AV:A/AC:L/PR:L/UI:N/S:C/C:H/I:H/A:H'
-$both.affected_packages = @('test-package-0:1.0-1.el9')
+$both.affected_packages = @('libpng10-0','jbossas','libpng-2','JBossAS','jbossas')
 $both.advisories = @('RHSA-2022:1001')
 $criticalOnly = New-RedHatTestRow 'CVE-2022-10002' 'critical' '8.9'
 $scoreOnly = New-RedHatTestRow 'CVE-2022-10003' 'important' '9.0'
@@ -68,20 +70,20 @@ $fetchJson = {
     $page = [int]$Matches[1]
     if ($rhel) {
         if ($page -eq 1 -and $query -match '[?&]cvss3_score=9\.0(?:&|$)') { return @($scoreOnly) }
-        return @()
+        return ,@()
     }
     if ($query -match '[?&]severity=critical(?:&|$)') {
         if ($page -eq 1) { return @($both, $criticalOnly) }
         if ($page -eq 2) { return @($oldPage2) }
-        if ($page -eq 3) { return @() }
+        if ($page -eq 3) { return ,@() }
     }
     if ($query -match '[?&]cvss3_score=9\.0(?:&|$)') {
         if ($page -eq 1) { return @($both, $scoreOnly, $below) }
-        if ($page -eq 2) { return @() }
+        if ($page -eq 2) { return ,@() }
     }
     if ($query -match '[?&]cvss_score=9\.0(?:&|$)') {
         if ($page -eq 1) { return @($scoreOnlyV2) }
-        if ($page -eq 2) { return @() }
+        if ($page -eq 2) { return ,@() }
     }
     throw "Unexpected Red Hat request: $Url"
 }.GetNewClosure()
@@ -110,7 +112,7 @@ Assert-RedHatEqual '3.1' $bothResult.CvssScores[0].Version 'CVSS version from th
 Assert-RedHatEqual 'RedHat' $bothResult.CvssScores[0].Source 'CVSS source'
 Assert-RedHatEqual 9.0 $bothResult.CvssScores[0].Score 'Inclusive CVSS v3 boundary'
 Assert-RedHatEqual 0 $bothResult.Products.Count 'Package identifiers do not imply product applicability'
-Assert-RedHatEqual 'test-package-0:1.0-1.el9' ($bothResult.ContentFingerprintData.AffectedPackages -join ',') 'Package context'
+Assert-RedHatEqual 'JBossAS,jbossas,libpng-2,libpng10-0' ($bothResult.ContentFingerprintData.AffectedPackages -join ',') 'Ordinal package names, including distinct case-sensitive identifiers'
 Assert-RedHatEqual 'RHSA-2022:1001' ($bothResult.ContentFingerprintData.Advisories -join ',') 'Erratum context'
 Assert-RedHatEqual 'VendorCritical' ($byId['CVE-2022-10002'].MatchReasons -join ',') 'Critical despite score below 9.0'
 Assert-RedHatEqual 'CvssAtLeast9' ($byId['CVE-2022-10003'].MatchReasons -join ',') '9.0 despite vendor rating below Critical'
@@ -149,5 +151,37 @@ $textFetch = { param($Url) return 'Service temporarily unavailable' }
 $failure = try { Get-RedHatCandidates -FetchJson $textFetch } catch { $_.Exception.Message }
 if ($failure -notlike '*without a valid CVE ID*') {
     throw 'A non-JSON string response must still fail the snapshot.'
+}
+
+# Response text goes through the collector's parser, as in Collect-Critical.ps1.
+# Only an empty JSON array ends the pages, on both engines. A null or empty body,
+# or an error object, must fail the snapshot: completing it would mark every
+# known CVE as no longer listed.
+$responseText = @{ First = '[]'; Later = '[]' }
+# A plain script block, like Collect-Critical.ps1: a closure could not resolve the
+# dot-sourced parser when this file runs from Test-CriticalWatch.ps1.
+$textPages = {
+    param($Url)
+    $null = $Url -match '[?&]page=(\d+)'
+    $text = if ($Matches[1] -eq '1') { $responseText.First } else { $responseText.Later }
+    return ,(ConvertFrom-CWJsonText $text)
+}
+$empty = Get-RedHatCandidates -FetchJson $textPages
+Assert-RedHatEqual 0 @($empty.Items).Count 'An empty JSON array is a complete, empty snapshot'
+$responseText.First = $encodedRows
+$parsed = Get-RedHatCandidates -FetchJson $textPages
+Assert-RedHatEqual 1 @($parsed.Items).Count 'A one-row JSON array followed by [] is read as one row'
+foreach ($case in @(
+    @{ First = 'null'; Later = '[]'; Expected = '*empty or null response*' },
+    @{ First = ''; Later = '[]'; Expected = '*empty or null response*' },
+    @{ First = '{"error":"temporary"}'; Later = '[]'; Expected = '*without a valid CVE ID*' },
+    @{ First = $encodedRows; Later = 'null'; Expected = '*empty or null response*page 2*' }
+)) {
+    $responseText.First = $case.First
+    $responseText.Later = $case.Later
+    $failure = try { Get-RedHatCandidates -FetchJson $textPages; '' } catch { $_.Exception.Message }
+    if ($failure -notlike $case.Expected) {
+        throw "An invalid page ('$($case.First)' then '$($case.Later)') must fail the snapshot. Observed '$failure'."
+    }
 }
 Write-Output 'Red Hat adapter tests passed.'

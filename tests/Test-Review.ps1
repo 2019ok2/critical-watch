@@ -119,11 +119,27 @@ try {
     Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers ([ordered]@{ALAS=$returnFetch}) -NowUtc $now.AddHours(24) | Out-Null
     Assert-Review ((Read-ReviewJson $returnDir 'review-queue.json').Items.Count -eq 1) 'identical record reappearing must require recheck'
 
+    # An unchanged record seen again moves only the time it was last observed; the
+    # decision, its revision and the time of the last content change stay.
+    $observedDir=Join-Path $temp 'observed'
+    $steady=New-ReviewFixture 'A' 'CVE-2026-30001' 9.1
+    $steadyFetch={param($Since,$Until) [pscustomobject]@{Source='A';Mode='Delta';Items=@($steady);Warnings=@()}}.GetNewClosure()
+    Invoke-CriticalWatch -OutputDirectory $observedDir -SourceFetchers ([ordered]@{A=$steadyFetch}) -NowUtc $now | Out-Null
+    Set-CWReview -Directory $observedDir -Id 'CVE-2026-30001' -Status '確認済み' -Note '影響なしを確認' | Out-Null
+    $before=@((Read-ReviewJson $observedDir 'review-all.json').Items)[0]
+    Invoke-CriticalWatch -OutputDirectory $observedDir -SourceFetchers ([ordered]@{A=$steadyFetch}) -NowUtc $now.AddHours(12) | Out-Null
+    $after=@((Read-ReviewJson $observedDir 'review-all.json').Items)[0]
+    Assert-Review (([DateTimeOffset]$after.LastObservedUtc) -eq $now.AddHours(12)) ('an unchanged re-observation must advance the last observation time: '+$after.LastObservedUtc)
+    Assert-Review ($after.Note -eq '影響なしを確認' -and $after.Status -eq '確認済み' -and $after.Revision -eq $before.Revision -and $after.LastContentChangeUtc -eq $before.LastContentChangeUtc -and -not $after.NeedsReview) 'an unchanged re-observation must keep the note, revision and content change time'
+    $failingFetch={param($Since,$Until) throw 'offline'}
+    Invoke-CriticalWatch -OutputDirectory $observedDir -SourceFetchers ([ordered]@{A=$failingFetch}) -NowUtc $now.AddHours(24) | Out-Null
+    Assert-Review (([DateTimeOffset]@((Read-ReviewJson $observedDir 'review-all.json').Items)[0].LastObservedUtc) -eq $now.AddHours(12)) 'a failed source must not count as an observation'
+
     # Review commands and collectors must share the same exclusion lock.
     $lock=[IO.File]::Open((Join-Path $temp '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     $blocked=$false
     try { Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '未確認' | Out-Null } catch { $blocked=$true } finally { $lock.Dispose() }
     Assert-Review $blocked 'concurrent review must not race the collector'
-    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data and locking'
+    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data, last observation of unchanged records and locking'
 }
 finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }

@@ -181,4 +181,22 @@ try {
 }
 Assert-NvdTest $threw 'An incomplete page must fail the batch so the caller does not advance its checkpoint.'
 
+# An error body has no pagination fields, and PowerShell turns a missing value
+# into 0. Such a response must fail rather than pass as an empty successful page.
+$invalidBodies = @(
+    (ConvertFrom-Json '{"error":"temporary"}'),
+    (ConvertFrom-Json '{"startIndex":0,"resultsPerPage":"0","totalResults":0,"vulnerabilities":[]}'),
+    @{ startIndex = 0; totalResults = 0; vulnerabilities = @() },
+    @{ startIndex = 0; resultsPerPage = 0; totalResults = $null; vulnerabilities = @() }
+)
+foreach ($invalidBody in $invalidBodies) {
+    $fetchInvalid = { param($Url) $invalidBody }.GetNewClosure()
+    $failure = ''
+    try { $null = Get-NvdCandidates -Since $since -Until $until -FetchJson $fetchInvalid } catch { $failure = $_.Exception.Message }
+    Assert-NvdTest ($failure -like '*invalid pagination data*') ('A response without integer pagination fields must fail the batch: ' + (ConvertTo-Json -InputObject $invalidBody -Compress))
+}
+$failure = ''
+try { $null = Get-NvdCandidates -Since $since -Until $until -FetchJson { param($Url) $null } } catch { $failure = $_.Exception.Message }
+Assert-NvdTest ($failure -like '*invalid pagination data*') 'A null response must fail the batch.'
+
 Write-Output 'NVD adapter tests passed.'

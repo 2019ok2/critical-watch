@@ -2,15 +2,13 @@
 # replayable; the review ledger is updated under the collector's directory lock.
 function ConvertFrom-CWJsonText {
     param([string]$Text)
-    if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
-        return ,(ConvertFrom-Json -InputObject $Text -DateKind String)
-    }
-    return ,(ConvertFrom-Json -InputObject $Text)
-}
-
-function Get-CWValueHash {
-    param($Value)
-    return Get-CWHash (ConvertTo-Json -InputObject (ConvertTo-CWStableValue $Value) -Depth 100 -Compress)
+    # Keep a top-level JSON array as one array, as Windows PowerShell 5.1 does.
+    # PowerShell 7 otherwise turns [] into null and one row into a bare object.
+    $parameters=@{InputObject=$Text}
+    $available=(Get-Command ConvertFrom-Json).Parameters
+    if ($available.ContainsKey('DateKind')) { $parameters['DateKind']='String' }
+    if ($available.ContainsKey('NoEnumerate')) { $parameters['NoEnumerate']=$true }
+    return ,(ConvertFrom-Json @parameters)
 }
 
 function Get-CWReviewRecord {
@@ -45,13 +43,13 @@ function Get-CWChangeAssessment {
         return [pscustomobject]@{Kind='MetadataOnly';Reasons=@('TimestampOnly');NeedsReview=$false}
     }
     $reasons=New-Object 'Collections.Generic.List[string]'
-    if ((Get-CWValueHash $before.CvssScores) -ne (Get-CWValueHash $after.CvssScores)) { $reasons.Add('ScoreChanged') }
+    if ((Get-CWValueHash $before.CvssScores CvssScores) -ne (Get-CWValueHash $after.CvssScores CvssScores)) { $reasons.Add('ScoreChanged') }
     if ($before.Severity -ne $after.Severity -or $before.SeverityScope -ne $after.SeverityScope) {
         if ($before.Severity -ine 'Critical' -and $after.Severity -ieq 'Critical') { $reasons.Add('BecameCritical') }
         else { $reasons.Add('SeverityChanged') }
     }
-    if ((Get-CWValueHash $before.Products) -ne (Get-CWValueHash $after.Products)) { $reasons.Add('AffectedProductsChanged') }
-    if ((Get-CWValueHash $before.CveIds) -ne (Get-CWValueHash $after.CveIds)) { $reasons.Add('CveAssociationChanged') }
+    if ((Get-CWValueHash $before.Products Products) -ne (Get-CWValueHash $after.Products Products)) { $reasons.Add('AffectedProductsChanged') }
+    if ((Get-CWValueHash $before.CveIds CveIds) -ne (Get-CWValueHash $after.CveIds CveIds)) { $reasons.Add('CveAssociationChanged') }
     if ($before.ObservationStatus -ne $after.ObservationStatus) {
         if ($after.ObservationStatus -eq 'NotInLatestCandidateSnapshot') { $reasons.Add('CandidateNoLongerListed') }
         else { $reasons.Add('Reappeared') }
@@ -65,9 +63,10 @@ function Get-CWChangeAssessment {
         if ($before.SourceDetails -is [Collections.IDictionary] -and $after.SourceDetails -is [Collections.IDictionary]) {
             $keys=@(@($before.SourceDetails.Keys)+@($after.SourceDetails.Keys) | Sort-Object -Unique)
             foreach ($key in $keys) {
-                if ((Get-CWValueHash $before.SourceDetails[$key]) -eq (Get-CWValueHash $after.SourceDetails[$key])) { continue }
+                if ((Get-CWValueHash $before.SourceDetails[$key] $key) -eq (Get-CWValueHash $after.SourceDetails[$key] $key)) { continue }
                 switch -Regex ($key) {
-                    '^(CvssMetrics|Scores|ScoreProducts|Vectors)$' { $reasons.Add('ScoreContextChanged');break }
+                    # Red Hat keeps its CVSS vectors as Cvss3Vector and Cvss2Vector.
+                    '^(CvssMetrics|Scores|ScoreProducts|Vectors|Cvss3Vector|Cvss2Vector)$' { $reasons.Add('ScoreContextChanged');break }
                     '^(Configurations|ProductStatus|KnownAffected|AffectedProducts|AffectedPackages|Packages)$' { $reasons.Add('AffectedProductsChanged');break }
                     '^(Remediations|Advisories)$' { $reasons.Add('RemediationChanged');break }
                     default { $unknown=$true }
@@ -106,7 +105,7 @@ function Get-CWReviewIds {
 }
 
 function Add-CWReviewEvent {
-    param([hashtable]$State,$Event)
+    param([hashtable]$State,$Event,[switch]$LegacyEvidence)
     $value=ConvertTo-CWHashtable $Event
     if (-not $value['Source'] -or -not $value['RecordId'] -or -not $value['ObservedAt']) { throw 'Invalid archived candidate identity or observation time.' }
     $record=Get-CWReviewRecord $value
@@ -116,12 +115,19 @@ function Add-CWReviewEvent {
     $existing=$State.Records[$key]
     # Replayed older history must never replace evidence already seen later.
     if ($existing -and $observed -lt [DateTimeOffset]::Parse([string]$existing.ObservedAt)) { return }
+    if ($existing -and ($existing.Fingerprint -notlike 'v2:*' -or $existing['LegacyEvidence'])) {
+        Update-CWLegacyEvidence $existing.Record $record $record.SourceDetails 'SourceDetails'
+        $existing.Fingerprint=Get-CWValueHash (Get-CWSemanticRecord $existing.Record)
+    }
     $same=$existing -and $existing.Fingerprint -eq $fingerprint
     $returned=$existing -and $value['ChangeType'] -eq 'Reappeared' -and $observed -gt [DateTimeOffset]::Parse([string]$existing.ObservedAt)
     $ids=@(Get-CWReviewIds $record)
     $oldIds=@()
     if ($existing) { $oldIds=@(Get-CWReviewIds $existing.Record) }
     $State.Records[$key]=@{Fingerprint=$fingerprint;ObservedAt=$observed.ToString('o');Record=(ConvertTo-CWHashtable $record)}
+    # A new hash of an old archive still represents legacy decoding and
+    # package deduplication until this source supplies fresh evidence.
+    if ($LegacyEvidence) { $State.Records[$key].LegacyEvidence=$true }
     $reasons=@($value['ChangeReasons'] | Where-Object { $_ })
     if ($reasons.Count -eq 0) { $reasons=@('ImportedHistory') }
     $needsReview=$true
@@ -131,6 +137,9 @@ function Add-CWReviewEvent {
         $needsReview=$assessment.NeedsReview
         $reasons=$assessment.Reasons
     }
+    # Only a record the source still listed was observed at this time. One that left the
+    # candidate snapshot changed now, but was last observed before.
+    $listed=$record.ObservationStatus -ne 'NotInLatestCandidateSnapshot'
     foreach ($id in (@($ids)+@($oldIds) | Sort-Object -Unique)) {
         if (-not $State.Items.ContainsKey($id)) {
             $State.Items[$id]=@{
@@ -145,10 +154,11 @@ function Add-CWReviewEvent {
         $entry=$State.Items[$id]
         if (-not $entry.ContainsKey('EvidenceSnapshots')) { $entry.EvidenceSnapshots=@{} }
         if ($ids -contains $id) { $entry.EvidenceSnapshots[$key]=@{Record=(ConvertTo-CWHashtable $record);ObservedAt=$observed.ToString('o')} }
-        elseif (-not $entry.EvidenceSnapshots.ContainsKey($key) -and $existing) { $entry.EvidenceSnapshots[$key]=@{Record=$existing.Record;ObservedAt=$existing.ObservedAt} }
+        elseif ($oldIds -contains $id) { $entry.EvidenceSnapshots[$key]=@{Record=$existing.Record;ObservedAt=$existing.ObservedAt} }
         $newSource=$entry.RecordKeys -notcontains $key
         $entry.RecordKeys=@(@($entry.RecordKeys)+@($key) | Sort-Object -Unique)
-        if ([DateTimeOffset]::Parse([string]$entry.LastObservedUtc) -lt $observed) { $entry.LastObservedUtc=$observed.ToString('o') }
+        # A CVE the advisory no longer lists was not observed in it now either.
+        if ($listed -and $ids -contains $id -and [DateTimeOffset]::Parse([string]$entry.LastObservedUtc) -lt $observed) { $entry.LastObservedUtc=$observed.ToString('o') }
         if ($newSource -or ((-not $same -or $returned) -and $needsReview)) {
             $entry.Revision=[int]$entry.Revision+1
             $entry.NeedsReview=$true
@@ -169,8 +179,28 @@ function Import-CWReviewRuns {
         if (-not (Test-Path -LiteralPath $path)) { continue }
         $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
         if ($payload.SchemaVersion -ne 2 -or -not $payload.ContainsKey('Items')) { throw ('Invalid or unsupported archived run: '+$run.Name) }
-        foreach ($event in @($payload.Items)) { Add-CWReviewEvent -State $State -Event $event }
+        $legacy=$null -eq $payload['EvidenceVersion']
+        foreach ($event in @($payload.Items)) { Add-CWReviewEvent -State $State -Event $event -LegacyEvidence:$legacy }
+        foreach ($key in @($payload['ObservedRecords'] | Where-Object { $_ })) { Set-CWReviewObserved -State $State -Key ([string]$key) -ObservedAt $payload['ObservedAt'] }
         $State.AppliedRuns[$run.Name]=$true
+    }
+}
+
+function Set-CWReviewObserved {
+    # A source returned this record again with the same content. Only the observation
+    # time of the items it is currently associated with moves; notes, revisions and the
+    # content change time stay as they are.
+    param([hashtable]$State,[string]$Key,$ObservedAt)
+    if (-not $State.Records.ContainsKey($Key) -or $null -eq $ObservedAt) { return }
+    if ($ObservedAt -is [DateTimeOffset]) { $observed=$ObservedAt }
+    elseif ($ObservedAt -is [DateTime]) { $observed=[DateTimeOffset]$ObservedAt }
+    else { $observed=[DateTimeOffset]::Parse([string]$ObservedAt,[Globalization.CultureInfo]::InvariantCulture) }
+    $stored=$State.Records[$Key]
+    foreach ($id in @(Get-CWReviewIds $stored.Record)) {
+        if (-not $State.Items.ContainsKey($id)) { continue }
+        $entry=$State.Items[$id]
+        if (@($entry.RecordKeys) -notcontains $Key) { continue }
+        if ([DateTimeOffset]::Parse([string]$entry.LastObservedUtc,[Globalization.CultureInfo]::InvariantCulture) -lt $observed) { $entry.LastObservedUtc=$observed.ToString('o') }
     }
 }
 
@@ -285,7 +315,7 @@ function Set-CWReview {
         Import-CWReviewRuns -Directory $directoryPath -State $state
         if (-not $state.Items.ContainsKey($Id)) { throw ('Review ID was not found: '+$Id) }
         $entry=$state.Items[$Id]
-        if ($ExpectedRevision -ge 0 -and $entry.Revision -ne $ExpectedRevision) { throw ('Evidence changed. Read the current row and use Revision '+$entry.Revision+'.') }
+        if ($ExpectedRevision -ge 0 -and $entry.Revision -ne $ExpectedRevision) { throw ('この行は更新されています。最新の行を確認し、Revision '+$entry.Revision+' を指定してください。') }
         $entry.Status=$Status
         $entry.Revision=[int]$entry.Revision+1
         if ($PSBoundParameters.ContainsKey('Note')) { $entry.Note=$Note }
