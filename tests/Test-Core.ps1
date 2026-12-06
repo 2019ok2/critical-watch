@@ -26,6 +26,28 @@ try {
     $fetchers = [ordered]@{Fixture=$snapshot}
     $r1 = Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $fetchers -NowUtc $now -InitialLookbackDays 1
     Assert-True ($null -ne $r1) 'run must return a result'
+    $warningDir = Join-Path $temp 'source-warnings'
+    $warningData = @{ Messages=@('message B','message A'); Fail=$false }
+    $warningSource = { if ($warningData.Fail) { throw 'missing response' }; [pscustomobject]@{ Mode='Delta'; Items=@(); Warnings=$warningData.Messages; CoverageNotes=@('coverage limit') } }.GetNewClosure()
+    $warningFetchers = @{ Fixture=$warningSource }
+    $warned = Invoke-CriticalWatch $warningDir $warningFetchers -NowUtc $now
+    Assert-True ($warned.ExitCode -eq 0 -and $warned.Sources[0].WarningRunId -eq $warned.RunId -and $warned.Sources[0].CoverageNotes -contains 'coverage limit') 'A warning from a successful source must have an episode ID and preserve distinct coverage notes.'
+    $warningData.Fail = $true
+    $failedWarning = Invoke-CriticalWatch $warningDir $warningFetchers -NowUtc $now.AddHours(1)
+    Assert-True ($failedWarning.ExitCode -eq 2) 'A source failure must remain observable during a warning episode.'
+    $warningData.Fail = $false
+    $warningData.Messages = @('message A','message B')
+    $repeated = Invoke-CriticalWatch $warningDir $warningFetchers -NowUtc $now.AddHours(2)
+    Assert-True ($repeated.Sources[0].WarningRunId -eq $warned.RunId) 'Reordered, continuing warnings must keep the same ID even after a source failure.'
+    $warningData.Messages = @('message C')
+    $changedWarning = Invoke-CriticalWatch $warningDir $warningFetchers -NowUtc $now.AddHours(3)
+    Assert-True ($changedWarning.Sources[0].WarningRunId -eq $changedWarning.RunId) 'A changed warning must get a new ID.'
+    $warningData.Messages = @()
+    $cleared = Invoke-CriticalWatch $warningDir $warningFetchers -NowUtc $now.AddHours(4)
+    Assert-True ($null -eq $cleared.Sources[0].WarningRunId -and $cleared.Sources[0].Warnings.Count -eq 0) 'Coverage notes alone must not trigger a warning.'
+    $warningData.Messages = @('message C')
+    $recurred = Invoke-CriticalWatch $warningDir $warningFetchers -NowUtc $now.AddHours(5)
+    Assert-True ($recurred.Sources[0].WarningRunId -eq $recurred.RunId) 'A warning observed again after clearance must be delivered again.'
     Assert-True ($r1.ExitCode -eq 0 -and $r1.CandidateCount -eq 1) 'bootstrap must emit recent record only'
     $csv = @(Import-Csv -LiteralPath (Join-Path $temp 'latest.csv'))
     Assert-True ($csv.Count -eq 1 -and $csv[0].Title.StartsWith("'=")) 'CSV must neutralize spreadsheet formulas'

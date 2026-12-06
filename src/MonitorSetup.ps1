@@ -178,6 +178,9 @@ function Get-CWMonitorRegistrationNotes {
             $observed = ConvertTo-CWMonitorTaskObservation -Snapshot $collector -Config $Plan.Config
             if (-not $observed.Enabled) { $notes.Add('収集タスク ' + $taskPath + ' は無効です。有効にするまで「収集タスクが無効」と表示します。') }
             if ([int]$observed.OperationsVersion -ne 1) { $notes.Add('収集タスク ' + $taskPath + ' は運用記録に対応していません（更新待ち）。README の手順で Register-CriticalTask.ps1 から登録し直してください。') }
+            if ($observed.LogonType -in @('Interactive', 'InteractiveToken') -and -not $observed.CollectorIsMonitorUser) {
+                $notes.Add('対話ログオンで収集するアカウントと監視するアカウントが同一であることを確認できません。収集の実行記録がない予定時刻は、ログオンの有無が不明なため未実行と判定できず、監視の空白として記録します。')
+            }
         }
         'Missing' { $notes.Add('収集タスク ' + $taskPath + ' が見つかりません。Register-CriticalTask.ps1 で登録するまで「収集タスクが見つからない」と表示します。') }
         'AccessDenied' { $notes.Add('このアカウントでは収集タスク ' + $taskPath + ' を読み取れません。監視は「監視不能」と表示します。タスクの読み取りを、このユーザーだけに許可するよう管理者に依頼してください。') }

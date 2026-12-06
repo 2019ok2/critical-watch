@@ -134,7 +134,13 @@ if ($resolvedOutput) {
         $notifyState = Read-CWNotifyState -Directory $resolvedOutput
         if ($null -ne $notifyState) { $notification.LastResult = $notifyState['LastResult'] }
     }
-    catch { $notification.StateError = 'notify-state.json is unreadable or invalid.' }
+    catch {
+        $reason = $_.Exception.Message
+        if ($reason -like 'Missing notify-state.json*' -or $reason -like 'notify-start.json does not match*' -or $reason -like 'Notification setup is incomplete*') {
+            $notification.StateError = $reason
+        }
+        else { $notification.StateError = 'Cannot verify notification history. Check notify-start.json, notify-state.json and the saved operation records.' }
+    }
 }
 if ($notification.StateError -or $notification.Status -eq 'Unusable' -or $notification.ConfigStatus -eq 'Invalid' -or ($RequireNotification -and $notification.Status -ne 'Configured')) {
     $notification.RequirementMet = $false

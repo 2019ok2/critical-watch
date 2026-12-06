@@ -201,6 +201,9 @@ function Get-RedHatCandidates {
         }
     }
 
+    if ($tracked.Count -gt 0 -and $ratingsById.Count -eq 0) {
+        throw 'Red Hat returned empty results for all six searches while CVEs are tracked. The snapshot could not be confirmed.'
+    }
     foreach ($id in $rhelIds.Keys) {
         if ($byId.ContainsKey($id)) {
             $byId[$id].Products = [string[]]@($rhelName)

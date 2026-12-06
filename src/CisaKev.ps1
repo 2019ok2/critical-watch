@@ -73,6 +73,7 @@ function Get-CisaKevCandidates {
     })
     [pscustomobject]@{
         Source = 'CISAKEV'; Mode = 'Snapshot'; Items = $items
-        Warnings = @('CISA KEV reports known exploitation. PublishedAt represents the date added to the catalog at UTC midnight. KEV supplies no severity or CVSS score.')
+        Warnings = @()
+        CoverageNotes = @('CISA KEV reports known exploitation. PublishedAt represents the date added to the catalog at UTC midnight. KEV supplies no severity or CVSS score.')
     }
 }

@@ -779,8 +779,8 @@ function Get-CWMonitorTransitions {
     $scheduled = @()
     if ($recordsOk) {
         $pendingPrefix = 'PendingWindowsSelection|'
-        $failedSelections = @(Get-CWMonitoredVulnerabilityRecords $Config $Observation $now | Where-Object {
-            $_.VulnerabilityNotice['Failed'] -and $_.VulnerabilityNotice['ConfigId']
+        $failedSelections = @(Get-CWMonitoredNoticeRecords $Config $Observation $now | Where-Object {
+            $_['VulnerabilityNotice'] -and $_.VulnerabilityNotice['Failed'] -and $_.VulnerabilityNotice['ConfigId']
         } | Sort-Object { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks })
         foreach ($failed in $failedSelections) {
             $key = $pendingPrefix + $failed.AttemptId
@@ -916,10 +916,20 @@ function Get-CWMonitorTransitions {
     # 5. Bounded history.
     $state.LastCheckUtc = $nowText
     $state.SchemaVersion = 1
+    # Each source can keep one warning through an arbitrarily long absence.
+    # Superseded warning ids expire with the ordinary processed history.
+    $latestWarning = @{}
+    foreach ($key in $state.Processed.Keys) {
+        if ($key -match '^SourceWarning\|([^|]+)\|') {
+            $source = $Matches[1]
+            $previous = $latestWarning[$source]
+            if (-not $previous -or [string]::CompareOrdinal($key, $previous) -gt 0) { $latestWarning[$source] = $key }
+        }
+    }
     foreach ($name in @('Processed', 'LaunchesSeen')) {
         foreach ($key in @($state[$name].Keys)) {
             $seen = ConvertTo-CWMonitorTime $state[$name][$key]
-            if ($null -eq $seen -or $seen -lt $now.AddDays(-120)) { $state[$name].Remove($key) }
+            if (($null -eq $seen -or $seen -lt $now.AddDays(-120)) -and $key -notin $latestWarning.Values) { $state[$name].Remove($key) }
         }
     }
     $state.Episodes = @($state.Episodes | Where-Object {
@@ -1234,15 +1244,14 @@ function Invoke-CWCorruptMonitorLedger {
     return [pscustomobject]@{ Status = 'LedgerCorrupt'; Alerts = @($alert); Delivered = $delivered }
 }
 
-function Get-CWMonitoredVulnerabilityRecords {
+function Get-CWMonitoredNoticeRecords {
     param($Config, $Observation, [DateTimeOffset]$NowUtc)
     if ($Observation['RecordsStatus'] -ne 'Ok') { return }
     $since = ConvertTo-CWMonitorTime $Config['MonitorStartUtc']
     if ($null -eq $since) { return }
     foreach ($record in @($Observation['Records'])) {
         if ($record -isnot [Collections.IDictionary] -or $record['Phase'] -ne 'Finished') { continue }
-        $notice = $record['VulnerabilityNotice']
-        if ($notice -isnot [Collections.IDictionary] -or -not $record['RunId']) { continue }
+        if ((-not $record['VulnerabilityNotice'] -and -not $record['SourceWarnings']) -or -not $record['RunId']) { continue }
         $started = ConvertTo-CWMonitorTime $record['StartedUtc']
         if ($null -eq $started -or $started -lt $since -or $started -lt $NowUtc.AddDays(-95)) { continue }
         $manual = $record['Origin'] -eq 'Manual' -and -not $record['TaskPath']
@@ -1251,15 +1260,32 @@ function Get-CWMonitoredVulnerabilityRecords {
     }
 }
 
-function New-CWMonitorVulnerabilityAlerts {
+function New-CWMonitorCollectionAlerts {
     param($Config, $State, $Observation, [DateTimeOffset]$NowUtc)
-    $records = @(Get-CWMonitoredVulnerabilityRecords $Config $Observation $NowUtc | Sort-Object { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks })
+    $records = @(Get-CWMonitoredNoticeRecords $Config $Observation $NowUtc | Sort-Object { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks })
     foreach ($record in $records) {
-        $notice = $record.VulnerabilityNotice
-        $correction = $record['VulnerabilityNoticeCorrection']
         $runId = [string]$record['RunId']
-        $key = 'Vulnerabilities|' + $runId
         $at = (ConvertTo-CWMonitorTime $record.StartedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
+        $warnings = $record['SourceWarnings']
+        if ($warnings) {
+            foreach ($source in ($warnings.Keys | Sort-Object)) {
+                $summary = $warnings[$source]
+                $key = 'SourceWarning|' + $source + '|' + $summary.WarningRunId
+                if ($State.Processed.ContainsKey($key)) { continue }
+                $alert = Get-CWMonitorOutboxDefaults
+                $alert.NotificationId = 'n' + (Get-CWMonitorHash ([string]$Config.SettingId + '|' + $key))
+                $alert.Kind = 'SourceWarning'
+                $alert.CreatedUtc = $NowUtc.ToString('o')
+                $alert.Title = 'Critical Watch — ' + (Get-CWMonitorSourceLabel $source) + ' の収集警告 ' + $summary.Count + '件'
+                $alert.Lines = @([string]$summary.Example, ($at + ' の収集：runs\' + $runId + '\status.json'))
+                $State.Processed[$key] = $NowUtc.ToString('o')
+                $alert
+            }
+        }
+        $notice = $record['VulnerabilityNotice']
+        if (-not $notice) { continue }
+        $correction = $record['VulnerabilityNoticeCorrection']
+        $key = 'Vulnerabilities|' + $runId
         if ($correction) {
             if ($correction['Count'] -eq 0) { continue }
             $title = 'Critical Watch — 過去の収集を再判定：脆弱性 ' + $correction['Count'] + '件'
@@ -1319,7 +1345,7 @@ function Invoke-CWBatchMonitor {
         $observation = & $Gather $Config $ledger.State
         $result = Get-CWMonitorTransitions -Config $Config -State $ledger.State -Observation $observation -NowUtc $NowUtc
         $alerts = @(New-CWMonitorAlerts -Result $result -NowUtc $NowUtc)
-        $alerts += @(New-CWMonitorVulnerabilityAlerts -Config $Config -State $result.NextState -Observation $observation -NowUtc $NowUtc)
+        $alerts += @(New-CWMonitorCollectionAlerts -Config $Config -State $result.NextState -Observation $observation -NowUtc $NowUtc)
         $known = @{}
         foreach ($item in @($ledger.Outbox)) { $known[[string]$item.NotificationId] = $true }
         foreach ($alert in $alerts) {
@@ -1377,6 +1403,20 @@ function Test-CWMonitorOperationRecord {
         if ($null -eq (ConvertTo-CWMonitorTime $Record['FinishedUtc']) -or $Record['ExitCode'] -notin @(0, 1, 2) -or
             $Record['OutputFailures'] -isnot [array] -or $Record['OutputStatus'] -notin @('Success', 'Partial', 'NotReached') -or
             $Record['TeamsStatus'] -notin @('Sent', 'Failed', 'Skipped', 'NotReached', 'NotConfigured', 'NothingToSend')) { return $false }
+    }
+    if ($Record.Contains('SourceWarnings')) {
+        $warnings = $Record.SourceWarnings
+        if ($Record.Phase -ne 'Finished' -or $Record['RunId'] -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$' -or
+            $warnings -isnot [Collections.IDictionary] -or $warnings.Count -lt 1 -or $warnings.Count -gt 32) { return $false }
+        foreach ($source in $warnings.Keys) {
+            $summary = $warnings[$source]
+            if ($source -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$' -or $Record.Sources[$source] -ne 'Success' -or
+                $summary -isnot [Collections.IDictionary] -or $summary['WarningRunId'] -isnot [string] -or
+                $summary.WarningRunId -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$' -or
+                ($summary['Count'] -isnot [int] -and $summary['Count'] -isnot [long]) -or $summary.Count -le 0 -or $summary.Count -gt [int]::MaxValue -or
+                $summary['Example'] -isnot [string] -or [string]::IsNullOrWhiteSpace($summary.Example) -or $summary.Example.Length -gt 256 -or
+                $summary.Example -match '[\x00-\x1f\x7f]') { return $false }
+        }
     }
     if (-not $Record.Contains('VulnerabilityNotice')) { return $true }
     $notice = $Record.VulnerabilityNotice

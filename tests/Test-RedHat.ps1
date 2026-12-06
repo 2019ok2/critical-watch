@@ -180,6 +180,8 @@ $textPages = {
 }
 $empty = Get-RedHatCandidates -FetchJson $textPages
 Assert-RedHatEqual 0 @($empty.Items).Count 'An empty JSON array is a complete, empty snapshot'
+$emptyFailure = try { $null = Get-RedHatCandidates -FetchJson $textPages -TrackedRecordIds @('CVE-2026-50001'); '' } catch { $_.Exception.Message }
+if ($emptyFailure -notlike '*empty*tracked*') { throw 'Six empty searches must not delist a populated Red Hat checkpoint.' }
 $responseText.First = $encodedRows
 $parsed = Get-RedHatCandidates -FetchJson $textPages
 Assert-RedHatEqual 1 @($parsed.Items).Count 'A one-row JSON array followed by [] is read as one row'

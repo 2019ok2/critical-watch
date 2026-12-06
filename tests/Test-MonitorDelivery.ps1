@@ -186,6 +186,43 @@ try {
     $again = Invoke-DeliveryCheck $directory $config '2026-12-05T09:10:00Z'
     Assert-Delivery ($again.Delivered -eq 0) 'A second check must not replay a vulnerability toast.'
 
+    $warningDir = Join-Path $temporary 'source-warnings'
+    Reset-DeliveryFeed
+    $warningRecord = New-DeliveryRecord 'warning' '2026-12-05T09:00:00Z' @{ VulnerabilityNotice = $notice }
+    $source = [pscustomobject]@{ Source='OracleMySQL'; Status='Success'; Warnings=@(("Conflicting`r`nrelease dates " + ('w' * 300)), 'Another warning'); WarningRunId='20261204T090000000Z-00000001' }
+    $warningReport = [pscustomobject]@{RunId=$warningRecord.RunId; CollectionStatus='Success'; LatestRefreshErrors=@(); Sources=@($source)}
+    Set-CWOperationCollection $warningRecord $warningReport
+    Assert-Delivery ($warningRecord.Contains('SourceWarnings') -and $warningRecord.SourceWarnings.OracleMySQL.Count -eq 2) 'The operation keeps bounded source warning counts and samples.'
+    $summary = $warningRecord.SourceWarnings.OracleMySQL
+    Assert-Delivery ($summary.Example -like 'Conflicting*release dates*' -and $summary.Example.Length -le 256 -and $summary.Example -notmatch '[\r\n]') 'The warning sample fits one display line.'
+    Assert-Delivery (Test-CWMonitorOperationRecord $warningRecord 'warning.json') 'A valid operation can carry both CVE and warning notices.'
+    foreach ($overrides in @(@{WarningRunId='../bad'}, @{Example="broken`nline"}, @{Count=-1})) {
+        $invalid = $summary.Clone()
+        foreach ($field in $overrides.Keys) { $invalid[$field] = $overrides[$field] }
+        $bad = $warningRecord.Clone(); $bad.SourceWarnings = @{OracleMySQL=$invalid}
+        Assert-Delivery (-not (Test-CWMonitorOperationRecord $bad 'warning.json')) 'Malformed optional warnings cannot enter the monitor.'
+    }
+    $script:feed.Records.Add($warningRecord)
+    $script:feed.Records.Add((New-DeliveryRecord 'other-warning' '2026-12-05T09:01:00Z' @{TaskPath='\Other';SourceWarnings=@{NVD=@{WarningRunId=$source.WarningRunId;Count=1;Example='Foreign task warning'}}}))
+    $script:beforeAccept = { param($Alert) if ($Alert.Kind -eq 'SourceWarning') { throw 'Delivery interrupted.' } }
+    $first = Invoke-DeliveryCheck $warningDir $config '2026-12-05T09:05:00Z'
+    $alert = @($first.Alerts | Where-Object Kind -eq 'SourceWarning')
+    Assert-Delivery ($first.Delivered -eq 1 -and $alert.Count -eq 1 -and $alert[0].Lines -like '*Conflicting*' -and $alert[0].Lines -like '*runs\run-warning\status.json*') 'A current observation of an older warning links to this run, independently of its CVE.'
+    $script:beforeAccept = $null
+    $second = Invoke-DeliveryCheck $warningDir $config '2026-12-05T09:10:00Z'
+    Assert-Delivery ($second.Delivered -eq 1 -and $script:accepted[1].Id -eq $alert[0].NotificationId) 'The interrupted warning retries with its original id.'
+    $manualWarning = New-DeliveryRecord 'manual-warning' '2026-12-05T09:11:00Z' @{Origin='Manual';TaskPath=$null;OperationsVersion=$null;SourceWarnings=$warningRecord.SourceWarnings}
+    $script:feed.Records.Add($manualWarning)
+    Assert-Delivery ((Invoke-DeliveryCheck $warningDir $config '2026-12-05T09:15:00Z').Delivered -eq 0) 'Additional scheduled or manual observations do not repeat an ongoing warning.'
+    $script:feed.Records.Clear()
+    $manualWarning.StartedUtc = '2027-05-01T09:00:00Z'; $manualWarning.FinishedUtc = '2027-05-01T09:01:00Z'
+    $script:feed.Records.Add($manualWarning)
+    $late = Invoke-DeliveryCheck $warningDir $config '2027-05-01T09:05:00Z'
+    Assert-Delivery (@($late.Alerts | Where-Object Kind -eq 'SourceWarning').Count -eq 0) 'An uninterrupted warning survives even a gap longer than ordinary processed-record retention.'
+    $manualWarning.SourceWarnings = @{ OracleMySQL=@{ WarningRunId='20270501T090000000Z-00000002'; Count=1; Example='Observed again.' } }
+    $nextWarning = Invoke-DeliveryCheck $warningDir $config '2027-05-01T09:10:00Z'
+    Assert-Delivery (@($nextWarning.Alerts | Where-Object Kind -eq 'SourceWarning').Count -eq 1) 'A new occurrence after clearing or a changed warning set notifies again, including from a manual run.'
+
     $operations = Join-Path $temporary 'input/operations'
     [void][IO.Directory]::CreateDirectory($operations)
     $candidatePath = Join-Path $operations 'v1.json'

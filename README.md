@@ -96,6 +96,7 @@ Invoke-Item .\data\review-queue.csv
 | `Test-CriticalEnvironment.ps1` | 実行中のアカウントで出力先の書き込み、各取得元への HTTP 接続、タスクと Webhook の設定を調べ、JSON を返します。`-RequireTask` は対応するタスクの登録を、`-RequireUnattended` は Password ログオンでの登録を成功条件に加えます。 | `src/Environment.ps1`、`src/Notify.ps1` |
 | `Set-CriticalReview.ps1` | 一覧から取得した `-Id` の確認状態と任意のメモを台帳に保存し、CSV・JSON を再生成します。`-ExpectedRevision` が現在値と違えば書き込まず終了コード 1 を返します。 | `src/Review.ps1` の `Set-CWReview` |
 | `Set-CriticalTeamsWebhook.ps1` | 収集アカウント用に URL を暗号化保存してテスト投稿します。`-Test` はテスト投稿のみ、`-Remove` はそのアカウントの保存ファイルを削除します。 | `Set-CriticalTeamsWebhook.ps1`、`src/Notify.ps1` |
+| `Reset-CriticalTeamsNotification.ps1` | Teams 通知台帳を紛失した出力先で、過去の未送信分を放棄して通知の開始位置を作り直します。`-OutputDirectory` は必須です。`-WhatIf` で対象を確認できます。 | `Reset-CriticalTeamsNotification.ps1`、`src/Notify.ps1` |
 | `Register-CriticalTask.ps1` | スクリプト・出力先のパスと PowerShell 実行ファイルを Windows タスク スケジューラに登録します。収集は登録されたトリガーで始まります。`-TaskName` はタスク名、`-Credential` はサインアウト中に収集するアカウントの資格情報です。 | `Register-CriticalTask.ps1` のタスク定義と `RegisterTaskDefinition` |
 | `Register-CriticalBatchMonitor.ps1` | 通知を受けるユーザーに監視タスク・通知送信元・スタートメニュー項目を登録します。`-TaskPath` で監視対象を指定し、`-WhatIf` で予定操作を表示、`-Remove` でその監視を解除します。 | `src/MonitorSetup.ps1` |
 | `Watch-CriticalBatch.ps1` | `-SettingId` の監視設定で収集タスク・実行記録を確認し、通知対象の脆弱性や運用障害・復旧を Windows に通知して監視台帳を更新します。`-TestNotification` は表示確認用の通知を1回送ります。 | `src/BatchMonitor.ps1`、`src/WindowsNotification.ps1` |
@@ -116,6 +117,7 @@ Invoke-Item .\data\review-queue.csv
 | `data/state.json` | 取得元別チェックポイント、前回の内容、重複防止。 |
 | `data/pending-commit.json` | 保存中の復旧用ファイル。途中停止時は次回収集が復旧します。手動で削除しないでください。 |
 | `data/notify-state.json` | Teams 通知の対象とする最初の実行、通知済みの実行、取得元の成否を読み終えた実行、観測中の取得元の失敗、最後に通知した取得元の失敗、最後の送信結果。Webhook URL は含みません。 |
+| `data/notify-start.json` | この出力先で Teams 通知を開始した記録。通知台帳の紛失と初回設定を区別するため、台帳と一緒にバックアップします。 |
 
 CSV は Excel 用に UTF-8 BOM を付けています。JSON は UTF-8 です。CSV の数式として解釈される可能性がある先頭文字には保護用のアポストロフィを付けます。元の文字列は JSON に保存します。
 
@@ -211,7 +213,9 @@ NVD の新しい CVE は多くの場合まだ CPE（製品情報）がなく、�
 
 **取得元の失敗**は、失敗が始まったときと復旧したときに通知します。同じ失敗が続く間は繰り返しません。収集処理そのものが中断した場合（終了コード1）は毎回通知します。`NotifySourceFailures` を `false` にすると、取得元の失敗・復旧の欄は通知本文に出しません（新しい CVE だけを送ります）。`false` の間も取得元の成否は記録し続け、`true` に戻した後の通知で、その間に始まって続いている失敗を1回（「（日時）の収集から」）、通知済みだった失敗のその間の復旧を1回送ります。
 
-Webhook を設定した後に最初に始まった収集から通知の対象にします。この開始は収集を始める前に `notify-state.json` に記録するため、その回の通知が設定ファイルの誤りなどで失敗しても、修正後の通知でその回の CVE を1回だけ送ります。それより前に始まった実行は通知済みとして扱います。
+取得に成功しても注意が必要な場合は、候補が0件でも「取得元の警告」を送ります。同じ取得元で同じ警告が続く間は初回だけ届き、内容が変わった場合や、解消後に再発した場合は再度届きます。`NotifySourceFailures=false` は Teams の警告も抑止します。各回の警告全文は `runs/<実行ID>/status.json` の `Warnings`、取得範囲や既知のデータ事情に関する注記は `CoverageNotes` にあります。
+
+Webhook を後から設定すると、その設定後に始まった最初の収集から通知対象になります。利用開始後に `notify-state.json` を紛失すると、Webhook を設定した状態での収集は `-NoNotify` を付けても終了コード `1` で停止します。Webhook を無効にしていても、環境診断で台帳の欠落を確認できます。
 
 送信に失敗した実行は通知済みにせず、次回の通知でまとめて再送します。再送時はレコードごとに最新の状態で判定し、現在も収集条件に該当する候補を送ります。表示するスコアも最新の値です。取得元の失敗・復旧も、未送信の各回の記録（`runs/<実行ID>/status.json`）を古い順に読み直して送ります。
 
@@ -219,6 +223,30 @@ Webhook を設定した後に最初に始まった収集から通知の対象に
 - 未送信の間に失敗して復旧した取得元は、「一時的な取得失敗（すでに復旧）」として1通にまとめます。何度も失敗と復旧を繰り返した場合も取得元ごとに1行で、回数・最初の失敗・最後の復旧・最後のエラーだけを表示します。失敗した期間は、復旧した収集が同じ範囲から取り直しています。
 - 未送信の回の `status.json` が欠落・破損している場合、その回以降の取得元の失敗・復旧は保留し、収集コマンドは終了コード `2` を返します。読み取れる CVE は先に送信できます。該当する `runs/<実行ID>/status.json` をバックアップから復元すると、次回は保留分から再開します。未処理の `candidates.json` が壊れている場合も、その実行を未送信として保持します。
 - 送信できた後は、同じ失敗・復旧を繰り返し送りません。
+
+### Teams 通知台帳を紛失したとき
+
+**未送信分を再送したい場合**は、定期収集を止め、同じ出力先のバックアップから `notify-state.json` を復元します。`notify-start.json` も失った場合は、対応する開始記録も一緒に復元します。
+
+**バックアップがなく、過去の未送信分を放棄して再開する場合**は、次の手順を使います。放棄した回の候補・取得元の警告・失敗・復旧は Teams に再送されません。必要な対応は保存済みの `review-queue.csv` と各回の `runs` で確認できます。
+
+この手順は、開始記録または実行記録から Teams の利用履歴を確認でき、`notify-state.json` が欠落している出力先が対象です。台帳が残っていて内容が壊れている場合は、ファイルを保全してバックアップと照合してください。
+
+1. 定期収集を止め、実行中の収集が終了したことを確認します。
+2. 収集タスクの `-OutputDirectory` または手動収集の `Output:` に表示された絶対パスを指定し、対象を確認します。次のパスは例です。
+
+   ```powershell
+   $watchOutput = 'C:\CriticalWatch\data\watch'
+   .\Reset-CriticalTeamsNotification.ps1 -OutputDirectory $watchOutput -WhatIf
+   ```
+
+3. 表示された出力先で過去の未送信分を放棄すると決めたら、次を実行し、確認に応答します。再開コマンドが書き換えるのは Teams 通知の開始記録と台帳です。収集履歴、確認メモ、Windows 監視の実行記録は保持されます。
+
+   ```powershell
+   .\Reset-CriticalTeamsNotification.ps1 -OutputDirectory $watchOutput
+   ```
+
+4. 完了メッセージを確認して定期収集を再開します。手順3が書き込みの途中で中断した場合は、同じ出力先でもう一度手順3を実行すると、最初に確認した開始位置から復旧を完了します。再開後に始まった収集から、通常の Teams 通知設定が適用されます。その収集でも続いている取得元の警告や失敗は、現在の問題として通知されます。
 
 ### 設定手順
 
@@ -236,7 +264,7 @@ Webhook を設定した後に最初に始まった収集から通知の対象に
 .\Set-CriticalTeamsWebhook.ps1
 ```
 
-3. 投稿先のチャネルを開き、テスト通知の PC 名とアカウントを確認します。HTTP 成功が表示されても投稿が見えない場合は、Power Automate で対象フローの実行履歴を開き、Teams への投稿ステップの結果、接続アカウント、投稿先を確認します。チャネルに届いていて各自のバナーも必要な場合は、受信者ごとにチャネル名の［…］→［チャネル通知］で新しい投稿の通知先を設定します。[Teams のチャネル通知の設定](https://support.microsoft.com/ja-jp/teams/teams-channels/manage-channel-notifications-in-microsoft-teams)
+3. 投稿先のチャネルを開き、テスト通知の PC 名とアカウントを確認します。Critical Watch の `Sent` は、Workflows が HTTP 2xx を返した時点で記録します。その後のチャネルへの配信結果は Power Automate の実行履歴で確認します。投稿が見えない場合は、投稿ステップの結果、接続アカウント、投稿先を確認してください。各自のバナーも必要な場合は、受信者ごとにチャネル名の［…］→［チャネル通知］で設定します。[Teams のチャネル通知の設定](https://support.microsoft.com/ja-jp/teams/teams-channels/manage-channel-notifications-in-microsoft-teams)
 
 ```powershell
 .\Set-CriticalTeamsWebhook.ps1 -Test     # テスト通知だけ送る
@@ -261,7 +289,7 @@ notepad .\config\notify.local.json
 |---|---|
 | `Scope` | `WatchedProducts`（既定、監視対象だけ）または `All`（全製品。NVD を含め1日に数百件になることがあります） |
 | `MaxItemsPerMessage` | 1通に表示する件数（1〜50） |
-| `NotifySourceFailures` | 取得元の失敗・復旧を通知するか。`false` では失敗・復旧の欄を本文に出さない |
+| `NotifySourceFailures` | 取得元の失敗・復旧・警告を Teams に通知するか。既定は `true` |
 | `Targets` | 監視対象。`Sources` に書いた取得元の候補はすべて対象、`ProductPatterns`（正規表現、大文字小文字を区別しない）は候補の `Products` に照合 |
 
 例えば Apache HTTP Server を追加する場合は、`Targets` に `{"Name": "Apache httpd", "Sources": [], "ProductPatterns": ["^cpe:2\\.3:a:apache:http_server"]}` を加えます。設定に誤りがあると通知は失敗扱いになり、収集結果は保存されたまま終了コード2を返します。
@@ -315,6 +343,8 @@ Get-ScheduledTaskInfo -TaskName 'CriticalWatch-Unattended' |
 監視を登録した利用者には、登録後の収集で監視対象の脆弱性に新規・重要な更新があると、収集回ごとに日本語の Windows 通知が1通届きます。通知には対象件数と代表1件の ID・製品・理由が表示され、KEV の候補があれば代表例に優先されます。その回の全変更は通知にある `runs/<実行ID>/candidates.csv` で確認できます。対象製品は第4章の通知設定で決まります。監視対象の定期タスクに加え、同じ保存先での手動収集も対象です。Teams の Webhook が未設定でも、収集時に `-NoNotify` を付けても Windows 通知は利用できます。
 
 監視タスクは、通知を受け取る利用者のサインイン時と、その後5分ごとに実行記録を確認します。定期収集の未起動・中断・取得失敗や Teams の送信失敗も、次の条件で通知します。
+
+取得元の警告は Windows にも届きます。対象は監視登録後の手動収集と、登録した定期収集です。Teams が未設定でも利用でき、通知に示された実行の `status.json` で詳細を確認できます。
 
 Windows 通知用の対象判定に失敗した場合は、通知設定や該当回の `candidates.json` を確認します。同じ設定ファイルのパスで収集すると、新規候補が0件でも、保存期間内に残っている失敗分を再判定します。後から配信する通知には元の収集日時を表示します。
 
@@ -459,7 +489,11 @@ Windows 11 では、通知を受ける利用者が［設定］→［システム
 
 Red Hat API は `isCompressed=false` を付けると JSON 全体を JSON 文字列として返すため、この1層を展開して読みます。環境診断では `JsonEncodedAsString: true` と表示されます。
 
-Oracle は RSS 掲載文書の `current_release_date` を使って更新範囲を判定します。フィードから消えた文書や、更新日の変わらない改訂は見逃す可能性があります。公開日と更新日が逆転した文書は取得失敗になります。既知の `cpuoct2025csaf.json` に限り、公開日・更新日・改訂履歴を照合して、すべてが確認期間より前、またはすべてが後のときだけ、警告を残して範囲外と判定します。この日付に重なる期間を指定すると失敗します。
+NVD は全製品の更新総数が0件だった検索区間を次回も取得します。1区間が12時間未満なら収集結果は `Success` ですが、その空の区間について前回成功時刻を進めません。実行レポートの `CheckedThrough` は今回の検索終了時刻、`LastSuccessUtc` は確認済みの時刻です。手動収集を重ねても、次の検索は未確認の期間を含みます。12時間以上の区間で更新総数が0件なら NVD は取得失敗になります。更新を取得し、監視条件に合う CVE だけが0件だった区間は確認済みになります。未対応の `cvss*` 欄を検出した場合も取得失敗とし、エラーに CVE と欄名を残します。
+
+Oracle は RSS 掲載中の全 CSAF 文書を毎回解析します。初回は期間外の古い候補を比較用に保存し、それ以降は内容の違いを検出します。`cpuoct2025csaf.json` にある既知の日付逆転は、文書・元の両日付・改訂履歴が一致した場合に限り、元の日付と本文を使って評価を続けます。理由は実行レポートの `CoverageNotes` に残ります。他の未確認の日付逆転は取得失敗です。RSS に掲載されていない文書の改訂は観測できません。
+
+Red Hat は CVE を追跡中に6つの検索がすべて空配列を返した場合、取得失敗として前回の候補を保持します。Amazon Linux 2023 の勧告行が0件の応答と CISA KEV の空カタログも取得失敗になります。
 
 Amazon Linux 2 はこの版の ALAS 取得対象に含みません（2026年6月30日にサポート終了）。RDS 固有の影響、パッチ適用状況、利用中のエンジンバージョンは判定しません。公表済みデータを基にするため、未公表・未採点の脆弱性の検出を保証するものでもありません。
 
@@ -468,6 +502,8 @@ Amazon Linux 2 はこの版の ALAS 取得対象に含みません（2026年6月
 API キーなしで NVD を利用できます。NVD へのリクエスト間隔は6.5秒以上です。必要なら実行アカウントの環境変数 `NVD_API_KEY` に設定できます。キーは出力・ログへ保存しません。タスクは別のログオンセッションを使うため、対話セッションだけで設定した環境変数を引き継ぐとは限りません。
 
 ## 8. 新しい版に更新する
+
+**既存の出力先で Oracle MySQL を監視している場合は、更新後の初回収集前に通知先へ周知してください。** 全文書を評価する版へ初めて更新すると、以前の収集で読み飛ばしていた過去の勧告がまとめて新規候補として通知される場合があります。Teams を利用中に `-NoNotify` で初回収集すると、その分は次に送信を有効にした回の対象になります。通知日と勧告の公開日は異なるため、候補の参照先で公開日を確認してください。
 
 1. タスクを止め、使用中の出力フォルダーをバックアップします。
 2. clone したフォルダーで `git pull` を実行します。タスクはこのフォルダーのスクリプトを直接実行します。

@@ -306,11 +306,17 @@ finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Re
         $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
         Assert-Environment ($probe.ExitCode -eq 1 -and -not $probe.Notification.RequirementMet) 'A damaged notification ledger must fail the environment check.'
         [IO.File]::Delete($notificationPath)
+        $markerPath = Join-Path $diagnosticDir 'notify-start.json'
+        [IO.File]::WriteAllText($markerPath,'{"SchemaVersion":1,"Phase":"Active","StartRunId":"R01","CreatedAtUtc":"2026-12-04T00:00:00Z"}')
+        $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
+        Assert-Environment ($probe.ExitCode -eq 1 -and $probe.Notification.StateError -like '*Missing notify-state.json*' -and -not [IO.File]::Exists($notificationPath)) 'Diagnostics must identify active ledger loss without resetting notifications.'
+        [IO.File]::Delete($markerPath)
         [IO.File]::WriteAllText($lastReportPath,'{"RunId":"older","Status":"Success","ExitCode":0,"Sources":[]}')
         $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
         Assert-Environment ($probe.ExitCode -eq 1 -and $probe.LastCollection.Status -eq 'Unreadable') 'An unreadable previous collection report must fail the environment check.'
     }
     finally {
+        [IO.File]::Delete((Join-Path $diagnosticDir 'notify-start.json'))
         [IO.File]::Delete($lastReportPath)
         [IO.File]::Delete($notificationPath)
         [IO.Directory]::Delete($diagnosticDir)

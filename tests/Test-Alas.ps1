@@ -40,7 +40,7 @@ Assert-AlasTest ($primary.Url -eq 'https://alas.aws.amazon.com/AL2023/ALAS2023-2
 Assert-AlasTest ($primary.PublishedAt -eq '2026-11-27T00:00:00Z' -and $primary.UpdatedAt -eq '2026-11-29T00:00:00Z') 'Expected the release date and the latest revision date in UTC format.'
 $supplemental = @($result.Items | Where-Object { $_.RecordId -eq 'ALAS2023NVIDIA-2025-126' })[0]
 Assert-AlasTest ($supplemental.CveIds.Count -eq 0) 'A Critical advisory without a CVE must remain eligible.'
-Assert-AlasTest ($result.Warnings.Count -gt 0) 'The result must describe source-specific coverage limits.'
+Assert-AlasTest ($result.CoverageNotes.Count -gt 0 -and $result.Warnings.Count -eq 0) 'Routine coverage limits must not be sent as operational warnings.'
 
 $failed = $false
 try {

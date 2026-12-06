@@ -104,6 +104,16 @@ function ConvertTo-NvdCandidate {
         throw "NVD returned an invalid metrics object for $id."
     }
     $versions = [ordered] @{ cvssMetricV2 = '2.0'; cvssMetricV30 = '3.0'; cvssMetricV31 = '3.1'; cvssMetricV40 = '4.0' }
+    $metricNames = if ($metrics -is [Collections.IDictionary]) {
+        $metrics.Keys
+    } elseif ($null -ne $metrics) {
+        foreach ($property in $metrics.PSObject.Properties) { $property.Name }
+    }
+    foreach ($name in $metricNames) {
+        if ($name -like 'cvss*' -and -not $versions.Contains($name)) {
+            throw "NVD returned unsupported CVSS field '$name' for $id."
+        }
+    }
     $scoreAtLeastNine = $false
     $publishedCritical = $false
     $highestScore = -1.0
@@ -238,6 +248,7 @@ function Get-NvdCandidates {
     $items = [ordered] @{}
     $windowStart = $Since.UtcDateTime
     $untilUtc = $Until.UtcDateTime
+    $checkpointThrough = $null
     $dateFormat = "yyyy-MM-dd'T'HH:mm:ss.fff'Z'"
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $endpoint = 'https://services.nvd.nist.gov/rest/json/cves/2.0'
@@ -260,6 +271,9 @@ function Get-NvdCandidates {
             if ($null -ne $windowTotal -and $windowTotal -ne $total) {
                 throw "NVD changed its totalResults during pagination at index $startIndex."
             }
+            if ($total -eq 0 -and ($windowEnd - $windowStart).TotalHours -ge 12) {
+                throw ('NVD returned zero unfiltered modified CVEs from {0:u} to {1:u} (at least 12 hours).' -f $windowStart, $windowEnd)
+            }
             $windowTotal = $total
             foreach ($entry in $page.Rows) {
                 $cve = Get-NvdProperty $entry 'cve'
@@ -281,6 +295,8 @@ function Get-NvdCandidates {
             $startIndex += $page.Rows.Count
         } while ($startIndex -lt $total)
 
+        # Only a fully read, populated window moves the durable lower bound.
+        if ($windowTotal -gt 0) { $checkpointThrough = [DateTimeOffset]$windowEnd }
         $windowStart = $windowEnd
     }
 
@@ -289,5 +305,9 @@ function Get-NvdCandidates {
         Mode = 'Delta'
         Items = @($items.Values)
         Warnings = @()
+        CheckpointThroughUtc = $checkpointThrough
+        CoverageNotes = @(if ($Since -lt $Until -and $checkpointThrough -ne $Until) {
+            'The final short NVD search returned no modified CVEs. That interval will be searched again.'
+        })
     }
 }

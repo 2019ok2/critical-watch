@@ -120,6 +120,10 @@ function Assert-CWCheckpointState {
         if ($source -isnot [Collections.IDictionary] -or $source['Seen'] -isnot [Collections.IDictionary] -or -not $source['BootstrapSinceUtc'] -or -not $source.Contains('LastSuccessUtc')) {
             throw "Unsupported or incomplete source checkpoint in $File."
         }
+        if (($source.Contains('WarningHash') -or $source.Contains('WarningRunId')) -and
+            ($source['WarningHash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $source['WarningRunId'] -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$')) {
+            throw "Invalid source warning checkpoint in $File."
+        }
         foreach ($seen in $source.Seen.Values) {
             if ($seen -isnot [Collections.IDictionary] -or $seen['Hash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $seen['Present'] -isnot [bool]) {
                 throw "Unsupported stored fingerprint or presence flag in $File."
@@ -269,6 +273,14 @@ function Invoke-CriticalWatch {
                 if ($null -eq $result -or -not $result.PSObject.Properties['Items'] -or $result.Items -isnot [Collections.IList]) { throw 'Source did not return an Items array.' }
                 if (-not $result.PSObject.Properties['Mode'] -or $result.Mode -notin @('Delta','Snapshot')) { throw 'Source returned an unknown collection mode.' }
                 if ($result.PSObject.Properties['Source'] -and $result.Source -ne $source) { throw 'Source result does not match the requested source.' }
+                $checkpointThrough = $NowUtc
+                if ($result.PSObject.Properties['CheckpointThroughUtc']) {
+                    $checkpointThrough = $result.CheckpointThroughUtc
+                    if ($result.Mode -ne 'Delta' -or ($null -eq $checkpointThrough -and $result.Items.Count -gt 0) -or
+                        ($null -ne $checkpointThrough -and ($checkpointThrough -isnot [DateTimeOffset] -or $checkpointThrough -le $since -or $checkpointThrough -gt $NowUtc))) {
+                        throw 'Source returned an invalid CheckpointThroughUtc for this search window.'
+                    }
+                }
                 $sourceEvents = New-Object 'Collections.Generic.List[object]'
                 $sourceObserved = New-Object 'Collections.Generic.List[string]'
                 $unique = @{}
@@ -349,16 +361,38 @@ function Invoke-CriticalWatch {
                     }
                     $seen.Present=$false
                 }
-                $sourceState.LastSuccessUtc = $NowUtc.ToString('o')
+                # A continuing warning keeps its original identity across retries and host changes.
+                $messages = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+                if ($result.PSObject.Properties['Warnings']) {
+                    if ($result.Warnings -isnot [array]) { throw 'Source Warnings must be an array.' }
+                    foreach ($message in $result.Warnings) {
+                        if ($message -isnot [string] -or [string]::IsNullOrWhiteSpace($message)) { throw 'Invalid source warning.' }
+                        [void]$messages.Add($message)
+                    }
+                }
+                $warnings = [string[]]@($messages)
+                if ($warnings.Count) {
+                    $warningHash = Get-CWValueHash $warnings
+                    if ($sourceState['WarningHash'] -cne $warningHash) {
+                        $sourceState.WarningHash = $warningHash
+                        $sourceState.WarningRunId = $runId
+                    }
+                } else {
+                    $sourceState.Remove('WarningHash')
+                    $sourceState.Remove('WarningRunId')
+                }
+                $notes = @()
+                if ($result.PSObject.Properties['CoverageNotes']) { $notes = $result.CoverageNotes }
+                if ($null -ne $checkpointThrough -and ($isFirst -or $checkpointThrough -gt $lastSuccess)) {
+                    $sourceState.LastSuccessUtc = $checkpointThrough.ToString('o')
+                }
                 $state.Sources[$source] = $sourceState
                 foreach ($event in $sourceEvents) { $candidates.Add($event) }
                 foreach ($key in $sourceObserved) { $observedRecords.Add($key) }
-                $warnings = @()
-                if ($result.PSObject.Properties['Warnings']) { $warnings = @($result.Warnings | Where-Object { $_ }) }
-                $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Success';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');MatchingRecords=$unique.Count;NewOrUpdated=$sourceEvents.Count;Warnings=$warnings;Error=$null})
+                $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Success';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');LastSuccessUtc=$sourceState.LastSuccessUtc;MatchingRecords=$unique.Count;NewOrUpdated=$sourceEvents.Count;Warnings=$warnings;WarningRunId=$sourceState['WarningRunId'];CoverageNotes=$notes;Error=$null})
             }
             catch {
-                $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Failed';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');MatchingRecords=$null;NewOrUpdated=0;Warnings=@();Error=$_.Exception.Message;ErrorType=$_.Exception.GetType().FullName;ErrorId=$_.FullyQualifiedErrorId;ErrorScript=[IO.Path]::GetFileName([string]$_.InvocationInfo.ScriptName);ErrorLine=$_.InvocationInfo.ScriptLineNumber})
+                $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Failed';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');LastSuccessUtc=$state.Sources[$source].LastSuccessUtc;MatchingRecords=$null;NewOrUpdated=0;Warnings=@();WarningRunId=$null;CoverageNotes=@();Error=$_.Exception.Message;ErrorType=$_.Exception.GetType().FullName;ErrorId=$_.FullyQualifiedErrorId;ErrorScript=[IO.Path]::GetFileName([string]$_.InvocationInfo.ScriptName);ErrorLine=$_.InvocationInfo.ScriptLineNumber})
             }
         }
         $failures = @($statuses | Where-Object {$_.Status -eq 'Failed'}).Count

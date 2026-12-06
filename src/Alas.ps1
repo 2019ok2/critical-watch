@@ -151,7 +151,8 @@ function Get-AlasCandidates {
         Source   = $source
         Mode     = 'Snapshot'
         Items    = $items
-        Warnings = @(
+        Warnings = @()
+        CoverageNotes = @(
             'ALAS supplies advisory-level severity and CVE references. The index does not supply CVSS scores or CVEs without published advisories.'
             'The Amazon Linux 2023 HTML index is a snapshot of published rows. Dates are supplied by AWS without times and are represented at UTC midnight.'
         )

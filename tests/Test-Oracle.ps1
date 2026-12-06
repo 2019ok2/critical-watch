@@ -184,8 +184,9 @@ foreach ($explicitId in @('CVE-2026-1003', 'CVE-2026-1005')) {
 }
 $advisory = @($result.Items | Where-Object RecordType -eq 'Advisory')
 Assert-OracleTest ($advisory.Count -eq 1 -and @($advisory[0].CveIds).Count -eq 0 -and $advisory[0].RecordId) 'A MySQL vulnerability with a vendor ID and no CVE must retain an advisory key.'
-$outOfWindow = Get-OracleMySqlCandidates -Since $since.AddSeconds(1) -Until $until.AddSeconds(-1) -FetchText $fetchText -FetchJson $fetchJson
-Assert-OracleTest ($outOfWindow.Items.Count -eq 0) 'Documents outside both time bounds must contribute no candidates.'
+$afterRelease = Get-OracleMySqlCandidates -Since $until.AddDays(1) -Until $until.AddDays(2) -FetchText $fetchText -FetchJson $fetchJson
+Assert-OracleTest ($afterRelease.Items.Count -eq $result.Items.Count -and ($afterRelease.Items.RecordId -join ',') -ceq ($result.Items.RecordId -join ',')) 'Every RSS-linked document must contribute its evidence even after its release dates have passed.'
+Assert-OracleTest ($result.Warnings.Count -eq 0 -and $result.CoverageNotes.Count -eq 1) 'A normal Oracle collection has a feed coverage note and no actionable warnings.'
 
 Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText { '<rss><channel>' } -FetchJson $fetchJson } 'RSS'
 Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText { '<rss version="2.0"><channel><title>Empty</title></channel></rss>' } -FetchJson $fetchJson } 'RSS'
@@ -209,9 +210,9 @@ $revision = Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -Fe
 Assert-OracleTest ($revision.Items.Count -eq 1 -and $revision.Items[0].RecordId -eq 'cpu-test/CVE-2025-1002') 'A tracked Oracle record must retain its score downgrade. A new low score or an absent record must not appear as an update.'
 Assert-OracleTest ($revision.Items[0].CvssScores.Count -eq 1 -and $revision.Items[0].CvssScores[0].Score -eq 8.8 -and $revision.Items[0].MatchReasons.Count -eq 0) 'A tracked downgrade retains the newly published MySQL score without carrying forward its previous Critical qualification.'
 Assert-OracleTest (($revision.MissingRecordIds -join ',') -ceq 'cpu-test/CVE-2026-1003') 'Only tracked identities absent from the fully revised advisory are reported missing.'
-$staleRevision = Get-OracleMySqlCandidates -Since $since -Until $until -FetchText $fetchRevisionFeed -FetchJson $fetchRevised -TrackedRecordIds $trackedIds
-Assert-OracleTest ($staleRevision.Items.Count -eq 0) 'Tracked record IDs must not override the advisory revision date bounds.'
-Assert-OracleTest ($staleRevision.MissingRecordIds.Count -eq 0) 'Neither stale advisories nor advisories omitted from RSS prove that a member was removed.'
+$olderRevision = Get-OracleMySqlCandidates -Since $until.AddDays(4) -Until $until.AddDays(5) -FetchText $fetchRevisionFeed -FetchJson $fetchRevised -TrackedRecordIds $trackedIds
+Assert-OracleTest ($olderRevision.Items.Count -eq 1 -and $olderRevision.Items[0].RecordId -eq 'cpu-test/CVE-2025-1002') 'Evidence from a backdated revision must reach the ledger.'
+Assert-OracleTest (($olderRevision.MissingRecordIds -join ',') -ceq 'cpu-test/CVE-2026-1003') 'An absent member in a parsed backdated document is missing. A document omitted from RSS supplies no such evidence.'
 $conflict = New-OracleTestDocument -Id 'cpu-test' -Current '2026-11-20T20:00:00Z'
 $conflict.vulnerabilities = @($conflict.vulnerabilities[2])
 Assert-OracleFailure { Get-OracleMySqlCandidates -Since $until -Until $until.AddDays(3) -FetchText $fetchText -FetchJson { param($requested) if ($requested -eq $url) { $revised } else { $conflict } } -TrackedRecordIds $trackedIds } 'Duplicate Oracle CSAF document'
@@ -262,6 +263,49 @@ finally {
     if (Test-Path -LiteralPath $ledger) { Remove-Item -LiteralPath $ledger -Recurse -Force }
 }
 
+# Simulate a fresh installation followed by changes to old documents. These
+# runs exercise the persistent fingerprint and member presence across invocations.
+$historicalLedger = Join-Path ([IO.Path]::GetTempPath()) ('cw-oracle-history-' + [guid]::NewGuid().ToString('N'))
+$historical = New-OracleProductCorrection '2026-11-01T20:00:00Z' 'MYSQL-84' 9.7
+$newDocument = New-OracleTestDocument -Id 'cpu-test-2' -Current '2026-10-25T20:00:00Z'
+$newDocument.vulnerabilities = @($newDocument.vulnerabilities[2])
+$newMember = (New-OracleTestDocument).vulnerabilities[2]
+$newMember.cve = 'CVE-2026-22111'
+$historyFeed = $revisionFeed
+$historyFetchText = { $historyFeed }
+$historyFetchJson = { param($requested) if ($requested -eq $url) { $historical } elseif ($requested -eq $url2) { $newDocument } else { throw "Unexpected URL: $requested" } }
+$historySources = [ordered]@{ OracleMySQL = { param($Since,$Until,$TrackedRecordIds) Get-OracleMySqlCandidates -Since $Since -Until $Until -TrackedRecordIds $TrackedRecordIds -FetchText $historyFetchText -FetchJson $historyFetchJson } }
+function Assert-OracleHistoryRun {
+    param([int]$Day, [string[]]$Expected)
+    $run = Invoke-CriticalWatch -OutputDirectory $historicalLedger -SourceFetchers $historySources -NowUtc ([DateTimeOffset]'2026-12-01T00:00:00Z').AddDays($Day)
+    Assert-OracleTest ($run.ExitCode -eq 0) ('Historical Oracle collection failed. ' + ($run.Sources | Out-String))
+    $events = (Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $run.RunDirectory 'candidates.json') | ConvertFrom-Json).Items
+    $actual = @($events | ForEach-Object { $_.ChangeType + ' ' + $_.RecordId } | Sort-Object)
+    Assert-OracleTest (($actual -join ',') -ceq (($Expected | Sort-Object) -join ',')) "Unexpected historical Oracle events on day $Day. Received [$actual], expected [$Expected]."
+}
+try {
+    Assert-OracleHistoryRun 0 @()
+    Assert-OracleHistoryRun 1 @()
+    $historical.vulnerabilities[0].remediations[0].details = 'Restart with the corrected update.'
+    Assert-OracleHistoryRun 2 @('Updated cpu-test/CVE-2025-1002')
+    Assert-OracleHistoryRun 3 @()
+    $historical.document.tracking.current_release_date = '2026-10-28T20:00:00Z'
+    $historical.vulnerabilities += $newMember
+    $historyFeed = $rss
+    Assert-OracleHistoryRun 4 @('New cpu-test-2/CVE-2026-1003','New cpu-test/CVE-2026-22111','Updated cpu-test/CVE-2025-1002')
+    $historyFeed = $revisionFeed
+    $historical.vulnerabilities = @($historical.vulnerabilities[0])
+    Assert-OracleHistoryRun 5 @('NoLongerListed cpu-test/CVE-2026-22111')
+    Assert-OracleHistoryRun 6 @()
+    $historical.vulnerabilities += $newMember
+    $historyFeed = $rss
+    Assert-OracleHistoryRun 7 @('Reappeared cpu-test/CVE-2026-22111')
+    Assert-OracleHistoryRun 8 @()
+}
+finally {
+    if (Test-Path -LiteralPath $historicalLedger) { Remove-Item -LiteralPath $historicalLedger -Recurse -Force }
+}
+
 # Oracle published CPUOct2025 with current_release_date one day before
 # initial_release_date. That must not fail the whole source.
 $invertedRss = '<rss version="2.0"><channel><item><link>https://www.oracle.com/docs/tech/security-alerts/cpu-inverted.json</link></item></channel></rss>'
@@ -274,8 +318,34 @@ $known = New-OracleTestDocument -Id 'CPUOct2025csaf' -Current '2025-10-20T20:00:
 $known.document.tracking.initial_release_date = '2025-10-21T20:00:00Z'
 $known.document.tracking.revision_history = @(@{date='2025-10-20T20:00:00Z';number='1';summary='Initial release.'})
 $outside = Get-OracleMySqlCandidates -Since $since -Until $until -FetchText { $knownRss } -FetchJson { $known }
-Assert-OracleTest ($outside.Items.Count -eq 0 -and @($outside.Warnings | Where-Object { $_ -like '*CPUOct2025csaf*outside*' }).Count -eq 1) 'Only the confirmed historical document can be skipped when every recorded date is outside the window.'
-Assert-OracleFailure { Get-OracleMySqlCandidates -Since ([DateTimeOffset]'2025-10-21T00:00:00Z') -Until ([DateTimeOffset]'2025-10-21T21:00:00Z') -FetchText { $knownRss } -FetchJson { $known } } 'precedes'
+Assert-OracleTest ($outside.Items.Count -gt 0 -and $outside.Warnings.Count -eq 0 -and @($outside.CoverageNotes | Where-Object { $_ -like '*CPUOct2025csaf*conflicting*' }).Count -eq 1) 'The confirmed historical date discrepancy must preserve the document and appear once as an informational note.'
+$inside = Get-OracleMySqlCandidates -Since ([DateTimeOffset]'2025-10-21T00:00:00Z') -Until ([DateTimeOffset]'2025-10-21T21:00:00Z') -FetchText { $knownRss } -FetchJson { $known }
+Assert-OracleTest ($inside.Items.Count -eq $outside.Items.Count -and [DateTimeOffset]$inside.Items[0].UpdatedAt -eq [DateTimeOffset]'2025-10-20T20:00:00Z') 'The same known anomaly within the window must retain the original current_release_date.'
+. (Join-Path $PSScriptRoot '../src/Notify.ps1')
+. (Join-Path $PSScriptRoot '../src/Operations.ps1')
+$knownLedger = Join-Path ([IO.Path]::GetTempPath()) ('cw-oracle-known-' + [guid]::NewGuid().ToString('N'))
+try {
+    $sources = @{ OracleMySQL = { param($Since,$Until,$TrackedRecordIds) Get-OracleMySqlCandidates -Since $Since -Until $Until -TrackedRecordIds $TrackedRecordIds -FetchText { $knownRss } -FetchJson { $known } } }
+    $messages = [Collections.Generic.List[string]]::new()
+    $send = { param($body) $messages.Add([string]$body) }.GetNewClosure()
+    $config = Get-CWNotifyDefaultConfig
+    $firstKnownRun = Invoke-CriticalWatch -OutputDirectory $knownLedger -SourceFetchers $sources -NowUtc $until
+    $saved = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $firstKnownRun.RunDirectory 'status.json') | ConvertFrom-Json
+    $entry = $saved.Sources[0]
+    Assert-OracleTest ($entry.Status -eq 'Success' -and $entry.MatchingRecords -eq $outside.Items.Count -and $entry.Warnings.Count -eq 0 -and $null -eq $entry.WarningRunId -and @($entry.CoverageNotes | Where-Object { $_ -like '*CPUOct2025csaf*conflicting*' }).Count -eq 1) 'The saved report records the discrepancy once and starts no operational warning episode.'
+    $operation = New-CWOperationRecord
+    Set-CWOperationCollection $operation $firstKnownRun
+    Assert-OracleTest (-not $operation.Contains('SourceWarnings')) 'A known-date note alone must not create a Windows warning.'
+    $notice = Invoke-CWNotification $knownLedger $firstKnownRun $config $send
+    Assert-OracleTest ($notice.Status -eq 'NothingToSend' -and $messages.Count -eq 0) 'The historical note alone must not post to Teams.'
+    $known.vulnerabilities[1].scores[0].cvss_v3.baseScore = 9.9
+    $edited = Invoke-CriticalWatch -OutputDirectory $knownLedger -SourceFetchers $sources -NowUtc $until.AddDays(1)
+    $notice = Invoke-CWNotification $knownLedger $edited $config $send
+    Assert-OracleTest ($edited.CandidateCount -eq 1 -and $messages.Count -eq 1 -and $messages[0] -like '*CVE-2025-1002*') 'Changed CVE evidence from this known document must still reach Teams.'
+}
+finally {
+    if (Test-Path -LiteralPath $knownLedger) { Remove-Item -LiteralPath $knownLedger -Recurse -Force }
+}
 $known.document.tracking.revision_history = @(@{date='2026-11-17T20:00:00Z'})
 Assert-OracleFailure { Get-OracleMySqlCandidates -Since $since -Until $until -FetchText { $knownRss } -FetchJson { $known } } 'precedes'
 

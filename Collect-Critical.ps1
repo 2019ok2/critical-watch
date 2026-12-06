@@ -56,7 +56,6 @@ try {
     $operationSaved = Save-CWOperation -Directory $OutputDirectory -Record $operation
     # The final record says so too, so the record and the exit code agree.
     if (-not $operationSaved) { $operation.RecordFailures = @('StartNotSaved') }
-    Remove-CWOldOperations -Directory $OutputDirectory
     if (-not $NotifyConfigPath) { $NotifyConfigPath = Get-CWDefaultNotifyConfigPath -Root $PSScriptRoot }
     # With a webhook set, Teams covers runs from the first one that starts with it. That
     # is saved before collecting, so this run is still sent when its own notification
@@ -65,6 +64,7 @@ try {
         # A later initialization could classify this run as pre-notification history.
         [void](Initialize-CWNotifyStart -Directory $OutputDirectory -StartRunId (Get-CWRunIdPrefix $NowUtc))
     }
+    Remove-CWOldOperations -Directory $OutputDirectory
     $clientState=@{NvdApiKey=$env:NVD_API_KEY;LastNvdRequestUtc=$null;TimeoutSeconds=$RequestTimeoutSeconds}
     # Keep callbacks in this script's scope so they can resolve the dot-sourced
     # helpers. GetNewClosure would bind them to separate dynamic modules.

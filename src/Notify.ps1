@@ -426,12 +426,13 @@ function New-CWTeamsMessage {
     param(
         [object[]]$Items, $Report, $Config,
         [object[]]$FailedSources, [string[]]$RecoveredSources, [object[]]$TransientFailures,
-        [string]$SourceHeldRunId
+        [string]$SourceHeldRunId, [object[]]$WarningGroups
     )
     $Items = @($Items | Where-Object { $null -ne $_ })
     $FailedSources = @($FailedSources | Where-Object { $null -ne $_ })
     $RecoveredSources = @($RecoveredSources | Where-Object { $_ })
     $TransientFailures = @($TransientFailures | Where-Object { $null -ne $_ })
+    $WarningGroups = @($WarningGroups | Where-Object { $null -ne $_ })
     # A transient failure is told once per source, whatever the number of failures and
     # recoveries: the count, the first failure, the last recovery and the last error.
     $transientGroups = @(
@@ -492,6 +493,26 @@ function New-CWTeamsMessage {
             $body.Add((New-CWTeamsText -Text ('ほか ' + ($Items.Count - $shown) + '件は data\review-queue.csv を確認してください。') -Separator))
         }
 
+        if ($WarningGroups.Count -gt 0) {
+            $warningBlocks = @(
+                New-CWTeamsText -Text '取得元の警告' -Bold -Color 'Warning'
+                foreach ($warning in ($WarningGroups | Select-Object -First 5)) {
+                    $line = (Get-CWShortText -Text (Get-CWSourceLabel $warning.Source) -Length 80) + '：'
+                    if ($warning.Count -gt 1) { $line += ('警告の発生・変更が' + $warning.Count + '回。直近の警告：') }
+                    $details = @(foreach ($warningText in ($warning.Texts | Select-Object -First 2)) {
+                        Get-CWNotifyErrorText -Text $warningText -Length $errorLength
+                    })
+                    $line += ($details -join ' / ')
+                    if ($warning.Texts.Count -gt 2) { $line += ('（ほか' + ($warning.Texts.Count - 2) + '件）') }
+                    New-CWTeamsText -Text $line
+                    $reference = 'runs/' + $warning.LastRunId + '/status.json'
+                    if ($warning.Count -gt 1) { $reference = '最初：runs/' + $warning.FirstRunId + '/status.json　直近：' + $reference }
+                    New-CWTeamsText -Text $reference -Subtle
+                }
+                if ($WarningGroups.Count -gt 5) { New-CWTeamsText -Text ('ほか' + ($WarningGroups.Count - 5) + '取得元。各回の runs/<実行ID>/status.json を確認してください。') -Subtle }
+            )
+            $body.Add([ordered]@{ type = 'Container'; style = 'warning'; separator = $true; spacing = 'Medium'; items = $warningBlocks })
+        }
         if ($FailedSources.Count -gt 0) {
             $failureBlocks = @(
                 New-CWTeamsText -Text '取得失敗（この取得元の期間は未確認です。0件という意味ではありません）' -Bold -Color 'Attention'
@@ -535,7 +556,7 @@ function New-CWTeamsMessage {
             $body.Add([ordered]@{ type = 'Container'; style = 'good'; separator = $true; spacing = 'Medium'; items = @(New-CWTeamsText -Text $text -Bold) })
         }
         if ($SourceHeldRunId) {
-            $body.Add((New-CWTeamsText -Text ('実行 ' + $SourceHeldRunId + ' の結果（data\runs\' + $SourceHeldRunId + '\status.json）を読み取れないため、この回以降の取得元の失敗・復旧はまだ含めていません。読み取れるようになった後の通知で送ります。') -Subtle -Separator))
+            $body.Add((New-CWTeamsText -Text ('実行 ' + $SourceHeldRunId + ' の結果（data\runs\' + $SourceHeldRunId + '\status.json）を読み取れないため、この回以降の取得元の警告・失敗・復旧は保留中です。読み取れるようになった後の通知で送ります。') -Subtle -Separator))
         }
         $footer = '自社環境への影響は未判定です。確認状態は Set-CriticalReview.ps1 で記録します（一覧：data\review-queue.csv）。'
         if ($null -ne $Report.CandidateCount) {
@@ -557,7 +578,7 @@ function New-CWTeamsMessage {
     }
 }
 
-function Read-CWNotifyState {
+function Read-CWNotifyLedgerFile {
     param([string]$Directory)
     $path = Join-Path $Directory 'notify-state.json'
     if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return $null }
@@ -604,6 +625,14 @@ function Read-CWNotifyState {
     foreach ($readTime in $state.SourceRuns.Values) {
         if (-not [DateTimeOffset]::TryParse([string]$readTime, [ref]$instant)) { throw 'Invalid source position in notify-state.json.' }
     }
+    if ($state.ContainsKey('WarningRuns')) {
+        if ($state.WarningRuns -isnot [Collections.IDictionary]) { throw 'Invalid WarningRuns in notify-state.json.' }
+        foreach ($name in $state.WarningRuns.Keys) {
+            if ([string]::IsNullOrWhiteSpace($name) -or $state.WarningRuns[$name] -isnot [string] -or $state.WarningRuns[$name] -notmatch '^[A-Za-z0-9_-]{1,255}\z') {
+                throw 'Invalid WarningRuns source or episode in notify-state.json.'
+            }
+        }
+    }
     return $state
 }
 
@@ -618,6 +647,189 @@ function New-CWNotifyState {
         SchemaVersion = 1; CreatedAtUtc = $NowUtc.ToString('o'); StartRunId = $StartRunId; HandledRuns = @{}; SourceRuns = @{}
         SourceFailures = @{}; LastFailedSources = @(); PendingRunIds = @(); LastResult = $null
     }
+}
+
+function Test-CWRecordedTeamsUse {
+    # Prior installations may have a completed collection recorded before the
+    # independent start marker existed. A standalone collector-error post does
+    # not prove delivery of any collection, so require a committed run ID.
+    param([string]$Directory)
+    $operations = Join-Path $Directory 'operations'
+    if (-not (Test-Path -LiteralPath $operations -ErrorAction Stop)) { return $false }
+    if (-not (Test-Path -LiteralPath $operations -PathType Container -ErrorAction Stop)) {
+        # A new installation can still collect when its operation recording
+        # fails. Existing collection artifacts make the missing history ambiguous.
+        foreach ($file in @('runs','state.json','status.json','pending-commit.json')) {
+            if (Test-Path -LiteralPath (Join-Path $Directory $file) -ErrorAction Stop) { throw 'Cannot inspect the operations directory for prior Teams use.' }
+        }
+        return $false
+    }
+    foreach ($file in (Get-ChildItem -LiteralPath $operations -File -Filter '*.json' -ErrorAction Stop)) {
+        try { $record = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($file.FullName)) }
+        catch { throw ('Cannot determine prior Teams use from ' + $file.FullName + '. Restore the operation record before initializing notifications.') }
+        if ((Get-CWNotifyField $record 'SchemaVersion') -ne 1 -or (Get-CWNotifyField $record 'Phase') -notin @('Started','Finished')) {
+            throw ('Cannot determine prior Teams use from ' + $file.FullName + '. Restore the operation record before initializing notifications.')
+        }
+        if ($record.Phase -eq 'Started') { continue }
+        $status = Get-CWNotifyField $record 'TeamsStatus'
+        if ([string]::IsNullOrWhiteSpace([string](Get-CWNotifyField $record 'RunId'))) {
+            if ($null -eq (Get-CWNotifyField $record 'CollectionStatus') -and (Get-CWNotifyField $record 'OutputStatus') -eq 'NotReached' -and
+                $status -in @('Skipped','NotConfigured','NotReached','Sent','Failed')) { continue }
+            throw ('Missing RunId for a finished operation reporting a collection or output result in ' + $file.FullName + '. Restore the operation record before initializing notifications.')
+        }
+        if ($status -in @('Sent','NothingToSend','Failed') -or (Get-CWNotifyField $record 'TeamsSettingId')) { return $true }
+        if ($status -notin @('Skipped','NotConfigured','NotReached')) { throw ('Invalid Teams status in ' + $file.FullName) }
+    }
+    return $false
+}
+
+function Read-CWNotifyStartMarker {
+    param([string]$Directory)
+    $markerPath = Join-Path $Directory 'notify-start.json'
+    if (Test-Path -LiteralPath $markerPath -ErrorAction Stop) {
+        $marker = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($markerPath)))
+        $instant = [DateTimeOffset]::MinValue
+        if ($marker -isnot [Collections.IDictionary] -or $marker['SchemaVersion'] -ne 1 -or
+            $marker['Phase'] -notin @('Initializing','Active','Resetting') -or $marker['StartRunId'] -isnot [string] -or
+            $marker.StartRunId -notmatch '^[A-Za-z0-9_-]+$' -or -not [DateTimeOffset]::TryParse([string]$marker['CreatedAtUtc'], [ref]$instant)) {
+            throw 'Invalid notify-start.json. Restore the notification start marker from backup.'
+        }
+        if ($marker.Phase -eq 'Resetting') {
+            if ($marker.StartRunId -cne (Get-CWRunIdPrefix $instant.AddMilliseconds(1)) -or $marker['BaselineRunIds'] -isnot [array]) {
+                throw 'Invalid recovery boundary in notify-start.json. Restore the notification start marker from backup.'
+            }
+            foreach ($id in $marker.BaselineRunIds) {
+                if ($id -isnot [string] -or $id -notmatch '^[A-Za-z0-9_-]{1,255}\z' -or [string]::CompareOrdinal($id,$marker.StartRunId) -lt 0) {
+                    throw 'Invalid archived recovery run in notify-start.json. Restore the notification start marker from backup.'
+                }
+            }
+        }
+        return $marker
+    }
+}
+
+function Get-CWNotifyLedger {
+    # Initialization callers hold .collector.lock. The marker persists even if
+    # the changing ledger is lost. No delivery occurs in the Initializing phase.
+    param([string]$Directory, [switch]$Initialize, [string]$StartRunId, [DateTimeOffset]$NowUtc)
+    $markerPath = Join-Path $Directory 'notify-start.json'
+    $marker = Read-CWNotifyStartMarker $Directory
+    if ($null -ne $marker -and $marker.Phase -eq 'Resetting') {
+        throw 'Notification setup is incomplete after an explicit reset. Rerun Reset-CriticalTeamsNotification.ps1 with this output directory to finish the saved recovery.'
+    }
+    $state = Read-CWNotifyLedgerFile $Directory
+    $created = $null -eq $state
+    if ($null -ne $marker -and $null -ne $state -and ($marker.StartRunId -cne $state.StartRunId -or
+        [DateTimeOffset]$marker.CreatedAtUtc -ne [DateTimeOffset]$state.CreatedAtUtc)) {
+        throw 'notify-start.json does not match notify-state.json. Restore both files from the same output directory.'
+    }
+    if ($null -ne $marker -and $marker.Phase -eq 'Active') {
+        if ($created) { throw 'Missing notify-state.json for an active notification ledger. Restore it from backup, or use Reset-CriticalTeamsNotification.ps1 to abandon old unsent notifications.' }
+        return @{State=$state; Created=$false}
+    }
+    if ($created -and (Test-CWRecordedTeamsUse $Directory)) {
+        throw 'Missing notify-state.json despite recorded Teams use. Restore it from backup, or use Reset-CriticalTeamsNotification.ps1 to abandon old unsent notifications.'
+    }
+    if ($null -ne $marker -and -not $created -and ($state.HandledRuns.Count -gt 0 -or $state.SourceRuns.Count -gt 0 -or
+        $state.PendingRunIds.Count -gt 0 -or $null -ne $state.LastResult -or $state.SourceFailures.Count -gt 0 -or $state.LastFailedSources.Count -gt 0 -or
+        ($state.ContainsKey('WarningRuns') -and $state.WarningRuns.Count -gt 0))) {
+        throw 'notify-start.json is still initializing but notify-state.json already records activity. Restore the matching notification files.'
+    }
+    if (-not $Initialize) {
+        if ($null -ne $marker) { throw 'Notification setup is incomplete in notify-start.json. Retry collection with the configured Teams webhook.' }
+        return @{State=$state; Created=$false}
+    }
+    if ($null -eq $marker) {
+        if ($created) {
+            if ($StartRunId -notmatch '^[A-Za-z0-9_-]+$') { throw 'Cannot initialize notifications without a valid start run ID.' }
+            $marker = @{SchemaVersion=1; Phase='Initializing'; StartRunId=$StartRunId; CreatedAtUtc=$NowUtc.ToString('o')}
+            Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
+        }
+        else {
+            # Enroll a valid existing ledger without changing its baseline/cursors.
+            $marker = @{SchemaVersion=1; Phase='Active'; StartRunId=$state.StartRunId; CreatedAtUtc=(ConvertTo-CWNotifyTimeText $state.CreatedAtUtc)}
+        }
+    }
+    if ($created) {
+        $state = New-CWNotifyState -StartRunId $marker.StartRunId -NowUtc ([DateTimeOffset]$marker.CreatedAtUtc)
+        Write-CWAtomicText (Join-Path $Directory 'notify-state.json') (ConvertTo-Json $state -Depth 20)
+    }
+    $marker.Phase = 'Active'
+    Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
+    return @{State=$state; Created=$created}
+}
+
+function Read-CWNotifyState {
+    param([string]$Directory)
+    return (Get-CWNotifyLedger -Directory $Directory).State
+}
+
+function Get-CWLostNotifyMarker {
+    # Read-only eligibility check, repeated under the collector lock after confirmation.
+    param([string]$Directory)
+    if (-not (Test-Path -LiteralPath $Directory -PathType Container -ErrorAction Stop)) { throw 'The collection output directory does not exist.' }
+    $marker = Read-CWNotifyStartMarker $Directory
+    if ($null -ne $marker -and $marker.Phase -eq 'Resetting') { return $marker }
+    if (Test-Path -LiteralPath (Join-Path $Directory 'notify-state.json') -ErrorAction Stop) {
+        throw 'notify-state.json exists. This command only recovers a missing ledger. The existing file has been preserved.'
+    }
+    if (($null -eq $marker -or $marker.Phase -ne 'Active') -and -not (Test-CWRecordedTeamsUse $Directory)) {
+        throw 'No evidence of a lost active Teams notification ledger in this output directory.'
+    }
+    return $marker
+}
+
+function Reset-CWLostNotifyLedger {
+    param([string]$Directory, [AllowNull()][Collections.IDictionary]$ExpectedMarker)
+    $lock = $null
+    try {
+        try { $lock = [IO.File]::Open((Join-Path $Directory '.collector.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch { throw 'Cannot lock this output directory for Teams recovery. Check that it is writable and another collector or review command is not using it.' }
+        $marker = Get-CWLostNotifyMarker $Directory
+        if ((Get-CWValueHash $marker) -cne (Get-CWValueHash $ExpectedMarker)) {
+            throw 'The Teams start marker changed during confirmation. Inspect the current notification history and retry.'
+        }
+        $markerPath = Join-Path $Directory 'notify-start.json'
+        if ($null -eq $marker -or $marker.Phase -ne 'Resetting') {
+            $now = [DateTimeOffset]::UtcNow
+            # Run IDs have millisecond precision. An already started collection
+            # in the same millisecond belongs to the old delivery history.
+            $boundary = Get-CWRunIdPrefix $now.AddMilliseconds(1)
+            $oldStart = Get-CWNotifyField $marker 'StartRunId'
+            $runs = Join-Path $Directory 'runs'
+            $baseline = @(if (Test-Path -LiteralPath $runs -ErrorAction Stop) {
+                if (-not (Test-Path -LiteralPath $runs -PathType Container -ErrorAction Stop)) { throw 'Cannot inspect archived runs for Teams recovery.' }
+                foreach ($folder in (Get-ChildItem -LiteralPath $runs -Directory -Force -ErrorAction Stop)) {
+                    # Explicit historical/future collection times are supported.
+                    # Already reserved future IDs must also be excluded, without
+                    # pushing the boundary forward for genuinely new collections.
+                    if ([string]::CompareOrdinal($folder.Name,$boundary) -ge 0) {
+                        if ($folder.Name -notmatch '^[A-Za-z0-9_-]{1,255}\z') { throw ('Invalid run directory for Teams recovery: ' + $folder.Name) }
+                        $folder.Name
+                    }
+                }
+            })
+            $marker = @{SchemaVersion=1; Phase='Resetting'; StartRunId=$boundary; CreatedAtUtc=$now.ToString('o'); PreviousStartRunId=$oldStart; BaselineRunIds=$baseline}
+            Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
+        }
+        $expected = New-CWNotifyState $marker.StartRunId ([DateTimeOffset]$marker.CreatedAtUtc)
+        foreach ($id in $marker.BaselineRunIds) {
+            $expected.HandledRuns[$id] = @{HandledAtUtc=$expected.CreatedAtUtc; Mode='Baseline'}
+            $expected.SourceRuns[$id] = $expected.CreatedAtUtc
+        }
+        $existing = Read-CWNotifyLedgerFile $Directory
+        if ($null -eq $existing) {
+            Write-CWAtomicText (Join-Path $Directory 'notify-state.json') (ConvertTo-Json $expected -Depth 20)
+        }
+        elseif ((Get-CWValueHash $existing) -cne (Get-CWValueHash $expected)) {
+            throw 'The existing notify-state.json differs from the recorded reset. Both files have been preserved.'
+        }
+        $marker.Phase = 'Active'
+        $marker.Remove('BaselineRunIds')
+        Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
+        return $marker.StartRunId
+    }
+    finally { if ($null -ne $lock) { $lock.Dispose() } }
 }
 
 function Test-CWTeamsWebhookConfigured {
@@ -635,16 +847,12 @@ function Initialize-CWNotifyStart {
     # StartRunId on then stay pending until they are sent.
     param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string]$StartRunId, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
     $directoryPath = [IO.Path]::GetFullPath($Directory)
-    $path = Join-Path $directoryPath 'notify-state.json'
-    if ($null -ne (Read-CWNotifyState -Directory $directoryPath)) { return $false }
     [void][IO.Directory]::CreateDirectory($directoryPath)
     $lock = $null
     try {
         try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { throw 'Another collector or review command is using this output directory.' }
-        if ($null -ne (Read-CWNotifyState -Directory $directoryPath)) { return $false }
-        Write-CWAtomicText $path (ConvertTo-Json -InputObject (New-CWNotifyState -StartRunId $StartRunId -NowUtc $NowUtc) -Depth 20)
-        return $true
+        return (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId $StartRunId -NowUtc $NowUtc).Created
     }
     finally { if ($null -ne $lock) { $lock.Dispose() } }
 }
@@ -677,6 +885,31 @@ function Get-CWRunSourceResults {
         if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name) -or $seen.ContainsKey($name) -or
             (Get-CWNotifyField $entry 'Status') -notin @('Success','Failed')) { return $unread }
         $seen[$name] = $true
+        # Only new reports mark actionable warning episodes. Older Warnings included coverage notes.
+        if ($entry -is [Collections.IDictionary]) {
+            if (-not $entry.Contains('WarningRunId')) {
+                if ($entry.Contains('CoverageNotes')) { return $unread }
+                continue
+            }
+            $sourceWarnings = $entry['Warnings']
+        } else {
+            if ($null -eq $entry.PSObject.Properties['WarningRunId']) {
+                if ($null -ne $entry.PSObject.Properties['CoverageNotes']) { return $unread }
+                continue
+            }
+            if ($null -eq $entry.PSObject.Properties['Warnings']) { return $unread }
+            $sourceWarnings = $entry.Warnings
+        }
+        $origin = $entry.WarningRunId
+        if ($sourceWarnings -isnot [array]) { return $unread }
+        if ($sourceWarnings.Count -eq 0) {
+            if ($null -ne $origin) { return $unread }
+        } else {
+            if ($origin -isnot [string] -or $origin -notmatch '^[A-Za-z0-9_-]{1,255}\z') { return $unread }
+            foreach ($warningText in $sourceWarnings) {
+                if ($warningText -isnot [string] -or [string]::IsNullOrWhiteSpace($warningText)) { return $unread }
+            }
+        }
     }
     return @{ Status = 'Ok'; StartedAt = $startedAt; Sources = $sources }
 }
@@ -696,9 +929,12 @@ function Get-CWSourceChanges {
     # with both times. A saved run whose results cannot be read stops the replay: it and
     # every later run are read again next time, so its failures are neither lost nor
     # mistaken for none.
-    param([string]$Directory, [string[]]$RunIds, $Report, [string[]]$Told, [Collections.IDictionary]$Observed)
+    param([string]$Directory, [string[]]$RunIds, $Report, [string[]]$Told, [Collections.IDictionary]$Observed, [Collections.IDictionary]$WarningRuns)
     $toldNames = @($Told | Where-Object { $_ } | ForEach-Object { [string]$_ })
     $tracks = @{}
+    $warningPositions = @{}
+    if ($null -ne $WarningRuns) { foreach ($name in $WarningRuns.Keys) { $warningPositions[$name] = $WarningRuns[$name] } }
+    $warnings = [ordered]@{}
     $newTrack = { @{ Failed = $false; Notified = $false; Seen = $false; Since = $null; SinceRunId = $null; Error = $null; Recovered = $false } }
     if ($null -ne $Observed) {
         foreach ($name in @($Observed.Keys)) {
@@ -727,6 +963,16 @@ function Get-CWSourceChanges {
         foreach ($entry in @($run.Sources)) {
             $name = [string](Get-CWNotifyField $entry 'Source')
             if (-not $name) { continue }
+            $origin = Get-CWNotifyField $entry 'WarningRunId'
+            if ($origin -and $warningPositions[$name] -cne $origin) {
+                if (-not $warnings.Contains($name)) {
+                    $warnings[$name] = [pscustomobject]@{ Source=$name; Count=0; FirstRunId=$origin; LastRunId=$origin; Texts=@() }
+                }
+                $warnings[$name].Count++
+                $warnings[$name].LastRunId = $origin
+                $warnings[$name].Texts = $entry.Warnings
+                $warningPositions[$name] = $origin
+            }
             if (-not $tracks.ContainsKey($name)) { $tracks[$name] = & $newTrack }
             $track = $tracks[$name]
             switch ([string](Get-CWNotifyField $entry 'Status')) {
@@ -766,7 +1012,8 @@ function Get-CWSourceChanges {
         Failed = $failed; NewFailures = $newFailures; Recovered = $recovered; Transient = @($transient.ToArray())
         NextFailed = @($names | Where-Object { $tracks[$_].Failed }); Observed = $observedNext
         AppliedRuns = @($applied.ToArray()); HeldRunId = $heldRunId
-        Changed = ($newFailures.Count -gt 0 -or $recovered.Count -gt 0 -or $transient.Count -gt 0)
+        WarningGroups = @($warnings.Values); WarningRuns = $warningPositions
+        Changed = ($newFailures.Count -gt 0 -or $recovered.Count -gt 0 -or $transient.Count -gt 0 -or $warnings.Count -gt 0)
     }
 }
 
@@ -784,12 +1031,8 @@ function Invoke-CWNotification {
     try {
         try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { throw 'Another collector or review command is using this output directory.' }
-        $state = Read-CWNotifyState -Directory $directoryPath
+        $state = (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId ([string]$Report.RunId) -NowUtc $NowUtc).State
         $runsPath = Join-Path $directoryPath 'runs'
-        if ($null -eq $state) {
-            # Called without Initialize-CWNotifyStart: this run is the first one covered.
-            $state = New-CWNotifyState -StartRunId ([string]$Report.RunId) -NowUtc $NowUtc
-        }
         $currentRunId = [string]$Report.RunId
         $runIds = @(foreach ($folder in (Get-ChildItem -LiteralPath $runsPath -Directory -ErrorAction Stop)) {
             if ($folder.Name -eq $currentRunId -or $state.HandledRuns.ContainsKey($folder.Name) -or $state.SourceRuns.ContainsKey($folder.Name)) {
@@ -826,7 +1069,7 @@ function Invoke-CWNotification {
         }
 
         $told = @($state.LastFailedSources | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object -Unique)
-        $changes = Get-CWSourceChanges -Directory $directoryPath -RunIds $sourcePending -Report $Report -Told $told -Observed $state.SourceFailures
+        $changes = Get-CWSourceChanges -Directory $directoryPath -RunIds $sourcePending -Report $Report -Told $told -Observed $state.SourceFailures -WarningRuns $state['WarningRuns']
         $notifyFailures = [bool]$Config.NotifySourceFailures
 
         $result = [ordered]@{
@@ -837,9 +1080,9 @@ function Invoke-CWNotification {
         }
         if ($items.Count -gt 0 -or ($notifyFailures -and $changes.Changed)) {
             # With source failures turned off, neither the decision nor the card mentions them.
-            $cardFailed = @(); $cardRecovered = @(); $cardTransient = @(); $cardHeld = $null
-            if ($notifyFailures) { $cardFailed = @($changes.Failed); $cardRecovered = @($changes.Recovered); $cardTransient = @($changes.Transient); $cardHeld = $changes.HeldRunId }
-            $message = New-CWTeamsMessage -Items $items -Report $Report -Config $Config -FailedSources $cardFailed -RecoveredSources $cardRecovered -TransientFailures $cardTransient -SourceHeldRunId $cardHeld
+            $cardFailed = @(); $cardRecovered = @(); $cardTransient = @(); $cardWarnings = @(); $cardHeld = $null
+            if ($notifyFailures) { $cardFailed = @($changes.Failed); $cardRecovered = @($changes.Recovered); $cardTransient = @($changes.Transient); $cardHeld = $changes.HeldRunId; $cardWarnings = @($changes.WarningGroups) }
+            $message = New-CWTeamsMessage -Items $items -Report $Report -Config $Config -FailedSources $cardFailed -RecoveredSources $cardRecovered -TransientFailures $cardTransient -SourceHeldRunId $cardHeld -WarningGroups $cardWarnings
             try {
                 & $Send $message.Json
                 $result.Status = 'Sent'
@@ -858,6 +1101,7 @@ function Invoke-CWNotification {
             # What Teams was told changes only while failures are told, so turning them back
             # on reports a failure that began meanwhile, and the recovery of one told before.
             if ($notifyFailures) { $state.LastFailedSources = @($changes.NextFailed) }
+            if ($notifyFailures -and $result.Status -eq 'Sent' -and $changes.WarningGroups.Count -gt 0) { $state['WarningRuns'] = $changes.WarningRuns }
             if ($changes.HeldRunId) {
                 $result.Status = 'Failed'
                 $result.ErrorStage = 'NotifyState'

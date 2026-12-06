@@ -359,8 +359,8 @@ function ConvertTo-OracleMySqlEvidence {
 }
 
 function ConvertTo-OracleMySqlCandidates {
-    param($Csaf, [string]$Url, [DateTimeOffset]$Since, [DateTimeOffset]$Until, [string[]]$TrackedRecordIds,
-        [Collections.Generic.List[string]]$Warnings, [Collections.Generic.HashSet[string]]$DocumentIds,
+    param($Csaf, [string]$Url, [string[]]$TrackedRecordIds,
+        [Collections.Generic.List[string]]$CoverageNotes, [Collections.Generic.HashSet[string]]$DocumentIds,
         [Collections.Generic.List[string]]$MissingRecordIds)
 
     $document = Get-OracleValue $Csaf 'document'
@@ -374,18 +374,15 @@ function ConvertTo-OracleMySqlCandidates {
     $published = ConvertTo-OracleDate (Get-OracleValue $tracking 'initial_release_date') 'initial_release_date'
     $updated = ConvertTo-OracleDate (Get-OracleValue $tracking 'current_release_date') 'current_release_date'
     if ($updated -lt $published) {
-        # This unrevised historical CPU has conflicting dates. Only skip its
-        # known version when none of its dates can fall inside the requested window.
-        if ($Url -ceq 'https://www.oracle.com/docs/tech/security-alerts/cpuoct2025csaf.json' -and $documentId -ceq 'CPUOct2025csaf' -and
-            $published -eq [DateTimeOffset]'2025-10-21T20:00:00Z' -and $updated -eq [DateTimeOffset]'2025-10-20T20:00:00Z' -and
-            ($published -lt $Since -or $updated -gt $Until)) {
-            $revisions = @(Get-OracleValue $tracking 'revision_history')
-            if ($revisions.Count -eq 1 -and (ConvertTo-OracleDate (Get-OracleValue $revisions[0] 'date') 'revision_history.date') -eq $updated) {
-                if ($null -ne $Warnings) { $Warnings.Add("$documentId has conflicting release dates. Both dates and its sole revision fall outside this window.") }
-                return
-            }
+        # Keep Oracle's published dates and evidence for this identifiable
+        # vendor anomaly. Other inconsistent documents still fail validation.
+        $revisions = @(Get-OracleValue $tracking 'revision_history')
+        if ($Url -cne 'https://www.oracle.com/docs/tech/security-alerts/cpuoct2025csaf.json' -or $documentId -cne 'CPUOct2025csaf' -or
+            $published -ne [DateTimeOffset]'2025-10-21T20:00:00Z' -or $updated -ne [DateTimeOffset]'2025-10-20T20:00:00Z' -or
+            $revisions.Count -ne 1 -or (ConvertTo-OracleDate (Get-OracleValue $revisions[0] 'date') 'revision_history.date') -ne $updated) {
+            throw "Oracle CSAF $documentId current_release_date precedes initial_release_date."
         }
-        throw "Oracle CSAF $documentId current_release_date precedes initial_release_date."
+        $CoverageNotes.Add("$documentId has conflicting release dates. The published dates and vulnerability records were retained.")
     }
 
     $tree = Get-OracleValue $Csaf 'product_tree'
@@ -393,7 +390,6 @@ function ConvertTo-OracleMySqlCandidates {
     if ($Csaf -is [Collections.IDictionary]) { $vulnerabilities = $Csaf['vulnerabilities'] }
     else { $vulnerabilities = $Csaf.vulnerabilities }
     if ($vulnerabilities -isnot [array] -or $vulnerabilities.Count -eq 0) { throw 'Oracle CSAF document did not contain an array of vulnerability records.' }
-    if ($updated -lt $Since -or $updated -gt $Until) { return }
     $groups = @{}
     foreach ($group in (Get-OracleValue $tree 'product_groups')) {
         $groups[[string](Get-OracleValue $group 'group_id')] = @(Get-OracleValue $group 'product_ids')
@@ -488,7 +484,7 @@ function ConvertTo-OracleMySqlCandidates {
             }
         }
     }
-    # Absence is meaningful only within a fully parsed, in-window advisory,
+    # Absence is meaningful only within a fully parsed advisory,
     # not across the delta feed. Split at the member marker, not a prefix match.
     foreach ($trackedId in $TrackedRecordIds) {
         if ($trackedId -match '\A(.+)/(?:CVE-[0-9]{4}-[0-9]{4,}|Advisory(?:/.+)?)\z' -and
@@ -516,15 +512,16 @@ function Get-OracleMySqlCandidates {
     $byId = @{}
     $documentIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $missingIds = [Collections.Generic.List[string]]::new()
-    $warnings = New-Object 'Collections.Generic.List[string]'
-    $warnings.Add('Oracle coverage is limited to CSAF documents currently listed in the Oracle RSS feed.')
+    $coverageNotes = [Collections.Generic.List[string]]::new()
+    $coverageNotes.Add('Oracle coverage is limited to CSAF documents currently listed in the Oracle RSS feed.')
 
-    # An RSS item may keep its original pubDate after the CSAF document changes.
-    # Read all documents still in the feed and use the CSAF tracking dates.
+    # RSS and CSAF dates can both stay unchanged after a content correction.
+    # The collector baselines older evidence on its first successful run and
+    # compares it by record fingerprint on every subsequent run.
     foreach ($link in $links) {
         try {
             $csaf = & $FetchJson $link.RequestUrl
-            foreach ($candidate in (ConvertTo-OracleMySqlCandidates -Csaf $csaf -Url $link.CanonicalUrl -Since $Since -Until $Until -TrackedRecordIds $TrackedRecordIds -Warnings $warnings -DocumentIds $documentIds -MissingRecordIds $missingIds)) {
+            foreach ($candidate in (ConvertTo-OracleMySqlCandidates -Csaf $csaf -Url $link.CanonicalUrl -TrackedRecordIds $TrackedRecordIds -CoverageNotes $coverageNotes -DocumentIds $documentIds -MissingRecordIds $missingIds)) {
                 if ($byId.ContainsKey($candidate.RecordId)) {
                     throw "Duplicate Oracle CSAF record '$($candidate.RecordId)' across advisory documents."
                 }
@@ -541,6 +538,7 @@ function Get-OracleMySqlCandidates {
         Mode = 'Delta'
         Items = @($byId.Values | Sort-Object RecordId)
         MissingRecordIds = @($missingIds | Sort-Object -Unique)
-        Warnings = @($warnings.ToArray())
+        CoverageNotes = $coverageNotes.ToArray()
+        Warnings = @()
     }
 }

@@ -161,16 +161,38 @@ $reordered = $evidenceFixture | ConvertFrom-Json
 [array]::Reverse($reordered.metrics.cvssMetricV31)
 Assert-NvdTest ((Get-NvdTestContextJson (ConvertTo-NvdCandidate $reordered)) -ceq $evidenceJson) 'Reordering references, tags and metric entries must leave the evidence identical.'
 
-$emptyUrls = New-Object 'System.Collections.Generic.List[string]'
-$fetchEmpty = {
+$windowUrls = New-Object 'System.Collections.Generic.List[string]'
+$fetchBelowThreshold = {
     param($Url)
-    [void] $emptyUrls.Add([uri]::UnescapeDataString($Url))
-    return @{ startIndex = 0; resultsPerPage = 0; totalResults = 0; vulnerabilities = @() }
+    $decoded = [uri]::UnescapeDataString($Url)
+    [void] $windowUrls.Add($decoded)
+    $windowDate = [regex]::Match($decoded, 'lastModStartDate=([^&]+)').Groups[1].Value
+    $row = @{ cve = @{ id = 'CVE-2025-11001'; published = '2025-12-31T00:00:00Z'; lastModified = $windowDate } }
+    return @{ startIndex = 0; resultsPerPage = 1; totalResults = 1; vulnerabilities = @($row) }
 }.GetNewClosure()
-$empty = Get-NvdCandidates -Since ([DateTimeOffset] '2026-01-01T00:00:00Z') -Until ([DateTimeOffset] '2026-06-01T00:00:00Z') -FetchJson $fetchEmpty
-Assert-NvdTest ($empty.Items.Count -eq 0 -and $empty.Warnings.Count -eq 0) 'An empty API response must return an empty successful batch.'
-Assert-NvdTest ($emptyUrls.Count -eq 2) 'More than 120 days must be split into two requests.'
-Assert-NvdTest ($emptyUrls[0] -match 'lastModEndDate=2026-05-01T00:00:00.000Z' -and $emptyUrls[1] -match 'lastModStartDate=2026-05-01T00:00:00.000Z') 'Adjacent windows must share a boundary and must not skip changes.'
+$empty = Get-NvdCandidates -Since ([DateTimeOffset] '2026-01-01T00:00:00Z') -Until ([DateTimeOffset] '2026-06-01T00:00:00Z') -FetchJson $fetchBelowThreshold
+Assert-NvdTest ($empty.Items.Count -eq 0 -and $empty.Warnings.Count -eq 0) 'A long window containing only nonqualifying records must succeed.'
+Assert-NvdTest ($windowUrls.Count -eq 2) 'More than 120 days must be split into two requests.'
+Assert-NvdTest ($windowUrls[0] -match 'lastModEndDate=2026-05-01T00:00:00.000Z' -and $windowUrls[1] -match 'lastModStartDate=2026-05-01T00:00:00.000Z') 'Adjacent windows must share a boundary and must not skip changes.'
+
+$emptyPage = @{ startIndex = 0; resultsPerPage = 0; totalResults = 0; vulnerabilities = @() }
+$quiet = Get-NvdCandidates -Since $since -Until $since.AddHours(12).AddMilliseconds(-1) -FetchJson { $emptyPage }
+Assert-NvdTest ($quiet.Items.Count -eq 0 -and $quiet.Warnings.Count -eq 0) 'A valid zero-result page under 12 hours must succeed.'
+$failure = ''
+try { $null = Get-NvdCandidates -Since $since -Until $since.AddHours(12) -FetchJson { $emptyPage } } catch { $failure = $_.Exception.Message }
+Assert-NvdTest ($failure -match 'zero.*unfiltered|unfiltered.*zero') 'Exactly 12 hours with zero raw modified CVEs must fail.'
+
+$mixedWindows = {
+    param($Url)
+    if ([uri]::UnescapeDataString($Url) -match 'lastModStartDate=2026-05-01') { return $emptyPage }
+    return & $fetchBelowThreshold $Url
+}
+$boundsStart = [DateTimeOffset]'2026-01-01T00:00:00Z'
+$quietTail = Get-NvdCandidates -Since $boundsStart -Until $boundsStart.AddDays(120).AddHours(6) -FetchJson $mixedWindows
+Assert-NvdTest ($quietTail.Items.Count -eq 0) 'A short final window may be quiet after a populated long window.'
+$failure = ''
+try { $null = Get-NvdCandidates -Since $boundsStart -Until $boundsStart.AddDays(121) -FetchJson $mixedWindows } catch { $failure = $_.Exception.Message }
+Assert-NvdTest ($failure -match 'zero.*unfiltered|unfiltered.*zero') 'A populated first window must not conceal a long empty second window.'
 
 $truncated = { param($Url) @{ startIndex = 0; resultsPerPage = 0; totalResults = 5; vulnerabilities = @() } }
 $threw = $false
@@ -245,4 +267,79 @@ $boundary = Get-NvdCandidates @bounds
 Assert-NvdTest ($boundary.Items.Count -eq 0) 'An untracked CVE corrected below threshold in the next window must not emit the stale score.'
 $boundary = Get-NvdCandidates @bounds -TrackedRecordIds @('CVE-2026-10002')
 Assert-NvdTest ($boundary.Items.Count -eq 1 -and $boundary.Items[0].CvssScores[0].Score -eq 8) 'The last observation supplies the corrected score for an existing tracked CVE.'
+
+$futureCve = @{ id='CVE-2026-42001'; published='2026-12-01T00:00:00Z'; lastModified='2026-12-03T10:00:00Z'; metrics=@{} }
+$futureCve.metrics['cvssMetricV50'] = @(@{ cvssData=@{ version='5.0'; baseScore=10 } })
+foreach ($futureRow in @($futureCve, ($futureCve | ConvertTo-Json -Depth 8 | ConvertFrom-Json))) {
+    $failure = ''
+    try { $null = ConvertTo-NvdCandidate $futureRow } catch { $failure = $_.Exception.Message }
+    Assert-NvdTest ($failure -match 'cvssMetricV50' -and $failure -match 'CVE-2026-42001') 'A new CVSS field must identify the CVE and unsupported metric even when no known metric exists.'
+}
+$auxiliary = $futureCve.Clone()
+$auxiliary.metrics = @{ ssvcV2=@(@{ example='auxiliary' }) }
+Assert-NvdTest ($null -eq (ConvertTo-NvdCandidate $auxiliary)) 'Non-CVSS supplemental metrics may be present on an unscored CVE.'
+
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/Core.ps1')
+$replayDirectory = Join-Path ([IO.Path]::GetTempPath()) ('cw-nvd-replay-' + [guid]::NewGuid())
+try {
+    $baselineTime = [DateTimeOffset]'2026-12-02T23:00:00Z'
+    $baselineRow = @{ cve=@{ id='CVE-2026-42002'; published='2026-12-02T21:00:00Z'; lastModified='2026-12-02T22:00:00Z' } }
+    $replayInput = @{ page=@{ startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=@($baselineRow) }; url='' }
+    $fetchReplay = { param($Url) $replayInput.url = [uri]::UnescapeDataString($Url); return $replayInput.page }
+    $replaySources = [ordered]@{ NVD={ param($Since,$Until,$TrackedRecordIds) Get-NvdCandidates -Since $Since -Until $Until -TrackedRecordIds $TrackedRecordIds -FetchJson $fetchReplay } }
+    $replayArgs = @{ OutputDirectory=$replayDirectory; SourceFetchers=$replaySources; InitialLookbackDays=1; OverlapHours=0 }
+    $baselineRun = Invoke-CriticalWatch @replayArgs -NowUtc $baselineTime
+    Assert-NvdTest ($baselineRun.ExitCode -eq 0 -and $baselineRun.CandidateCount -eq 0) 'A healthy nonqualifying baseline must commit its checkpoint.'
+
+    $replayInput.page = $emptyPage
+    $manualArgs = $replayArgs.Clone()
+    $manualArgs.OverlapHours = 2
+    $manualArgs.SourceFetchers = [ordered]@{ NVD=$replaySources.NVD; Other={ [pscustomobject]@{Mode='Snapshot';Items=@()} } }
+    foreach ($hours in @(3,7)) {
+        $manualTime = $baselineTime.AddHours($hours)
+        $manual = Invoke-CriticalWatch @manualArgs -NowUtc $manualTime
+        $saved = Get-Content -Raw -LiteralPath (Join-Path $replayDirectory 'state.json') | ConvertFrom-Json
+        Assert-NvdTest ($manual.ExitCode -eq 0 -and $manual.Sources[0].Warnings.Count -eq 0 -and [DateTimeOffset]$saved.Sources.NVD.LastSuccessUtc -eq $baselineTime) 'Short raw-empty manual searches must succeed quietly without consuming the scheduled search window.'
+        Assert-NvdTest ([DateTimeOffset]$manual.Sources[0].CheckedThrough -eq $manualTime -and [DateTimeOffset]$manual.Sources[0].LastSuccessUtc -eq $baselineTime -and [DateTimeOffset]$saved.Sources.Other.LastSuccessUtc -eq $manualTime) 'Report the requested end and retained NVD checkpoint independently; a healthy sibling still advances.'
+        Assert-NvdTest ($replayInput.url -match 'lastModStartDate=2026-12-02T21:00:00.000Z') 'Repeated manual checks must request the same durable start plus overlap.'
+    }
+
+    $futureCve.metrics['cvssMetricV30'] = $fixture[1].cve.metrics.cvssMetricV30
+    $unknownPage = @{ startIndex=0; resultsPerPage=2; totalResults=2; vulnerabilities=@($fixture[1], @{cve=$futureCve}) }
+    foreach ($failedPage in @($emptyPage, $unknownPage)) {
+        $replayInput.page = $failedPage
+        $failedRun = Invoke-CriticalWatch @replayArgs -NowUtc $baselineTime.AddHours(12)
+        Assert-NvdTest ($failedRun.ExitCode -eq 2 -and $failedRun.Sources[0].Status -eq 'Failed' -and $failedRun.CandidateCount -eq 0) 'A suspect empty result or unknown CVSS field must fail the entire source before publishing any candidates.'
+        $replayState = Get-Content -LiteralPath (Join-Path $replayDirectory 'state.json') -Raw | ConvertFrom-Json
+        Assert-NvdTest (([DateTimeOffset]$replayState.Sources.NVD.LastSuccessUtc) -eq $baselineTime) 'An NVD failure must preserve the last successful checkpoint.'
+    }
+    $replayInput.page = @{ startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=@($fixture[1]) }
+    $replayed = Invoke-CriticalWatch @replayArgs -NowUtc $baselineTime.AddHours(16)
+    Assert-NvdTest ($replayInput.url -match 'lastModStartDate=2026-12-02T23:00:00.000Z' -and $replayed.ExitCode -eq 0 -and $replayed.CandidateCount -eq 1) 'The next healthy run must replay the failed interval and publish the missed qualifying record once.'
+
+    # A retained bootstrap has no previously covered interval. Even the first quiet success must keep that distinction.
+    $bootstrapDirectory = [IO.Directory]::CreateDirectory((Join-Path $replayDirectory 'bootstrap')).FullName
+    $bootstrap = @{ SchemaVersion=2; Sources=@{ NVD=@{BootstrapSinceUtc=$baselineTime.ToString('o');LastSuccessUtc=$null;Seen=@{}} } }
+    Write-CWAtomicText (Join-Path $bootstrapDirectory 'state.json') (ConvertTo-Json $bootstrap -Depth 8)
+    $bootstrapArgs = $replayArgs.Clone()
+    $bootstrapArgs.OutputDirectory = $bootstrapDirectory
+    $replayInput.page = $emptyPage
+    $firstQuiet = Invoke-CriticalWatch @bootstrapArgs -NowUtc $baselineTime.AddHours(1)
+    $pending = Get-Content -Raw -LiteralPath (Join-Path $bootstrapDirectory 'state.json') | ConvertFrom-Json
+    Assert-NvdTest ($firstQuiet.ExitCode -eq 0 -and $null -eq $firstQuiet.Sources[0].LastSuccessUtc -and $null -eq $pending.Sources.NVD.LastSuccessUtc -and [DateTimeOffset]$pending.Sources.NVD.BootstrapSinceUtc -eq $baselineTime) 'A first short quiet search must preserve the unprocessed bootstrap position.'
+    $replayInput.page = @{ startIndex=0; resultsPerPage=1; totalResults=1; vulnerabilities=@($fixture[0]) }
+    $populated = Invoke-CriticalWatch @bootstrapArgs -NowUtc $baselineTime.AddHours(2)
+    Assert-NvdTest ($populated.ExitCode -eq 0 -and $populated.CandidateCount -eq 0 -and [DateTimeOffset]$populated.Sources[0].LastSuccessUtc -eq $baselineTime.AddHours(2) -and $replayInput.url -match 'lastModStartDate=2026-12-02T23:00:00.000Z') 'The first raw nonempty response must cover the retained bootstrap even when every CVE is below threshold.'
+
+    $splitArgs = @{OutputDirectory=(Join-Path $replayDirectory 'split'); OverlapHours=0; SourceFetchers=[ordered]@{NVD={param($Since,$Until) Get-NvdCandidates -Since $Since -Until $Until -FetchJson $mixedWindows}}}
+    $null = Invoke-CriticalWatch @splitArgs -NowUtc $boundsStart
+    $boundaryTime = $boundsStart.AddDays(120)
+    $split = Invoke-CriticalWatch @splitArgs -NowUtc $boundaryTime.AddHours(6)
+    $splitState = Get-Content -Raw -LiteralPath (Join-Path $splitArgs.OutputDirectory 'state.json') | ConvertFrom-Json
+    Assert-NvdTest ($split.ExitCode -eq 0 -and [DateTimeOffset]$split.Sources[0].CheckedThrough -eq $boundaryTime.AddHours(6) -and [DateTimeOffset]$splitState.Sources.NVD.LastSuccessUtc -eq $boundaryTime) 'A confirmed 120-day window can advance to its end, but its short empty tail must be replayed.'
+    $tailRetry = Invoke-CriticalWatch @splitArgs -NowUtc $boundaryTime.AddHours(12)
+    Assert-NvdTest ($tailRetry.ExitCode -eq 2 -and [DateTimeOffset]$tailRetry.Sources[0].CheckedFrom -eq $boundaryTime -and [DateTimeOffset]$tailRetry.Sources[0].LastSuccessUtc -eq $boundaryTime) 'Once that entire tail reaches 12 hours with zero raw CVEs it must fail at the retained checkpoint.'
+} finally {
+    if (Test-Path -LiteralPath $replayDirectory) { Remove-Item -LiteralPath $replayDirectory -Recurse -Force }
+}
 Write-Output 'NVD adapter tests passed.'

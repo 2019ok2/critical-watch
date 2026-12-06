@@ -156,6 +156,21 @@ try {
     Assert-Registration (@($registered.Notes | Where-Object { $_ -like '*読み取れません*監視不能*' }).Count -eq 1) 'An unreadable collector task is explained as the monitor being unable to judge.'
     Assert-Registration (@($script:calls | Where-Object { $_ -notin (@($operations.Keys)) }).Count -eq 0) 'Only the listed operations run; none changes permissions.'
 
+    # Registration explains the scheduled-slot limit only when relevant.
+    & {
+        $operations = New-FakeWorld
+        $script:world.Collector = @{Status='Present'}
+        function ConvertTo-CWMonitorTaskObservation { param($Snapshot,$Config) return $taskObservation }
+        $taskObservation = @{Enabled=$true; OperationsVersion=1; LogonType='Interactive'; CollectorIsMonitorUser=$false}
+        $notes = @(Get-CWMonitorRegistrationNotes $plan $operations)
+        Assert-Registration (@($notes | Where-Object { $_ -like '*同一*確認でき*未実行*判定*' }).Count -eq 1) 'Explain that an interactive collector with another or unresolved account cannot establish a missed slot.'
+        $taskObservation.CollectorIsMonitorUser=$true
+        Assert-Registration (@(Get-CWMonitorRegistrationNotes $plan $operations).Count -eq 0) 'An interactive collector for the same user needs no cross-account note.'
+        $taskObservation.CollectorIsMonitorUser=$false
+        $taskObservation.LogonType='Password'
+        Assert-Registration (@(Get-CWMonitorRegistrationNotes $plan $operations).Count -eq 0) 'A password collector runs independently of the interactive session.'
+    }
+
     # 6. The list: a stopped monitor task is shown before anything else it might say.
     $directory = Join-Path $temporary 'status'
     [void][IO.Directory]::CreateDirectory($directory)

@@ -80,7 +80,23 @@ function Set-CWOperationCollection {
     param([Collections.IDictionary]$Record, $Report)
     $Record.RunId = [string]$Report.RunId
     $Record.CollectionStatus = [string]$Report.CollectionStatus
-    foreach ($source in @($Report.Sources)) { $Record.Sources[[string]$source.Source] = [string]$source.Status }
+    $summaries = @{}
+    foreach ($source in @($Report.Sources)) {
+        $Record.Sources[[string]$source.Source] = [string]$source.Status
+        $detail = ConvertTo-CWHashtable $source
+        if (-not $detail['WarningRunId'] -or -not $detail['Warnings']) { continue }
+        $messages = @($detail.Warnings | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        if ($messages.Count -eq 0) { continue }
+        $example = ([string]$messages[0] -replace '\s+|[\x00-\x1f\x7f]', ' ').Trim()
+        if (-not $example) { $example = '警告の詳細は実行レポートで確認してください。' }
+        $length = [Math]::Min(256, $example.Length)
+        if ([char]::IsHighSurrogate($example[$length - 1])) { $length-- }
+        $summaries[[string]$source.Source] = @{
+            WarningRunId = [string]$detail.WarningRunId; Count = $messages.Count
+            Example = $example.Substring(0, $length)
+        }
+    }
+    if ($summaries.Count -gt 0) { $Record.SourceWarnings = $summaries }
     # Refresh errors read "<file>: <message>"; keep the file name only.
     $failures = @(foreach ($refreshError in @($Report.LatestRefreshErrors)) {
         $name = ([string]$refreshError -split ':', 2)[0].Trim()
