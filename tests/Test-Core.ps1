@@ -54,6 +54,38 @@ try {
     $state = Get-Content -Raw -LiteralPath (Join-Path $temp 'state.json') | ConvertFrom-Json
     Assert-True (@($state.Sources.Fixture.Seen.PSObject.Properties).Count -eq 2) 'bootstrap must remember older records for later changes'
 
+    # The initial cutoff is Dec 2 21:00 UTC, already Dec 3 in the caller's timezone.
+    $precisionTime = [DateTimeOffset]'2026-12-04T06:00:00+09:00'
+    $dateDirectory = Join-Path $temp 'date-precision'
+    $kevItem = @{ RecordId='CVE-2020-91001'; RecordType='CVE'; CveIds=@('CVE-2020-91001'); Title='KEV fixture'
+        PublishedAt='2026-12-02T00:00:00Z'; UpdatedAt=$null; Severity=$null; SeverityScope=$null
+        CvssScores=@(); Products=@('Example'); Url='https://example.invalid/kev'; ContentFingerprintData=@{ShortDescription='Synthetic';KnownRansomwareCampaignUse=$null} }
+    $advisory = @{ RecordId='ALAS2023-2026-91002'; RecordType='Advisory'; CveIds=@(); Title='ALAS fixture'; Severity='Critical'
+        PublishedAt='2026-11-30T00:00:00Z'; UpdatedAt='2026-12-02T00:00:00Z'; SeverityScope='Advisory'
+        CvssScores=@(); Products=@('Amazon Linux 2023'); Url='https://example.invalid/alas'; ContentFingerprintData='kernel' }
+    $older = $advisory.Clone()
+    $older.RecordId='ALAS2023-2026-91003'; $older.UpdatedAt='2026-12-01T00:00:00Z'
+    $timed = @(
+        (New-FixtureItem 'CVE-2026-91004' 9.5 '2026-12-02T20:59:59Z')
+        (New-FixtureItem 'CVE-2026-91005' 9.5 '2026-12-02T21:00:00Z')
+    )
+    $precisionSources = [ordered]@{
+        CISAKEV={ [pscustomobject]@{Mode='Snapshot';Items=@($kevItem)} }
+        AmazonLinux2023={ [pscustomobject]@{Mode='Snapshot';Items=@($advisory,$older)} }
+        RedHat={ [pscustomobject]@{Mode='Snapshot';Items=$timed} }
+    }
+    $precision = Invoke-CriticalWatch $dateDirectory $precisionSources -NowUtc $precisionTime
+    $published = (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $dateDirectory 'latest.json')))).Items
+    Assert-True ($precision.ExitCode -eq 0) ('All bootstrap fixtures must be valid: ' + ($precision.Sources.Error -join ','))
+    Assert-True ((@($published.RecordId | Sort-Object) -join ',') -eq 'ALAS2023-2026-91002,CVE-2020-91001,CVE-2026-91005') 'Initial KEV additions and ALAS updates must include the UTC cutoff day, while earlier days and timestamped records before the exact cutoff stay excluded.'
+    $precisionState = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $dateDirectory 'state.json')))
+    foreach ($sourceStatus in $precision.Sources) {
+        $savedSource = $precisionState.Sources.($sourceStatus.Source)
+        Assert-True ([DateTimeOffset]$sourceStatus.CheckedFrom -eq $precisionTime.AddDays(-1) -and [DateTimeOffset]$savedSource.BootstrapSinceUtc -eq $precisionTime.AddDays(-1) -and [DateTimeOffset]$savedSource.LastSuccessUtc -eq $precisionTime) 'Day-precision emission must preserve the exact query start, bootstrap bound and checkpoint.'
+    }
+    $unchanged = Invoke-CriticalWatch $dateDirectory $precisionSources -NowUtc $precisionTime.AddHours(1)
+    Assert-True ($unchanged.ExitCode -eq 0 -and $unchanged.CandidateCount -eq 0) 'Unchanged cutoff-day records are emitted only on the first run.'
+
     $responses = @(
         [pscustomobject]@{Mode='Unrecognized';Items=@()}
         [pscustomobject]@{Mode='Snapshot';Items=$items[0]}

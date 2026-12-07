@@ -253,7 +253,10 @@ function Set-CWOperationNotificationError {
     $Record.ErrorCode = switch ($stage) {
         'WebhookRead' { 'WebhookUnreadable' }
         'NotifyConfig' { 'InvalidConfig' }
-        'NotifyState' { 'NotifyStateUnavailable' }
+        'NotifyState' {
+            if ($ErrorRecord.Exception.Data['CriticalWatchPendingCommit'] -eq $true) { 'PendingCollectionCommit' }
+            else { 'NotifyStateUnavailable' }
+        }
         default { $ErrorRecord.Exception.GetType().Name }
     }
     # TeamsErrorCode says whether the saved webhook could be read, whichever step failed:

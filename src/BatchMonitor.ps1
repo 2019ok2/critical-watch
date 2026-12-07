@@ -1015,14 +1015,17 @@ function Get-CWMonitorOpenedText {
             switch ([string]$detail.ErrorStage) {
                 'NotifyConfig' { return ($head + '通知設定を読み込めず、Teamsへ送信できませんでした。') }
                 'WebhookRead' { return ($head + '保存したWebhookを読み取れず、Teamsへ送信できませんでした。') }
-                'NotifyState' { return ($head + '通知に必要な状態や実行記録を確認できません。') }
+                'NotifyState' {
+                    if ($detail['ErrorCode'] -eq 'PendingCollectionCommit') { return ($head + 'pending-commit.json が残っていたため Teams への送信を保留しました。次回の収集で保存を完了して再試行します。') }
+                    return ($head + '通知に必要な状態や実行記録を確認できません。')
+                }
             }
             if ([string]$detail['TeamsErrorCode'] -eq 'WebhookUnreadable') { return ($head + '保存したWebhookを読み取れず、Teamsへ送信できませんでした。') }
             if ($null -ne $detail.PendingItems -and [int]$detail.PendingItems -gt 0) { return ($head + '監視対象' + [int]$detail.PendingItems + '件の通知を送信できませんでした。次回の通知処理で再判定します。') }
             return ($head + 'Teamsへの通知を送信できませんでした。次回の通知処理で再判定します。')
         }
         'TeamsNotConfigured' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で、Teams通知が設定されていませんでした。') }
-        'SourceFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で取得できませんでした。この期間は次回の収集で再取得します。') }
+        'SourceFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で取得できませんでした。次回も取得を試み、復旧時点で公開されている状態を確認します。') }
         'OutputFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で ' + $Transition.Target + ' を更新できませんでした。') }
         'OperationWriteFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で開始記録を保存できませんでした。operations フォルダーの空き容量と書き込み権限を確認してください。') }
         'VulnerabilitySelectionFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集でWindows通知の対象を判定できませんでした。通知設定と実行レポートを確認してください。') }
@@ -1251,7 +1254,7 @@ function Get-CWMonitoredNoticeRecords {
     if ($null -eq $since) { return }
     foreach ($record in @($Observation['Records'])) {
         if ($record -isnot [Collections.IDictionary] -or $record['Phase'] -ne 'Finished') { continue }
-        if ((-not $record['VulnerabilityNotice'] -and -not $record['SourceWarnings']) -or -not $record['RunId']) { continue }
+        if (-not $record['RunId'] -or (-not $record['VulnerabilityNotice'] -and -not $record['SourceWarnings'] -and $record['ErrorCode'] -ne 'PendingCollectionCommit')) { continue }
         $started = ConvertTo-CWMonitorTime $record['StartedUtc']
         if ($null -eq $started -or $started -lt $since -or $started -lt $NowUtc.AddDays(-95)) { continue }
         $manual = $record['Origin'] -eq 'Manual' -and -not $record['TaskPath']
@@ -1266,6 +1269,21 @@ function New-CWMonitorCollectionAlerts {
     foreach ($record in $records) {
         $runId = [string]$record['RunId']
         $at = (ConvertTo-CWMonitorTime $record.StartedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
+        # Scheduled Teams failures already have an incident. A manual hold is
+        # a one-time notice about this attempt, independent of scheduled health.
+        if ($record.Origin -eq 'Manual' -and $record['TeamsStatus'] -eq 'Failed' -and $record['ErrorStage'] -eq 'NotifyState' -and $record['ErrorCode'] -eq 'PendingCollectionCommit') {
+            $key = 'ManualTeamsPendingCommit|' + $record.AttemptId
+            if (-not $State.Processed.ContainsKey($key)) {
+                $alert = Get-CWMonitorOutboxDefaults
+                $alert.NotificationId = 'n' + (Get-CWMonitorHash ([string]$Config.SettingId + '|' + $key))
+                $alert.Kind = 'ManualTeamsPendingCommit'
+                $alert.CreatedUtc = $NowUtc.ToString('o')
+                $alert.Title = 'Critical Watch — 手動収集の Teams 送信を保留'
+                $alert.Lines = @(($at + ' の収集で pending-commit.json が残っていたため、Teams に送信できませんでした。'), '次回の収集で保存を完了して再試行します。')
+                $State.Processed[$key] = $NowUtc.ToString('o')
+                $alert
+            }
+        }
         $warnings = $record['SourceWarnings']
         if ($warnings) {
             foreach ($source in ($warnings.Keys | Sort-Object)) {

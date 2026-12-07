@@ -63,18 +63,29 @@ function Invoke-WebRequest {
 }
 
 [IO.Directory]::CreateDirectory($OutputRoot) | Out-Null
+$installation = Split-Path -Parent $CollectorPath
+$processDirectory = Join-Path $OutputRoot 'native working directory'
+[void][IO.Directory]::CreateDirectory($processDirectory)
+Set-Location -LiteralPath $OutputRoot
+[Environment]::CurrentDirectory = $processDirectory
 $results = @()
 $collectorFunctions = @('Invoke-CriticalWatch','Invoke-CWHttpText','ConvertFrom-CWJsonText','Get-NvdCandidates','Get-RedHatCandidates','Get-AlasCandidates','Get-OracleMySqlCandidates','Invoke-CWNotification','Send-CWTeamsMessage')
-foreach ($name in @('first run', 'second run')) {
-    $output = Join-Path $OutputRoot $name
+$cases = @(
+    @{ Arguments = @{ OutputDirectory = '.\first run' }; Expected = (Join-Path $OutputRoot 'first run') }
+    @{ Arguments = @{ OutputDirectory = ('FileSystem::' + (Join-Path $OutputRoot 'second run')) }; Expected = (Join-Path $OutputRoot 'second run') }
+    @{ Arguments = @{}; Expected = (Join-Path $installation 'data') }
+)
+foreach ($case in $cases) {
+    $arguments = $case.Arguments
     # Deliberately use normal invocation, never dot-source the collector or its
     # helpers. A second invocation must work without leaking definitions/state.
     $postsBefore = $teamsPosts.Count
-    & $CollectorPath -OutputDirectory $output -NowUtc ([DateTimeOffset]'2026-12-03T00:00:00Z') -InitialLookbackDays 1 -RequestTimeoutSeconds 10
+    & $CollectorPath @arguments -NowUtc ([DateTimeOffset]'2026-12-03T00:00:00Z') -InitialLookbackDays 1 -RequestTimeoutSeconds 10
     $collectorExitCode = $LASTEXITCODE
     $leaked = @(Get-Command -Name $collectorFunctions -CommandType Function -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
     $posts = @(for ($index = $postsBefore; $index -lt $teamsPosts.Count; $index++) { $teamsPosts[$index] })
-    $results += [pscustomobject]@{OutputDirectory=$output;ExitCode=$collectorExitCode;LeakedFunctions=$leaked;TeamsPosts=$posts}
+    & (Join-Path $installation 'Set-CriticalReview.ps1') @arguments -Id 'CVE-2026-91002' -Status '確認済み' -Note 'Relative path test'
+    $results += [pscustomobject]@{OutputDirectory=$case.Expected;ExitCode=$collectorExitCode;ReviewExitCode=$LASTEXITCODE;LeakedFunctions=$leaked;TeamsPosts=$posts}
 }
 [IO.File]::WriteAllText((Join-Path $OutputRoot 'fixture-invocations.json'), (ConvertTo-Json -InputObject $results -Depth 5), (New-Object Text.UTF8Encoding($false)))
 if (@($results | Where-Object ExitCode -ne 0).Count -gt 0) { exit 2 }

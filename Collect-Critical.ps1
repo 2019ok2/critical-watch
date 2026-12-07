@@ -49,7 +49,8 @@ try {
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
-    foreach ($file in @('Core.ps1','Nvd.ps1','RedHat.ps1','Alas.ps1','Oracle.ps1','CisaKev.ps1','Notify.ps1','Operations.ps1')) { . (Join-Path (Join-Path $PSScriptRoot 'src') $file) }
+    foreach ($file in @('Paths.ps1','Core.ps1','Nvd.ps1','RedHat.ps1','Alas.ps1','Oracle.ps1','CisaKev.ps1','Notify.ps1','Operations.ps1')) { . (Join-Path (Join-Path $PSScriptRoot 'src') $file) }
+    $OutputDirectory = Resolve-CWEnvironmentOutputPath -Path $OutputDirectory
     # The start is recorded before anything can fail, so a monitor can tell a run that
     # never started from one that stopped part way.
     $operation = New-CWOperationRecord -TaskPath $ScheduledTaskPath -OperationsVersion $OperationsVersion

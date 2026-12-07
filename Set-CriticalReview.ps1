@@ -20,8 +20,9 @@ Set-StrictMode -Version 2.0
 # Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults under -File.
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot 'data' }
 try {
+    . (Join-Path (Join-Path $PSScriptRoot 'src') 'Paths.ps1')
     . (Join-Path (Join-Path $PSScriptRoot 'src') 'Core.ps1')
-    $arguments=@{Directory=$OutputDirectory;Id=$Id;Status=$Status;ExpectedRevision=$ExpectedRevision}
+    $arguments=@{Directory=(Resolve-CWEnvironmentOutputPath -Path $OutputDirectory);Id=$Id;Status=$Status;ExpectedRevision=$ExpectedRevision}
     if ($PSBoundParameters.ContainsKey('Note')) { $arguments.Note=$Note }
     if ($PSCmdlet.ShouldProcess($Id,'Save review status and refresh the review queue')) {
         $result=Set-CWReview @arguments

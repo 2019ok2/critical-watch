@@ -528,7 +528,6 @@ function New-CWTeamsMessage {
                     if ($errorText) { $line += ('：' + $errorText) }
                     New-CWTeamsText -Text $line
                 }
-                New-CWTeamsText -Text '成功時刻は進めていないため、次回の収集で同じ範囲から再取得します。' -Subtle
             )
             $body.Add([ordered]@{ type = 'Container'; style = 'attention'; separator = $true; spacing = 'Medium'; items = $failureBlocks })
         }
@@ -547,13 +546,16 @@ function New-CWTeamsMessage {
                     }
                     New-CWTeamsText -Text $line
                 }
-                New-CWTeamsText -Text '失敗した期間は、復旧した収集で同じ範囲から再取得しています。各回のエラーは data\runs\<実行ID>\status.json に残っています。' -Subtle
+                New-CWTeamsText -Text '各回のエラーは出力先の runs\<実行ID>\status.json で確認できます。' -Subtle
             )
             $body.Add([ordered]@{ type = 'Container'; style = 'warning'; separator = $true; spacing = 'Medium'; items = $transientBlocks })
         }
         if ($RecoveredSources.Count -gt 0) {
             $text = '取得が復旧：' + (@($RecoveredSources | ForEach-Object { Get-CWSourceLabel $_ }) -join ', ')
             $body.Add([ordered]@{ type = 'Container'; style = 'good'; separator = $true; spacing = 'Medium'; items = @(New-CWTeamsText -Text $text -Bold) })
+        }
+        if ($FailedSources.Count -or $transientGroups.Count -or $RecoveredSources.Count) {
+            $body.Add((New-CWTeamsText -Text '再取得では復旧時点の状態を確認します。NVD は未確認の更新期間を検索し、Oracle は RSS に残る文書、ほかの取得元は公開中の一覧を読みます。停止中だけの Critical 評価や掲載は確認できない場合があります。' -Subtle))
         }
         if ($SourceHeldRunId) {
             $body.Add((New-CWTeamsText -Text ('実行 ' + $SourceHeldRunId + ' の結果（data\runs\' + $SourceHeldRunId + '\status.json）を読み取れないため、この回以降の取得元の警告・失敗・復旧は保留中です。読み取れるようになった後の通知で送ります。') -Subtle -Separator))
@@ -711,7 +713,15 @@ function Read-CWNotifyStartMarker {
 function Get-CWNotifyLedger {
     # Initialization callers hold .collector.lock. The marker persists even if
     # the changing ledger is lost. No delivery occurs in the Initializing phase.
-    param([string]$Directory, [switch]$Initialize, [string]$StartRunId, [DateTimeOffset]$NowUtc)
+    param([string]$Directory, [switch]$Initialize, [string]$StartRunId, [DateTimeOffset]$NowUtc, [switch]$ForDelivery)
+    # A concurrent collection may have published its archive before its source
+    # checkpoints. Delivery holds the collector lock here. Only collection can
+    # repair the journal, so leave both notification positions untouched.
+    if ($ForDelivery -and (Test-Path -LiteralPath (Join-Path $Directory 'pending-commit.json') -ErrorAction Stop)) {
+        $failure = [IO.IOException]::new('Teams notification deferred because pending-commit.json exists. The next collection must finish the interrupted commit before delivery.')
+        $failure.Data['CriticalWatchPendingCommit'] = $true
+        throw $failure
+    }
     $markerPath = Join-Path $Directory 'notify-start.json'
     $marker = Read-CWNotifyStartMarker $Directory
     if ($null -ne $marker -and $marker.Phase -eq 'Resetting') {
@@ -845,14 +855,14 @@ function Initialize-CWNotifyStart {
     # Saves, once, where notifications begin, before anything that can fail first: an
     # unreadable webhook or config, or another run that reaches Teams first. Runs from
     # StartRunId on then stay pending until they are sent.
-    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string]$StartRunId, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string]$StartRunId, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow, [switch]$ForDelivery)
     $directoryPath = [IO.Path]::GetFullPath($Directory)
     [void][IO.Directory]::CreateDirectory($directoryPath)
     $lock = $null
     try {
         try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { throw 'Another collector or review command is using this output directory.' }
-        return (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId $StartRunId -NowUtc $NowUtc).Created
+        return (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId $StartRunId -NowUtc $NowUtc -ForDelivery:$ForDelivery).Created
     }
     finally { if ($null -ne $lock) { $lock.Dispose() } }
 }
@@ -1031,7 +1041,7 @@ function Invoke-CWNotification {
     try {
         try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { throw 'Another collector or review command is using this output directory.' }
-        $state = (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId ([string]$Report.RunId) -NowUtc $NowUtc).State
+        $state = (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId ([string]$Report.RunId) -NowUtc $NowUtc -ForDelivery).State
         $runsPath = Join-Path $directoryPath 'runs'
         $currentRunId = [string]$Report.RunId
         $runIds = @(foreach ($folder in (Get-ChildItem -LiteralPath $runsPath -Directory -ErrorAction Stop)) {
@@ -1197,7 +1207,7 @@ function Invoke-CWConfiguredNotification {
         # Where notifications begin is saved before anything is reported, so this run stays
         # pending whatever fails next.
         $stage = 'NotifyState'
-        [void](Initialize-CWNotifyStart -Directory $Directory -StartRunId ([string]$Report.RunId))
+        [void](Initialize-CWNotifyStart -Directory $Directory -StartRunId ([string]$Report.RunId) -ForDelivery)
         $stage = 'WebhookRead'
         if ($null -ne $readFailure) { throw $readFailure }
         if ($null -eq $webhook) { return [pscustomobject]@{ Status = 'NotConfigured'; Items = 0; Shown = 0; Error = $null; SettingId = $null } }

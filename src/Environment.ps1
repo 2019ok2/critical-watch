@@ -1,19 +1,10 @@
 ﻿. (Join-Path $PSScriptRoot 'Http.ps1')
 
+. (Join-Path $PSScriptRoot 'Paths.ps1')
 . (Join-Path $PSScriptRoot 'CisaKev.ps1')
 . (Join-Path $PSScriptRoot 'Nvd.ps1')
 . (Join-Path $PSScriptRoot 'Alas.ps1')
 . (Join-Path $PSScriptRoot 'Oracle.ps1')
-
-function Resolve-CWEnvironmentOutputPath {
-    param([string]$Path)
-
-    $provider = $null
-    $drive = $null
-    $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
-    if ($provider.Name -ne 'FileSystem') { throw 'The output directory must be a filesystem path.' }
-    return [IO.Path]::GetFullPath($resolved)
-}
 
 function New-CWTaskArguments {
     param([string]$CollectorPath, [string]$OutputDirectory, [Parameter(Mandatory=$true)][string]$ScheduledTaskPath)

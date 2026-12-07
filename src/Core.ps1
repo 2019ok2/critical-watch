@@ -260,8 +260,12 @@ function Invoke-CriticalWatch {
             }
             $sourceState = ConvertTo-CWHashtable $state.Sources[$source]
             $isFirst = -not $sourceState.LastSuccessUtc
-            $sourceCutoff = [DateTimeOffset]::Parse($sourceState.BootstrapSinceUtc)
-            $since = $sourceCutoff
+            $since = [DateTimeOffset]::Parse($sourceState.BootstrapSinceUtc)
+            $emissionCutoff = $since
+            if ($isFirst -and $source -in @('AmazonLinux2023','CISAKEV')) {
+                # These sources publish calendar dates. Include the UTC day that overlaps the initial search.
+                $emissionCutoff = [DateTimeOffset]$since.UtcDateTime.Date
+            }
             if ($sourceState.LastSuccessUtc) {
                 $lastSuccess=[DateTimeOffset]::Parse($sourceState.LastSuccessUtc)
                 if ($lastSuccess -gt $NowUtc) { throw ('Source checkpoint is in the future: ' + $source + '. Check the system clock.') }
@@ -309,7 +313,7 @@ function Invoke-CriticalWatch {
                             if ($dateText) { $dates += [DateTimeOffset]::Parse([string]$dateText) }
                         }
                         # Keep undated candidates; never guess that an undated record is old.
-                        if ($dates.Count -gt 0 -and @($dates | Where-Object { $_ -ge $sourceCutoff }).Count -eq 0) { $emit = $false }
+                        if ($dates.Count -gt 0 -and @($dates | Where-Object { $_ -ge $emissionCutoff }).Count -eq 0) { $emit = $false }
                     }
                     $firstSeen = $NowUtc.ToString('o')
                     if ($known) { $firstSeen = $sourceState.Seen[$id].FirstSeenUtc }

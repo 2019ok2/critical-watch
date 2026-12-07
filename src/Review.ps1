@@ -51,9 +51,7 @@ function Get-CWChangeAssessment {
     }
     if ($before.MeetsThreshold -and -not $after.MeetsThreshold) { $reasons.Add('NoLongerMeetsThreshold') }
     $unknown=$false
-    foreach ($field in @('Title','Url','RecordType')) {
-        if ((Get-CWValueHash $before[$field]) -ne (Get-CWValueHash $after[$field])) { $unknown=$true }
-    }
+    $textFields=@('Title','Url','RecordType')
     if ((Get-CWValueHash $before.SourceDetails) -ne (Get-CWValueHash $after.SourceDetails)) {
         if ($before.SourceDetails -is [Collections.IDictionary] -and $after.SourceDetails -is [Collections.IDictionary]) {
             $keys=@(@($before.SourceDetails.Keys)+@($after.SourceDetails.Keys) | Sort-Object -Unique)
@@ -69,7 +67,18 @@ function Get-CWChangeAssessment {
                 }
             }
         }
+        elseif ($after.Source -eq 'AmazonLinux2023' -and $before.SourceDetails -is [string] -and $after.SourceDetails -is [string]) {
+            $reasons.Add('AffectedProductsChanged')
+            # ALAS builds the title from the advisory ID and its sorted package names.
+            $packageTitles=@(foreach ($record in @($before,$after)) {
+                if ($record.SourceDetails) { $record.RecordId + ' - ' + $record.SourceDetails } else { $record.RecordId }
+            })
+            if ($before.Title -ceq $packageTitles[0] -and $after.Title -ceq $packageTitles[1]) { $textFields=@('Url','RecordType') }
+        }
         else { $unknown=$true }
+    }
+    foreach ($field in $textFields) {
+        if ((Get-CWValueHash $before[$field]) -ne (Get-CWValueHash $after[$field])) { $unknown=$true }
     }
     if ($unknown -or $reasons.Count -eq 0) { $reasons.Add('ChangeContentUnconfirmed') }
     $kind='SubstantiveChange'

@@ -22,6 +22,7 @@ try {
     $installation = Join-Path $temporary 'installation with spaces'
     [IO.Directory]::CreateDirectory($installation) | Out-Null
     Copy-Item -LiteralPath (Join-Path $projectRoot 'Collect-Critical.ps1') -Destination $installation
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'Set-CriticalReview.ps1') -Destination $installation
     Copy-Item -LiteralPath (Join-Path $projectRoot 'src') -Destination $installation -Recurse
     Copy-Item -LiteralPath (Join-Path $projectRoot 'config') -Destination $installation -Recurse
     $collector = Join-Path $installation 'Collect-Critical.ps1'
@@ -31,10 +32,11 @@ try {
     $childOutput = (& $engine -NoLogo -NoProfile -NonInteractive -File $wrapper -CollectorPath $collector -OutputRoot $outputRoot -FixtureDirectory $fixtureDirectory 2>&1 | Out-String)
     $childExitCode = $LASTEXITCODE
     $summaryPath = Join-Path $outputRoot 'fixture-invocations.json'
-    Assert-EntryPoint (Test-Path -LiteralPath $summaryPath) ('The child process must finish both direct invocations. Exit=' + $childExitCode + '; output=' + $childOutput)
+    Assert-EntryPoint (Test-Path -LiteralPath $summaryPath) ('The child process must finish the direct invocations. Exit=' + $childExitCode + '; output=' + $childOutput)
     $parsedInvocations = Get-Content -Encoding UTF8 -Raw -LiteralPath $summaryPath | ConvertFrom-Json
     $invocations = @($parsedInvocations)
-    Assert-EntryPoint ($invocations.Count -eq 2) 'Both collections must run in the same disposable child process.'
+    Assert-EntryPoint ($invocations.Count -eq 3) 'Relative, explicit FileSystem, and default paths must all run in the same disposable child process.'
+    Assert-EntryPoint (@(Get-ChildItem -Force -LiteralPath (Join-Path $outputRoot 'native working directory')).Count -eq 0) 'Collection, notification and human review must never write to the unrelated process working directory.'
 
     $expected = [ordered]@{
         NVD = 'CVE-2026-91001'
@@ -44,6 +46,11 @@ try {
         CISAKEV = 'CVE-2026-91005'
     }
     foreach ($invocation in $invocations) {
+        Assert-EntryPoint ($invocation.ReviewExitCode -eq 0) 'Set-CriticalReview must accept the same path form used by the collector.'
+        $decision = Import-Csv -LiteralPath (Join-Path $invocation.OutputDirectory 'review-all.csv') | Where-Object Id -eq 'CVE-2026-91002'
+        Assert-EntryPoint ($decision.Note -eq 'Relative path test') 'The human decision must reach the requested collection ledger.'
+        $operations = @(Get-ChildItem -LiteralPath (Join-Path $invocation.OutputDirectory 'operations') -Filter '*.json' -File)
+        Assert-EntryPoint ($operations.Count -eq 1) 'The collector must record the operation in the same output directory.'
         $report = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'status.json') | ConvertFrom-Json
         $sourceErrors = $report.Sources | Select-Object Source, Status, Error | ConvertTo-Json -Depth 5 -Compress
         Assert-EntryPoint ($invocation.ExitCode -eq 0 -and $report.Status -eq 'Success') ('Normally invoking Collect-Critical.ps1 must succeed for every source. ' + $sourceErrors)
@@ -88,7 +95,7 @@ try {
         Assert-EntryPoint ((Get-Content -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'notify-state.json')) -notmatch 'fixture-signature') 'The webhook URL must not be written to the output directory.'
     }
     Assert-EntryPoint ($childExitCode -eq 0) ('The fixture wrapper must exit successfully. Output=' + $childOutput)
-    Write-Host 'PASS: entry point invoked twice in a clean child process; five real adapters, saved candidates, checkpoints and scope isolation'
+    Write-Host 'PASS: collector and review commands use relative, FileSystem and default paths, with five adapters and isolated calls'
 }
 finally {
     $env:POWERSHELL_TELEMETRY_OPTOUT = $previousTelemetry

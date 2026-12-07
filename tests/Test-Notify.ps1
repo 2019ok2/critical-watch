@@ -351,6 +351,7 @@ try {
     Write-NotifyRun $directory 'R07' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-92003' -CveIds 'CVE-2026-92003' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
     $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R07' @{ NVD = 'Success'; RedHat = 'Success' }) -Config $config -Send $send
     Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count - 1].Contains('取得が復旧') -and $sent[$sent.Count - 1].Contains('CVE-2026-92003') -and @($result.RecoveredSources) -contains 'RedHat') 'Recovery is sent together with new items.'
+    Assert-Notify ($sent[$sent.Count - 1].Contains('復旧時点') -and $sent[$sent.Count - 1].Contains('停止中だけ')) 'The recovery card must explain the limits of the recovered observation.'
 
     # Missing required fields must not invent a cursor or rewrite the old ledger.
     $oldDirectory = Join-Path $temp 'incompatible-notify'
@@ -504,6 +505,7 @@ try {
     $told = $sent[$sent.Count - 1]
     $expectedLine = 'NVD：' + (Format-CWLocalTime '2026-12-04T09:00:00Z') + ' の収集で失敗、' + (Format-CWLocalTime '2026-12-04T21:00:00Z') + ' の収集で復旧。synthetic NVD failure'
     Assert-Notify ($result.Status -eq 'Sent' -and $sent.Count -eq $sentBefore + 1 -and $told.Contains('一時的な取得失敗') -and $told.Contains($expectedLine)) ('A failure and its recovery before any post are told in one message. ' + $told)
+    Assert-Notify ($told.Contains('復旧時点') -and $told.Contains('停止中だけ')) 'A transient failure must not promise replay of withdrawn publications or intermediate ratings.'
     Assert-Notify (-not $told.Contains('取得失敗（この取得元') -and -not $told.Contains('取得が復旧') -and @($result.FailedSources).Count -eq 0 -and @($result.TransientFailures) -contains 'NVD') 'A recovered failure is neither a current failure nor the recovery of a told one.'
     $allAgain = New-NotifyReport 'V04' @{ NVD = 'Success'; RedHat = 'Success' } '2026-12-05T09:00:00Z'
     Write-NotifyRun $transientDirectory 'V04' @() $allAgain
@@ -524,6 +526,7 @@ try {
         $card = $sent[$sent.Count - 1]
         Assert-Notify ($result.Status -eq 'Sent' -and $card.Contains('CVE-2026-97101')) ('A new CVE is sent whatever the failure setting (' + $case.Name + ').')
         Assert-Notify ($card.Contains('synthetic NVD failure') -eq $case.Shown -and $card.Contains('取得失敗') -eq $case.Shown) ('The failure section follows NotifySourceFailures (' + $case.Name + ').')
+        Assert-Notify ($card.Contains('復旧時点') -eq $case.Shown) 'Explain recovery coverage on a failure card when source alerts are enabled.'
         $sentBefore = $sent.Count
         $again = New-NotifyReport 'W03' @{ NVD = 'Failed'; RedHat = 'Success' }
         Write-NotifyRun $caseDirectory 'W03' @() $again

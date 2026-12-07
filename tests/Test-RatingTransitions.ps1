@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
-foreach ($name in @('Core','Alas','Notify')) { . (Join-Path $PSScriptRoot ("../src/$name.ps1")) }
+foreach ($name in @('Core','Alas','Notify','Operations')) { . (Join-Path $PSScriptRoot ("../src/$name.ps1")) }
 
 function Assert-Rating($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
 
@@ -10,13 +10,15 @@ $base=[DateTimeOffset]'2026-12-03T00:00:00Z'
 $recordId='ALAS2023-2026-3540'
 $cve='CVE-2026-99362'
 $config=Get-CWNotifyDefaultConfig
-$wire=@{Calls=0;Reject=$false;Severity='Important';Updated='2026-12-02'}
+$wire=@{Calls=0;Reject=$false;Severity='Important';Updated='2026-12-02';Package='kernel';Title=$null}
 $send={ param($Json) $wire.Calls++; if ($wire.Reject) { throw 'simulated receiver failure' } }
 $fetch={ param($Since,$Until,$TrackedRecordIds)
-    Get-AlasCandidates -TrackedRecordIds $TrackedRecordIds -FetchText {
+    $batch = Get-AlasCandidates -TrackedRecordIds $TrackedRecordIds -FetchText {
         if ($wire.Severity -eq 'Broken') { return '<table><tr><td>incomplete' }
-        return ("<table><tbody><tr><td>2026-12-02</td><td>{0}</td><td><a href='/AL2023/{1}.html'>{1}</a></td><td>{2}</td><td>kernel</td><td>{3}</td></tr></tbody></table>" -f $wire.Updated,$recordId,$wire.Severity,$cve)
+        return ("<table><tbody><tr><td>2026-12-02</td><td>{0}</td><td><a href='/AL2023/{1}.html'>{1}</a></td><td>{2}</td><td>{4}</td><td>{3}</td></tr></tbody></table>" -f $wire.Updated,$recordId,$wire.Severity,$cve,$wire.Package)
     }
+    if ($wire.Title) { $batch.Items[0].Title = $wire.Title }
+    return $batch
 }
 function Invoke-RatingRun([int]$Hour) {
     Invoke-CriticalWatch -OutputDirectory $directory -SourceFetchers ([ordered]@{AmazonLinux2023=$fetch}) -NowUtc $base.AddHours($Hour)
@@ -59,6 +61,24 @@ try {
     Assert-Rating ($delivery.Status -eq 'Sent' -and $delivery.Items -eq 1) 'A later date-only edit must not cancel the pending escalation.'
     $again=Invoke-CWNotification $directory $metadata $config $send
     Assert-Rating ($again.Status -eq 'NothingToSend' -and $wire.Calls -eq 3) 'An acknowledged escalation must not be posted again.'
+
+    $wire.Package='kernel-tools'
+    $packageUpdate=Invoke-RatingRun 6
+    $event=(Read-RatingFile 'latest.json').Items[0]
+    $delivery=Invoke-CWNotification $directory $packageUpdate $config $send
+    $desktop=Get-CWOperationVulnerabilitySummary $directory $packageUpdate.RunId $config
+    Assert-Rating (($event.ChangeReasons -join ',') -eq 'AffectedProductsChanged' -and $event.ChangeKind -eq 'SubstantiveChange' -and $event.SourceDetails -ceq 'kernel-tools' -and $desktop.Count -eq 1 -and $delivery.Items -eq 1 -and $delivery.Status -eq 'Sent') 'A real ALAS package edit and its generated title must trigger product-change notices in Windows and Teams.'
+    Set-CWReview -Directory $directory -Id $cve -Status '確認済み' -Note 'checked packages' | Out-Null
+    $samePackage=Invoke-RatingRun 7
+    $delivery=Invoke-CWNotification $directory $samePackage $config $send
+    $review=(Read-RatingFile 'review-all.json').Items[0]
+    Assert-Rating ($samePackage.CandidateCount -eq 0 -and -not $review.NeedsReview -and $delivery.Status -eq 'NothingToSend') 'Existing string evidence must not reopen review or duplicate delivery on an unchanged run.'
+    $wire.Title='Reworded advisory title'
+    $titleUpdate=Invoke-RatingRun 8
+    $event=(Read-RatingFile 'latest.json').Items[0]
+    $delivery=Invoke-CWNotification $directory $titleUpdate $config $send
+    $desktop=Get-CWOperationVulnerabilitySummary $directory $titleUpdate.RunId $config
+    Assert-Rating (($event.ChangeReasons -join ',') -eq 'ChangeContentUnconfirmed' -and $desktop.Count -eq 0 -and $delivery.Status -eq 'NothingToSend') 'A title edit without a package change must remain review-only.'
 
     $scoreDirectory=Join-Path $directory 'scores'
     $metric=@{Version='3.1';Source='fixture';Score=8.9}
