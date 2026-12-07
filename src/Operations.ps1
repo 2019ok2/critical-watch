@@ -23,16 +23,14 @@ function Get-CWTeamsSettingId {
 }
 
 function New-CWOperationRecord {
-    param([string]$TaskPath, [int]$OperationsVersion, [DateTimeOffset]$StartedUtc = [DateTimeOffset]::UtcNow)
+    param([string]$TaskPath, [DateTimeOffset]$StartedUtc = [DateTimeOffset]::UtcNow)
     # A [string] parameter turns $null into '', so the stored path uses its own variable.
     $origin = 'Manual'
     $path = $null
-    $version = $null
     if (-not [string]::IsNullOrWhiteSpace($TaskPath)) { $origin = 'ScheduledTask'; $path = $TaskPath }
-    if ($OperationsVersion -gt 0) { $version = $OperationsVersion }
     return [ordered]@{
         SchemaVersion = 1; AttemptId = [guid]::NewGuid().ToString(); RunId = $null
-        TaskPath = $path; OperationsVersion = $version; Origin = $origin; RunAsSid = (Get-CWCurrentUserSid)
+        TaskPath = $path; Origin = $origin; RunAsSid = (Get-CWCurrentUserSid)
         StartedUtc = $StartedUtc.ToUniversalTime().ToString('o'); FinishedUtc = $null; Phase = 'Started'
         Sources = [ordered]@{}; CollectionStatus = $null; OutputStatus = $null; OutputFailures = @()
         TeamsStatus = $null; TeamsSettingId = $null; TeamsErrorCode = $null; PendingItems = $null
@@ -66,11 +64,8 @@ function Remove-CWOldOperations {
         $folder = Join-Path ([IO.Path]::GetFullPath($Directory)) 'operations'
         if (-not [IO.Directory]::Exists($folder)) { return }
         $limit = [DateTime]::UtcNow.AddDays(-$KeepDays)
-        foreach ($path in @($folder, (Join-Path $folder 'windows-retry'))) {
-            if (-not [IO.Directory]::Exists($path)) { continue }
-            foreach ($file in [IO.Directory]::GetFiles($path, '*.json')) {
-                if ([IO.File]::GetLastWriteTimeUtc($file) -lt $limit) { [IO.File]::Delete($file) }
-            }
+        foreach ($file in [IO.Directory]::GetFiles($folder, '*.json')) {
+            if ([IO.File]::GetLastWriteTimeUtc($file) -lt $limit) { [IO.File]::Delete($file) }
         }
     }
     catch { Write-Verbose ('Old operations records were not pruned: ' + $_.Exception.GetType().Name) }
@@ -108,108 +103,6 @@ function Set-CWOperationCollection {
     if ($Record.OutputFailures.Count -gt 0) { $Record.OutputStatus = 'Partial' }
 }
 
-function Get-CWOperationVulnerabilitySummary {
-    param([string]$Directory, [string]$RunId, $Config)
-    $items = @(Get-CWNotificationItems -Directory $Directory -RunIds @($RunId) -Config $Config)
-    if ($items.Count -eq 0) { return @{ Count = 0 } }
-    # The shared selection orders KEV entries first.
-    $example = $items[0]
-    $reason = if ($example.Sources -contains 'CISAKEV') { '悪用確認（CISA KEV）' }
-        elseif ($example.Critical) { 'Critical' }
-        else { 'CVSS ' + ([double]$example.MaxCvss).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
-    $label = if ($example.Label -match '^[a-zA-Z0-9_.:-]{1,80}$') { $example.Label } else { '勧告' }
-    $targets = @($example.Targets | Where-Object { $_ -match '^[\p{L}\p{N} ._()+-]{1,60}$' } | Select-Object -First 2)
-    $line = (@($label) + $targets + @($reason)) -join ' / '
-    return @{ Count = $items.Count; Example = $line }
-}
-
-function Read-CWOperationNoticeCorrection {
-    param([string]$Path, [Collections.IDictionary]$Record)
-    try { $text = [IO.File]::ReadAllText($Path) }
-    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
-    $value = ConvertTo-CWHashtable (ConvertFrom-CWJsonText $text)
-    if ($value -isnot [Collections.IDictionary] -or $value['SchemaVersion'] -ne 1 -or $value['AttemptId'] -cne $Record.AttemptId -or
-        $value['RunId'] -cne $Record.RunId -or $value['ConfigId'] -cne $Record.VulnerabilityNotice.ConfigId -or
-        ($value['Count'] -isnot [int] -and $value['Count'] -isnot [long]) -or $value['Count'] -lt 0 -or $value['Count'] -gt [int]::MaxValue -or
-        ($value['Count'] -gt 0 -and ($value['Example'] -isnot [string] -or [string]::IsNullOrWhiteSpace($value['Example']) -or
-        $value['Example'].Length -gt 256 -or $value['Example'] -match '[\x00-\x1f]'))) { throw 'Invalid Windows notification retry record.' }
-    return $value
-}
-
-function Repair-CWOperationVulnerabilityNotices {
-    param([string]$Directory, [string]$ConfigId, $Config, [DateTimeOffset]$SinceUtc)
-    $folder = Join-Path $Directory 'operations'
-    $corrections = Join-Path $folder 'windows-retry'
-    try { $files = [IO.Directory]::GetFiles($folder, '*.json') }
-    catch [IO.DirectoryNotFoundException] { return 0 }
-    $failures = 0
-    foreach ($file in $files) {
-        try {
-            try { $text = [IO.File]::ReadAllText($file) }
-            catch [IO.FileNotFoundException] { continue }
-            $old = ConvertTo-CWHashtable (ConvertFrom-CWJsonText $text)
-            if ($old -isnot [Collections.IDictionary] -or $old['Phase'] -ne 'Finished') { continue }
-            $failed = $old['VulnerabilityNotice']
-            if ($failed -isnot [Collections.IDictionary] -or $failed['Failed'] -ne $true) { continue }
-            if ($old['SchemaVersion'] -ne 1 -or -not $failed.Contains('ConfigId')) { throw 'Unsupported pending Windows notification record.' }
-            if ($failed['ConfigId'] -cne $ConfigId) { continue }
-            if ([DateTimeOffset]::Parse([string]$old['StartedUtc'], [Globalization.CultureInfo]::InvariantCulture) -lt $SinceUtc) { continue }
-            $name = [IO.Path]::GetFileName($file)
-            if (([string]$old['AttemptId'] + '.json') -cne $name -or $old['RunId'] -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$') { throw 'Invalid pending Windows notification identity.' }
-            $path = Join-Path $corrections $name
-            if ($null -ne (Read-CWOperationNoticeCorrection $path $old)) { continue }
-            $summary = Get-CWOperationVulnerabilitySummary $Directory $old.RunId $Config
-            $summary.SchemaVersion = 1
-            $summary.AttemptId = $old.AttemptId
-            $summary.RunId = $old.RunId
-            $summary.ConfigId = $ConfigId
-            [void][IO.Directory]::CreateDirectory($corrections)
-            $temp = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-            try {
-                [IO.File]::WriteAllText($temp, (ConvertTo-Json -InputObject $summary))
-                # A concurrent collector may have published this correction first.
-                try { [IO.File]::Move($temp, $path) }
-                catch [IO.IOException] { if ($null -eq (Read-CWOperationNoticeCorrection $path $old)) { throw } }
-            }
-            finally { [IO.File]::Delete($temp) }
-        }
-        catch { $failures++ }
-    }
-    return $failures
-}
-
-function Set-CWOperationVulnerabilityNotice {
-    param([Collections.IDictionary]$Record, $Report, [string]$Directory, [string]$ConfigPath)
-    $configId = $null
-    $config = $null
-    $Record.Remove('VulnerabilityNotice')
-    $Record.Remove('VulnerabilityRetryFailures')
-    try {
-        $key = if ($ConfigPath) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ConfigPath).ToUpperInvariant() } else { 'built-in defaults' }
-        $configId = Get-CWOperationFingerprint $key
-        $config = Read-CWNotifyConfig -Path $ConfigPath
-        if ($Report.CandidateCount -gt 0) {
-            $summary = Get-CWOperationVulnerabilitySummary $Directory $Report.RunId $config
-            if ($summary['Count'] -gt 0) { $Record.VulnerabilityNotice = $summary }
-        }
-    }
-    catch {
-        $Record.VulnerabilityNotice = @{ Failed = $true; ConfigId = $configId }
-        Write-Warning ('Windows通知の対象を判定できませんでした。通知設定と実行レポートを確認してください。' + $_.Exception.GetType().Name)
-    }
-    if ($null -ne $config) {
-        try {
-            $since = ([DateTimeOffset]$Record.StartedUtc).AddDays(-90)
-            $retryFailures = Repair-CWOperationVulnerabilityNotices $Directory $configId $config $since
-        }
-        catch { $retryFailures = 1 }
-        if ($retryFailures -gt 0) {
-            $Record.VulnerabilityRetryFailures = $retryFailures
-            Write-Warning ('過去のWindows通知を再判定できませんでした。実行記録と candidates.json を確認してください（' + $retryFailures + '件）。')
-        }
-    }
-}
-
 function Get-CWTeamsErrorCode {
     param([string]$Message)
     if ($Message -match 'HTTP (\d{3})') { return ('HTTP' + $Matches[1]) }
@@ -245,14 +138,13 @@ function Set-CWOperationNotificationError {
     $stage = [string]$ErrorRecord.Exception.Data['CriticalWatchStage']
     if (-not $stage) { $stage = 'Notify' }
     $Record.TeamsStatus = 'Failed'
-    # The setting is known once the webhook was read, so a fix of the config alone can be
-    # proven by a later post to the same webhook.
+    # The setting is known once the webhook was read, so a later post to the same
+    # webhook can prove the fix.
     $setting = [string]$ErrorRecord.Exception.Data['CriticalWatchSettingId']
     if ($setting) { $Record.TeamsSettingId = $setting }
     $Record.ErrorStage = $stage
     $Record.ErrorCode = switch ($stage) {
         'WebhookRead' { 'WebhookUnreadable' }
-        'NotifyConfig' { 'InvalidConfig' }
         'NotifyState' {
             if ($ErrorRecord.Exception.Data['CriticalWatchPendingCommit'] -eq $true) { 'PendingCollectionCommit' }
             else { 'NotifyStateUnavailable' }
@@ -272,8 +164,6 @@ function Complete-CWOperation {
         if (@($Record.OutputFailures).Count -gt 0) { $Record.ErrorStage = 'Output'; $Record.ErrorCode = 'RefreshFailed' }
         elseif ($failedSources.Count -gt 0) { $Record.ErrorStage = 'Source'; $Record.ErrorCode = 'SourceFailed' }
         elseif (@($Record.RecordFailures).Count -gt 0) { $Record.ErrorStage = 'Record'; $Record.ErrorCode = 'StartNotSaved' }
-        elseif ($Record['VulnerabilityNotice'] -and $Record.VulnerabilityNotice['Failed']) { $Record.ErrorStage = 'WindowsNotify'; $Record.ErrorCode = 'SelectionFailed' }
-        elseif ($Record['VulnerabilityRetryFailures'] -gt 0) { $Record.ErrorStage = 'WindowsNotify'; $Record.ErrorCode = 'RetryFailed' }
     }
     if (-not $Record.OutputStatus) { $Record.OutputStatus = 'NotReached' }
     if (-not $Record.TeamsStatus) { $Record.TeamsStatus = 'NotReached' }

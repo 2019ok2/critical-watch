@@ -13,7 +13,7 @@ function New-CWTaskArguments {
     $escapedCollector = $CollectorPath -replace '(\\+)$', '$1$1'
     $escapedOutput = $OutputDirectory -replace '(\\+)$', '$1$1'
     # A task path never ends with a backslash, so it needs no escaping.
-    return ('-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}" -ScheduledTaskPath "{2}" -OperationsVersion 1' -f $escapedCollector,$escapedOutput,$ScheduledTaskPath)
+    return ('-NoProfile -NonInteractive -File "{0}" -OutputDirectory "{1}" -ScheduledTaskPath "{2}"' -f $escapedCollector,$escapedOutput,$ScheduledTaskPath)
 }
 
 function Format-CWTaskStartBoundary {
@@ -142,7 +142,6 @@ function Get-CWTaskAssessment {
         Status = 'UnsupportedPlatform'; RequirementMet = $false; State = $null
         UserId = $null; LogonType = $null; RunLevel = $null
         Settings = $null; Triggers = @(); Actions = @(); Issues = @(); LastRunVerified = $false
-        OperationsVersion = $null
     }
     if (-not $WindowsPlatform) { return $assessment }
     if ($null -eq $Task) {
@@ -201,7 +200,7 @@ function Get-CWTaskAssessment {
             Execute = $execute
             WorkingDirectory = $workingDirectory
             CollectorPath = $null; OutputDirectory = $null
-            ScheduledTaskPath = $null; OperationsVersion = $null
+            ScheduledTaskPath = $null
         }
     })
     if ($assessment.Actions.Count -ne 1) { $issues.Add('ExpectedSingleAction') }
@@ -214,16 +213,13 @@ function Get-CWTaskAssessment {
 
         $arguments = $Task.Actions[0].PSObject.Properties['Arguments']
         # Only report the expected path arguments. Other text may contain secrets.
-        if ($arguments -and $arguments.Value -match '^\s*-NoProfile\s+-NonInteractive\s+-File\s+"([^"]+)"\s+-OutputDirectory\s+"([^"]+)"\s+-ScheduledTaskPath\s+"([^"]+)"\s+-OperationsVersion\s+([0-9]+)\s*$') {
+        if ($arguments -and $arguments.Value -match '^\s*-NoProfile\s+-NonInteractive\s+-File\s+"([^"]+)"\s+-OutputDirectory\s+"([^"]+)"\s+-ScheduledTaskPath\s+"([^"]+)"\s*$') {
             $action.CollectorPath = $Matches[1]
             $action.OutputDirectory = $Matches[2] -replace '(\\\\)+$', '\'
             $action.ScheduledTaskPath = $Matches[3]
-            $action.OperationsVersion = [int]$Matches[4]
             if ($action.CollectorPath -ine $CollectorPath) { $issues.Add('WrongCollectorPath') }
             if ($action.OutputDirectory.TrimEnd('\') -ine $OutputDirectory.TrimEnd('\')) { $issues.Add('WrongOutputDirectory') }
             if ($Matches[2] -match '(?<!\\)\\(?:\\\\)*$') { $issues.Add('UnexpectedActionArguments') }
-            if ($action.OperationsVersion -ne 1) { $issues.Add('UnsupportedOperationsVersion') }
-            else { $assessment.OperationsVersion = 1 }
             $pathProperty = $Task.PSObject.Properties['TaskPath']
             $nameProperty = $Task.PSObject.Properties['TaskName']
             if ($pathProperty -and $nameProperty -and ([string]$pathProperty.Value + [string]$nameProperty.Value) -ine $action.ScheduledTaskPath) {

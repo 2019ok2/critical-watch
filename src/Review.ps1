@@ -100,7 +100,7 @@ function Read-CWReviewState {
         throw 'Invalid review-state.json. Preserve it; do not reset human decisions automatically.'
     }
     foreach ($stored in $state.Records.Values) {
-        if ($stored['Fingerprint'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $stored.Contains('LegacyEvidence')) {
+        if ($stored['Fingerprint'] -cnotmatch '^v2:[a-f0-9]{64}$') {
             throw 'Unsupported evidence fingerprint in review-state.json. Preserve the file for recovery.'
         }
         Assert-CWStoredEvidence $stored['Record'] 'SourceDetails' 'review-state.json'
@@ -362,16 +362,58 @@ function Set-CWReview {
     finally { if ($null -ne $lock) { $lock.Dispose() } }
 }
 
+function Test-CWNoticeText {
+    param($Value, [int]$MaxLength)
+    return ($Value -is [string] -and -not [string]::IsNullOrWhiteSpace($Value) -and $Value.Length -le $MaxLength -and $Value -notmatch '[\x00-\x1f\x7f]')
+}
+
+function Assert-CWRunNotices {
+    # runs/<id>/notices.json is the notification decision saved with the collection.
+    # Teams and the Windows monitor deliver it; neither decides again. It is written
+    # once, inside the commit journal, and never changed afterwards.
+    param($Notices, [string]$RunId)
+    $fail = { param($What) throw ('Invalid notices.json for ' + $RunId + ': ' + $What) }
+    if ($Notices -isnot [Collections.IDictionary] -or $Notices['SchemaVersion'] -ne 1) { & $fail 'unsupported version' }
+    if ($Notices['RunId'] -isnot [string] -or $Notices.RunId -cne $RunId) { & $fail 'run id' }
+    $instant = [DateTimeOffset]::MinValue
+    if (-not [DateTimeOffset]::TryParse([string]$Notices['StartedAt'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$instant)) { & $fail 'start time' }
+    $items = $Notices['Items']
+    if ($items -isnot [array]) { & $fail 'items' }
+    foreach ($item in $items) {
+        if ($item -isnot [Collections.IDictionary] -or -not (Test-CWNoticeText $item['Key'] 300) -or -not (Test-CWNoticeText $item['Label'] 300) -or
+            $item['Critical'] -isnot [bool] -or $item['CveLevelCritical'] -isnot [bool] -or $item['Title'] -isnot [string] -or $item['RecordType'] -isnot [string]) { & $fail 'item fields' }
+        $score = $item['MaxCvss']
+        if ($null -ne $score -and $score -isnot [double] -and $score -isnot [decimal] -and $score -isnot [int] -and $score -isnot [long]) { & $fail 'item score' }
+        foreach ($name in @('Targets','Sources','Changes','CveIds')) {
+            if ($item[$name] -isnot [array]) { & $fail ('item ' + $name) }
+            foreach ($entry in $item[$name]) { if (-not (Test-CWNoticeText $entry 300)) { & $fail ('item ' + $name) } }
+        }
+        if ($item['Links'] -isnot [array]) { & $fail 'item links' }
+        foreach ($link in $item.Links) {
+            if ($link -isnot [Collections.IDictionary] -or -not (Test-CWNoticeText $link['Source'] 64) -or [string]$link['Url'] -notmatch '^https://') { & $fail 'item link' }
+        }
+    }
+    $summary = $Notices['Summary']
+    if ($summary -isnot [Collections.IDictionary] -or ($summary['Count'] -isnot [int] -and $summary['Count'] -isnot [long]) -or $summary.Count -ne $items.Count) { & $fail 'summary count' }
+    if ($summary.Count -eq 0) { if ($summary.Contains('Example')) { & $fail 'summary example' } }
+    elseif (-not (Test-CWNoticeText $summary['Example'] 256)) { & $fail 'summary example' }
+}
+
 function Repair-CWPendingCommit {
     param([string]$Directory)
     $path=Join-Path $Directory 'pending-commit.json'
     if (-not (Test-Path -LiteralPath $path)) { return $false }
     $pending=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
-    if ($pending -isnot [Collections.IDictionary] -or $pending['SchemaVersion'] -ne 1 -or $pending['RunId'] -notmatch '^[A-Za-z0-9-]+$' -or
+    # The journal carries the run's notification decision. A collector that cannot
+    # write it must leave the journal alone rather than commit without it.
+    if ($pending -isnot [Collections.IDictionary] -or $pending['SchemaVersion'] -ne 2 -or $pending['RunId'] -notmatch '^[A-Za-z0-9-]+$' -or
+        $pending['NoticesText'] -isnot [string] -or
         $pending['JsonText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.JsonText) -or
         $pending['CsvText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.CsvText) -or $pending['Report'] -isnot [Collections.IDictionary]) {
         throw 'Invalid or unsupported pending-commit.json. Preserve the file for recovery.'
     }
+    $noticesText=$pending.NoticesText
+    Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $noticesText)) $pending.RunId
     Assert-CWCheckpointState $pending['State'] 'pending-commit.json'
     Assert-CWRunPayload $pending['Payload'] $pending.RunId
     $runDirectory=Join-Path (Join-Path $Directory 'runs') $pending.RunId
@@ -405,10 +447,16 @@ function Repair-CWPendingCommit {
     if ((Test-Path -LiteralPath $archiveCsv) -and -not [string]::Equals([IO.File]::ReadAllText($archiveCsv),$csvText,[StringComparison]::Ordinal)) {
         throw ('Existing candidates.csv conflicts with pending-commit.json for '+$pending.RunId)
     }
+    $archiveNotices=Join-Path $runDirectory 'notices.json'
+    if ((Test-Path -LiteralPath $archiveNotices) -and
+        -not [string]::Equals([IO.File]::ReadAllText($archiveNotices),$noticesText,[StringComparison]::Ordinal)) {
+        throw ('Existing notices.json conflicts with pending-commit.json for '+$pending.RunId)
+    }
     $review=Read-CWReviewState -Directory $Directory
     [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
     if (-not (Test-Path -LiteralPath $archiveJson)) { Write-CWAtomicText $archiveJson $jsonText }
     if (-not (Test-Path -LiteralPath $archiveCsv)) { Write-CWAtomicText $archiveCsv $csvText -Bom }
+    if (-not (Test-Path -LiteralPath $archiveNotices)) { Write-CWAtomicText $archiveNotices $noticesText }
     Import-CWReviewRuns -Directory $Directory -State $review
     Write-CWAtomicText (Join-Path $Directory 'review-state.json') (ConvertTo-Json -InputObject $review -Depth 100)
     Write-CWAtomicText (Join-Path $Directory 'state.json') (ConvertTo-Json -InputObject $pending.State -Depth 100)

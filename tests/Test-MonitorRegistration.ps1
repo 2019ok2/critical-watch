@@ -161,7 +161,7 @@ try {
         $operations = New-FakeWorld
         $script:world.Collector = @{Status='Present'}
         function ConvertTo-CWMonitorTaskObservation { param($Snapshot,$Config) return $taskObservation }
-        $taskObservation = @{Enabled=$true; OperationsVersion=1; LogonType='Interactive'; CollectorIsMonitorUser=$false}
+        $taskObservation = @{Enabled=$true; LogonType='Interactive'; CollectorIsMonitorUser=$false; Issues=@()}
         $notes = @(Get-CWMonitorRegistrationNotes $plan $operations)
         Assert-Registration (@($notes | Where-Object { $_ -like '*同一*確認でき*未実行*判定*' }).Count -eq 1) 'Explain that an interactive collector with another or unresolved account cannot establish a missed slot.'
         $taskObservation.CollectorIsMonitorUser=$true

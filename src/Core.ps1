@@ -1,5 +1,7 @@
 ﻿. (Join-Path $PSScriptRoot 'Review.ps1')
 . (Join-Path $PSScriptRoot 'Http.ps1')
+# Every commit saves the run's notification decision (New-CWRunNotices).
+. (Join-Path $PSScriptRoot 'Notify.ps1')
 
 function ConvertTo-CWHashtable {
     param($Value)
@@ -221,7 +223,10 @@ function Invoke-CriticalWatch {
         [Parameter(Mandatory=$true)][System.Collections.IDictionary]$SourceFetchers,
         [DateTimeOffset]$NowUtc=[DateTimeOffset]::UtcNow,
         [ValidateRange(1,3650)][int]$InitialLookbackDays=1,
-        [ValidateRange(0,168)][int]$OverlapHours=2
+        [ValidateRange(0,168)][int]$OverlapHours=2,
+        # The validated notification config. The run's notification decision
+        # (runs/<id>/notices.json) is part of the commit; deliverers only read it.
+        [Parameter(Mandatory=$true)]$NoticeConfig
     )
     $ErrorActionPreference = 'Stop'
     if ($SourceFetchers.Count -eq 0) { throw 'At least one source is required.' }
@@ -409,16 +414,24 @@ function Invoke-CriticalWatch {
         $payload = [ordered]@{SchemaVersion=2;EvidenceVersion=2;RunId=$runId;ObservedAt=$NowUtc.ToString('o');Status=$runStatus;Items=@($candidates.ToArray());ObservedRecords=@($observedRecords.ToArray())}
         $json = ConvertTo-Json -InputObject $payload -Depth 100
         $csv = Get-CWCsvText -Items $candidates.ToArray()
+        $stateText = ConvertTo-Json -InputObject $state -Depth 100
+        # The notification decision is made once, from exactly what this commit saves.
+        # A failure stops the collection before any checkpoint moves, so the next run
+        # collects the same period and decides again.
+        $notices = New-CWRunNotices -RunId $runId -StartedAt $NowUtc -Config $NoticeConfig -PayloadText $json -StateText $stateText
+        $noticesText = ConvertTo-Json -InputObject $notices -Depth 10
+        Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $noticesText)) $runId
         # Prepare an atomic recovery journal before publishing evidence or checkpoints.
-        $pending=@{SchemaVersion=1;RunId=$runId;State=$state;Payload=$payload;JsonText=$json;CsvText=$csv;Report=$report}
+        $pending=@{SchemaVersion=2;RunId=$runId;State=$state;Payload=$payload;JsonText=$json;CsvText=$csv;NoticesText=$noticesText;Report=$report}
         Write-CWAtomicText (Join-Path $directory 'pending-commit.json') (ConvertTo-Json -InputObject $pending -Depth 100)
         # Immutable run output is available before advancing checkpoints.
         Write-CWAtomicText (Join-Path $runDirectory 'candidates.json') $json
         Write-CWAtomicText (Join-Path $runDirectory 'candidates.csv') $csv -Bom
+        Write-CWAtomicText (Join-Path $runDirectory 'notices.json') $noticesText
         # Review evidence is committed before checkpoints; repeated history replay is idempotent.
         Import-CWReviewRuns -Directory $directory -State $reviewState
         Write-CWAtomicText (Join-Path $directory 'review-state.json') (ConvertTo-Json -InputObject $reviewState -Depth 100)
-        Write-CWAtomicText $statePath (ConvertTo-Json -InputObject $state -Depth 100)
+        Write-CWAtomicText $statePath $stateText
         $refreshErrors = New-Object 'Collections.Generic.List[string]'
         $reviewViews=Write-CWReviewViews -Directory $directory -State $reviewState
         $report.ReviewTotalCount=$reviewViews.Total

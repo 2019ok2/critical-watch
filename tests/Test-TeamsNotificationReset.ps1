@@ -5,6 +5,8 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'src/Core.ps1')
 . (Join-Path $root 'src/Notify.ps1')
 . (Join-Path $root 'src/Operations.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 $resetScript = Join-Path $root 'Reset-CriticalTeamsNotification.ps1'
 function Assert-Reset($condition, $message) { if (-not $condition) { throw ('FAIL: ' + $message) } }
 Assert-Reset (Test-Path -LiteralPath $resetScript -PathType Leaf) 'The explicit lost-ledger recovery command is available.'

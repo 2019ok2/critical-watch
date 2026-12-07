@@ -1,6 +1,8 @@
 ﻿# Batch monitor. Decides failures and recoveries of the scheduled collection from facts
 # gathered elsewhere: the task configuration, scheduler evidence and the operations
-# records in <output>\operations. Get-CWMonitorTransitions is pure; it never reads the
+# records in <output>\operations. CVE notifications are the decisions each collection
+# saved in <output>\runs\<id>\notices.json; the monitor only delivers them, once per run
+# (Processed 'Vulnerabilities|<run id>'). Get-CWMonitorTransitions is pure; it never reads the
 # clock, files or the scheduler, and never shows a notification. Invoke-CWBatchMonitor
 # saves the outcome and the planned notifications before handing anything to Windows.
 
@@ -69,17 +71,17 @@ function Get-CWMonitorInputDefaults {
     param([ValidateSet('Config', 'Observation', 'Task', 'Record')][string]$Kind)
     switch ($Kind) {
         'Config' { return @{ SettingId = $null; TaskPath = $null; CollectorPath = $null; OutputDirectory = $null; TeamsRequired = $false; MonitorStartUtc = $null; ReceiverSid = $null } }
-        'Observation' { return @{ Task = $null; Records = @(); RecordsStatus = 'Error'; LaunchEvidence = @(); CorruptRecords = @(); HeldRecords = @() } }
+        'Observation' { return @{ Task = $null; Records = @(); RecordsStatus = 'Error'; LaunchEvidence = @(); CorruptRecords = @(); HeldRecords = @(); Notices = @(); NoticesStatus = 'Ok'; CorruptNotices = @() } }
         'Task' {
             return @{
                 Status = 'Error'; ErrorCode = $null; Enabled = $false; Running = $false; LogonType = $null; CollectorIsMonitorUser = $false
-                StartBoundaryUtc = $null; IntervalMinutes = 0; ScheduledTaskPath = $null; OperationsVersion = $null; OutputDirectory = $null
+                StartBoundaryUtc = $null; IntervalMinutes = 0; ScheduledTaskPath = $null; OutputDirectory = $null
                 LastRunUtc = $null; LastTaskResult = $null; Issues = @()
             }
         }
         'Record' {
             return @{
-                SchemaVersion = $null; AttemptId = $null; RunId = $null; TaskPath = $null; OperationsVersion = $null; Origin = $null; RunAsSid = $null
+                SchemaVersion = $null; AttemptId = $null; RunId = $null; TaskPath = $null; Origin = $null; RunAsSid = $null
                 StartedUtc = $null; FinishedUtc = $null; Phase = $null; Sources = @{}; CollectionStatus = $null; OutputStatus = $null; OutputFailures = @()
                 TeamsStatus = $null; TeamsSettingId = $null; TeamsErrorCode = $null; PendingItems = $null; ErrorStage = $null; ErrorCode = $null; ExitCode = $null
                 RecordFailures = @()
@@ -267,10 +269,6 @@ function Get-CWMonitorRecordEffects {
         $effects.Add((New-CWMonitorEffect -Kind 'CollectionAborted' -Target 'Collector' -Type 'Open' -Detail $detail -CountKey $id))
     }
     else {
-        $notice = $Record['VulnerabilityNotice']
-        # An unresolvable config path has no identity to use for retry.
-        $selectionEffect = if ($null -ne $notice -and $notice['Failed'] -and -not $notice['ConfigId']) { 'Open' } else { 'Close' }
-        $effects.Add((New-CWMonitorEffect -Kind 'VulnerabilitySelectionFailed' -Target 'Windows' -Type $selectionEffect -Detail $base -CountKey $id))
         $effects.Add((New-CWMonitorEffect -Kind 'CollectionAborted' -Target 'Collector' -Type 'Close' -Detail $base))
         $sources = $Record.Sources
         if ($sources -is [Collections.IDictionary]) {
@@ -735,22 +733,21 @@ function Get-CWMonitorTransitions {
             $enabled = [bool]$task.Enabled
             if ($enabled) { Close-CWMonitorEpisode $context 'TaskDisabled' $taskPath $now $null }
             else { Open-CWMonitorEpisode $context 'TaskDisabled' $taskPath $now @{ TaskPath = $taskPath } $null }
-            $versioned = [int]$task.OperationsVersion -eq 1
-            if ($versioned) { Close-CWMonitorEpisode $context 'TaskOutdated' $taskPath $now $null }
-            else { Open-CWMonitorEpisode $context 'TaskOutdated' $taskPath $now @{ TaskPath = $taskPath } $null }
+            # A task whose arguments are not the registered form has no task path here and
+            # is reported by its issues (UnexpectedActionArguments).
             $reasons = @($task.Issues | Where-Object { $_ })
-            if ($versioned -and [string]$task.ScheduledTaskPath -ine $taskPath) { $reasons += 'WrongScheduledTaskPath' }
+            if ($task.ScheduledTaskPath -and [string]$task.ScheduledTaskPath -ine $taskPath) { $reasons += 'WrongScheduledTaskPath' }
             if ($task.OutputDirectory -and ([string]$task.OutputDirectory).TrimEnd('\') -ine ([string]$Config.OutputDirectory).TrimEnd('\')) { $reasons += 'WrongOutputDirectory' }
             if ($null -eq (ConvertTo-CWMonitorTime $task.StartBoundaryUtc) -or [int]$task.IntervalMinutes -le 0) { $reasons += 'UnsupportedTrigger' }
             $reasons = @($reasons | Sort-Object -Unique)
             if ($reasons.Count -gt 0) { Open-CWMonitorEpisode $context 'TaskMismatch' $taskPath $now @{ TaskPath = $taskPath; Reasons = $reasons } $null }
             else { Close-CWMonitorEpisode $context 'TaskMismatch' $taskPath $now $null }
-            $scheduleUsable = $enabled -and $versioned -and $reasons.Count -eq 0
+            $scheduleUsable = $enabled -and $reasons.Count -eq 0
         }
         'Missing' {
             Close-CWMonitorEpisode $context 'MonitorUnavailable' 'TaskAccess' $now $null
             Close-CWMonitorEpisode $context 'MonitorUnavailable' 'TaskQuery' $now $null
-            foreach ($kind in @('TaskDisabled', 'TaskOutdated', 'TaskMismatch')) { Close-CWMonitorEpisode $context $kind $taskPath $now $null -Silent }
+            foreach ($kind in @('TaskDisabled', 'TaskMismatch')) { Close-CWMonitorEpisode $context $kind $taskPath $now $null -Silent }
             Open-CWMonitorEpisode $context 'TaskMissing' $taskPath $now @{ TaskPath = $taskPath } $null
         }
         'AccessDenied' { Open-CWMonitorEpisode $context 'MonitorUnavailable' 'TaskAccess' $now @{ TaskPath = $taskPath } $null }
@@ -771,6 +768,13 @@ function Get-CWMonitorTransitions {
     $corrupt = @($Observation.CorruptRecords | Where-Object { $_ })
     if ($corrupt.Count -gt 0) { Open-CWMonitorEpisode $context 'MonitorUnavailable' 'Records' $now @{ Files = $corrupt.Count } $null }
     elseif ($recordsOk) { Close-CWMonitorEpisode $context 'MonitorUnavailable' 'Records' $now $null }
+    # The saved notification decisions (runs\<id>\notices.json). One that cannot be
+    # read is retried at every check and never counted as delivered.
+    $damagedNotices = @($Observation.CorruptNotices | Where-Object { $_ })
+    if ([string]$Observation.NoticesStatus -ne 'Ok' -or $damagedNotices.Count -gt 0) {
+        Open-CWMonitorEpisode $context 'MonitorUnavailable' 'Notices' $now @{ Status = [string]$Observation.NoticesStatus; Runs = $damagedNotices.Count } $null
+    }
+    else { Close-CWMonitorEpisode $context 'MonitorUnavailable' 'Notices' $now $null }
     # Readable records are applied; judgments that rest on a record being absent wait
     # while a file that may hold it cannot be read, and are made once it can.
     $held = @(Get-CWMonitorHeldRecords $Observation)
@@ -778,36 +782,11 @@ function Get-CWMonitorTransitions {
 
     $scheduled = @()
     if ($recordsOk) {
-        $pendingPrefix = 'PendingWindowsSelection|'
-        $failedSelections = @(Get-CWMonitoredNoticeRecords $Config $Observation $now | Where-Object {
-            $_['VulnerabilityNotice'] -and $_.VulnerabilityNotice['Failed'] -and $_.VulnerabilityNotice['ConfigId']
-        } | Sort-Object { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks })
-        foreach ($failed in $failedSelections) {
-            $key = $pendingPrefix + $failed.AttemptId
-            if ($failed['VulnerabilityNoticeCorrection']) { $state.Processed.Remove($key); continue }
-            if (-not $state.Processed.ContainsKey($key)) {
-                $at = ConvertTo-CWMonitorTime $failed.StartedUtc
-                Open-CWMonitorEpisode $context 'VulnerabilitySelectionPending' 'Windows' $at @{ StartedUtc = $failed.StartedUtc } ([string]$failed.AttemptId)
-                $state.Processed[$key] = $at.ToString('o')
-            }
-        }
-        $episode = Find-CWOpenEpisode $context 'VulnerabilitySelectionPending' 'Windows'
-        $pendingKeys = @($state.Processed.Keys | Where-Object { $_.StartsWith($pendingPrefix) })
-        foreach ($key in $pendingKeys) {
-            if ((ConvertTo-CWMonitorTime $state.Processed[$key]) -lt $now.AddDays(-95)) {
-                $state.Processed.Remove($key)
-                if ($episode) { $episode.SelectionEvidenceExpired = $true }
-            }
-        }
-        if ($held.Count -eq 0 -and @($pendingKeys | Where-Object { $state.Processed.ContainsKey($_) }).Count -eq 0) {
-            $outcome = if ($episode -and $episode['SelectionEvidenceExpired']) { 'SelectionEvidenceExpired' } else { $null }
-            Close-CWMonitorEpisode $context 'VulnerabilitySelectionPending' 'Windows' $now $null -Outcome $outcome
-        }
         $oldest = $now.AddDays(-95)
         $recordDefaults = Get-CWMonitorInputDefaults 'Record'
         $scheduled = @($Observation.Records | Where-Object { $_ -is [Collections.IDictionary] } | ForEach-Object { Add-CWMonitorDefaults $_ $recordDefaults } | Where-Object {
             [string]$_.Origin -eq 'ScheduledTask' -and [string]$_.TaskPath -ieq $taskPath -and
-            [int]$_.OperationsVersion -eq 1 -and $null -ne (ConvertTo-CWMonitorTime $_.StartedUtc) -and (ConvertTo-CWMonitorTime $_.StartedUtc) -ge $oldest
+            $null -ne (ConvertTo-CWMonitorTime $_.StartedUtc) -and (ConvertTo-CWMonitorTime $_.StartedUtc) -ge $oldest
         } | Sort-Object @{ Expression = { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks } })
         # Records are applied in the order the runs started, so the state after one late
         # reading (after an absence) is the state five-minute checks would have reached.
@@ -928,6 +907,10 @@ function Get-CWMonitorTransitions {
     }
     foreach ($name in @('Processed', 'LaunchesSeen')) {
         foreach ($key in @($state[$name].Keys)) {
+            # A run's CVE notice stays acknowledged for as long as its run is kept:
+            # runs are read back to the monitor's start, so a forgotten key would
+            # deliver it again. Each run adds one short key.
+            if ($name -eq 'Processed' -and $key.StartsWith('Vulnerabilities|')) { continue }
             $seen = ConvertTo-CWMonitorTime $state[$name][$key]
             if (($null -eq $seen -or $seen -lt $now.AddDays(-120)) -and $key -notin $latestWarning.Values) { $state[$name].Remove($key) }
         }
@@ -958,14 +941,11 @@ function Get-CWMonitorEpisodeLabel {
         'SourceFailed' { return ('取得失敗（' + (Get-CWMonitorSourceLabel $Target) + '）') }
         'OutputFailed' { return ('一覧ファイルの更新失敗（' + $Target + '）') }
         'OperationWriteFailed' { return '収集の実行記録を保存できません' }
-        'VulnerabilitySelectionFailed' { return 'Windows通知の対象を判定できません' }
-        'VulnerabilitySelectionPending' { return 'Windows通知の対象を再判定待ち' }
         'CollectionAborted' { return '収集の中断' }
         'RunInterrupted' { return '収集が完了していない' }
         'MissedRun' { return '定期収集が始まっていない' }
         'TaskMissing' { return '収集タスクが見つからない' }
         'TaskDisabled' { return '収集タスクが無効' }
-        'TaskOutdated' { return '収集タスク更新待ち' }
         'TaskMismatch' { return '収集タスクの設定が監視と不一致' }
         'MonitorUnavailable' {
             $reason = switch ($Target) {
@@ -974,6 +954,7 @@ function Get-CWMonitorEpisodeLabel {
                 'OutputAccess' { '実行記録を読み取る権限がない' }
                 'OutputRead' { '実行記録を読み取れない' }
                 'Records' { '実行記録の破損' }
+                'Notices' { '脆弱性の通知内容を読み取れない' }
                 'Ledger' { '監視台帳の破損' }
                 default { $Target }
             }
@@ -988,7 +969,6 @@ function Get-CWMonitorOutcomeLabel {
     param([string]$Outcome)
     switch ($Outcome) {
         'SettingChanged' { return '送信先変更・元の送信先の疎通は未確認' }
-        'SelectionEvidenceExpired' { return '実行記録の保存期間が過ぎたため配信未確認' }
         default { return '' }
     }
 }
@@ -1013,7 +993,6 @@ function Get-CWMonitorOpenedText {
             $head = ''
             if ($detail.CollectionCompleted) { $head = (Format-CWMonitorTime $detail.StartedUtc) + 'の収集は完了しました。' }
             switch ([string]$detail.ErrorStage) {
-                'NotifyConfig' { return ($head + '通知設定を読み込めず、Teamsへ送信できませんでした。') }
                 'WebhookRead' { return ($head + '保存したWebhookを読み取れず、Teamsへ送信できませんでした。') }
                 'NotifyState' {
                     if ($detail['ErrorCode'] -eq 'PendingCollectionCommit') { return ($head + 'pending-commit.json が残っていたため Teams への送信を保留しました。次回の収集で保存を完了して再試行します。') }
@@ -1028,9 +1007,12 @@ function Get-CWMonitorOpenedText {
         'SourceFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で取得できませんでした。次回も取得を試み、復旧時点で公開されている状態を確認します。') }
         'OutputFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で ' + $Transition.Target + ' を更新できませんでした。') }
         'OperationWriteFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で開始記録を保存できませんでした。operations フォルダーの空き容量と書き込み権限を確認してください。') }
-        'VulnerabilitySelectionFailed' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集でWindows通知の対象を判定できませんでした。通知設定と実行レポートを確認してください。') }
-        'VulnerabilitySelectionPending' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集で通知対象を判定できませんでした。同じ通知設定で次回収集すると再判定します。') }
-        'CollectionAborted' { return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集が中断しました。前回の結果を今回の結果として扱わないでください。') }
+        'CollectionAborted' {
+            if ([string]$detail['ErrorCode'] -eq 'InvalidNotifyConfig') {
+                return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集は、通知設定を読み取れないため取得前に中止しました。設定を直すと、次の収集が同じ期間から取得します。')
+            }
+            return ((Format-CWMonitorTime $detail.StartedUtc) + 'の収集が中断しました。前回の結果を今回の結果として扱わないでください。')
+        }
         'RunInterrupted' {
             if ([string]$detail.Reason -eq 'NoRecord') { return ((Format-CWMonitorTime $detail.StartedUtc) + 'に起動した収集が、記録を残さずに終了しました。') }
             return ((Format-CWMonitorTime $detail.StartedUtc) + 'に始まった収集の最終記録がありません。')
@@ -1042,9 +1024,11 @@ function Get-CWMonitorOpenedText {
         }
         'TaskMissing' { return ('収集タスク ' + $Transition.Target + ' が見つかりません。') }
         'TaskDisabled' { return ('収集タスク ' + $Transition.Target + ' が無効です。有効にするまで定期収集は行われません。') }
-        'TaskOutdated' { return '収集タスクが運用記録に対応していません。Register-CriticalTask.ps1 で登録し直すと監視できます。' }
-        'TaskMismatch' { return '収集タスクの設定が監視の設定と一致しないため、定期実行を判定できません。' }
-        'MonitorUnavailable' { return ($at + ' から障害の有無を判定できません。') }
+        'TaskMismatch' { return '収集タスクの設定が監視の設定と一致しないため、定期実行を判定できません。Register-CriticalTask.ps1 で登録し直してください。' }
+        'MonitorUnavailable' {
+            if ([string]$Transition.Target -eq 'Notices') { return ($at + ' から、保存された脆弱性の通知内容（runs\<実行ID>\notices.json）を読み取れないため、その回の Windows 通知を届けられません。読み取れるようになると届けます。') }
+            return ($at + ' から障害の有無を判定できません。')
+        }
         default { return $at }
     }
 }
@@ -1149,10 +1133,6 @@ function New-CWMonitorAlerts {
             $title = 'Critical Watch — Teams送信先の変更'
             $line += ' は、新しい送信先への送信成功で解消しました。元の送信先に届くかは確認していません。'
         }
-        elseif (@($resolved | Where-Object { $_['Outcome'] -eq 'SelectionEvidenceExpired' }).Count -gt 0) {
-            $title = 'Critical Watch — Windows通知の再判定期限を超過'
-            $line += '。期限が過ぎた実行の配信は確認できません。'
-        }
         $alerts.Add((New-CWMonitorAlert -Kind 'Resolved' -Title $title -Lines @($line, $footer) -Transitions $resolved -NowUtc $NowUtc))
     }
     return @($alerts.ToArray())
@@ -1247,25 +1227,59 @@ function Invoke-CWCorruptMonitorLedger {
     return [pscustomobject]@{ Status = 'LedgerCorrupt'; Alerts = @($alert); Delivered = $delivered }
 }
 
-function Get-CWMonitoredNoticeRecords {
+function Get-CWMonitoredRunRecords {
+    # Finished records, since monitoring began, that carry a notice of their own.
     param($Config, $Observation, [DateTimeOffset]$NowUtc)
     if ($Observation['RecordsStatus'] -ne 'Ok') { return }
     $since = ConvertTo-CWMonitorTime $Config['MonitorStartUtc']
     if ($null -eq $since) { return }
     foreach ($record in @($Observation['Records'])) {
         if ($record -isnot [Collections.IDictionary] -or $record['Phase'] -ne 'Finished') { continue }
-        if (-not $record['RunId'] -or (-not $record['VulnerabilityNotice'] -and -not $record['SourceWarnings'] -and $record['ErrorCode'] -ne 'PendingCollectionCommit')) { continue }
+        if (-not $record['RunId'] -or (-not $record['SourceWarnings'] -and $record['ErrorCode'] -ne 'PendingCollectionCommit')) { continue }
         $started = ConvertTo-CWMonitorTime $record['StartedUtc']
         if ($null -eq $started -or $started -lt $since -or $started -lt $NowUtc.AddDays(-95)) { continue }
         $manual = $record['Origin'] -eq 'Manual' -and -not $record['TaskPath']
-        $scheduled = $record['Origin'] -eq 'ScheduledTask' -and $record['TaskPath'] -ieq $Config.TaskPath -and $record['OperationsVersion'] -eq 1
+        $scheduled = $record['Origin'] -eq 'ScheduledTask' -and $record['TaskPath'] -ieq $Config.TaskPath
         if ($manual -or $scheduled) { $record }
     }
 }
 
+function New-CWMonitorVulnerabilityAlerts {
+    # One notification per run's saved CVE decision. Many at once (a long absence or
+    # a lost monitor ledger) become one summary, so a resend never floods the screen.
+    param($Config, $State, [object[]]$Due, [DateTimeOffset]$NowUtc)
+    $due = @($Due | Where-Object { $null -ne $_ } | Sort-Object { [string]$_.RunId })
+    foreach ($entry in $due) { $State.Processed['Vulnerabilities|' + $entry.RunId] = $NowUtc.ToString('o') }
+    $announce = @($due | Where-Object { $_.Count -gt 0 })
+    $timeOf = { param($Entry) (ConvertTo-CWMonitorTime $Entry.StartedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm') }
+    if ($announce.Count -le 3) {
+        foreach ($entry in $announce) {
+            $alert = Get-CWMonitorOutboxDefaults
+            $alert.NotificationId = 'n' + (Get-CWMonitorHash ([string]$Config.SettingId + '|Vulnerabilities|' + $entry.RunId))
+            $alert.Kind = 'Vulnerabilities'
+            $alert.CreatedUtc = $NowUtc.ToString('o')
+            $alert.Title = 'Critical Watch — 脆弱性情報 ' + $entry.Count + '件'
+            $alert.Lines = @([string]$entry.Example, ((& $timeOf $entry) + ' の収集：runs\' + $entry.RunId + '\candidates.csv'))
+            $alert
+        }
+        return
+    }
+    $total = 0
+    foreach ($entry in $announce) { $total += [int]$entry.Count }
+    $first = $announce[0]
+    $latest = $announce[$announce.Count - 1]
+    $alert = Get-CWMonitorOutboxDefaults
+    $alert.NotificationId = 'n' + (Get-CWMonitorHash ([string]$Config.SettingId + '|Vulnerabilities|' + (@($announce | ForEach-Object { $_.RunId }) -join ',')))
+    $alert.Kind = 'Vulnerabilities'
+    $alert.CreatedUtc = $NowUtc.ToString('o')
+    $alert.Title = 'Critical Watch — 脆弱性情報 ' + $total + '件（' + $announce.Count + '回の収集）'
+    $alert.Lines = @(('最新：' + [string]$latest.Example), ((& $timeOf $first) + '～' + (& $timeOf $latest) + ' の収集：各回の runs\<実行ID>\candidates.csv'))
+    $alert
+}
+
 function New-CWMonitorCollectionAlerts {
     param($Config, $State, $Observation, [DateTimeOffset]$NowUtc)
-    $records = @(Get-CWMonitoredNoticeRecords $Config $Observation $NowUtc | Sort-Object { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks })
+    $records = @(Get-CWMonitoredRunRecords $Config $Observation $NowUtc | Sort-Object { (ConvertTo-CWMonitorTime $_.StartedUtc).UtcTicks })
     foreach ($record in $records) {
         $runId = [string]$record['RunId']
         $at = (ConvertTo-CWMonitorTime $record.StartedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
@@ -1300,39 +1314,18 @@ function New-CWMonitorCollectionAlerts {
                 $alert
             }
         }
-        $notice = $record['VulnerabilityNotice']
-        if (-not $notice) { continue }
-        $correction = $record['VulnerabilityNoticeCorrection']
-        $key = 'Vulnerabilities|' + $runId
-        if ($correction) {
-            if ($correction['Count'] -eq 0) { continue }
-            $title = 'Critical Watch — 過去の収集を再判定：脆弱性 ' + $correction['Count'] + '件'
-            $line = [string]$correction['Example']
-        }
-        elseif ($notice['Failed']) {
-            if ($notice['ConfigId'] -or $record['Origin'] -eq 'ScheduledTask') { continue }
-            # A warning cannot acknowledge this run's later CVE notification.
-            if ($State.Processed.ContainsKey($key)) { continue }
-            $key = 'VulnerabilitySelectionFailure|' + $runId
-            $title = 'Critical Watch — 脆弱性の通知対象を判定できません'
-            $line = '収集の通知設定を確認してください。'
-        }
-        else {
-            $count = 0
-            if (-not [int]::TryParse([string]$notice['Count'], [ref]$count) -or $count -le 0) { continue }
-            $title = 'Critical Watch — 脆弱性情報 ' + $count + '件'
-            $line = [string]$notice['Example']
-        }
-        if ($State.Processed.ContainsKey($key)) { continue }
-        $alert = Get-CWMonitorOutboxDefaults
-        $alert.NotificationId = 'n' + (Get-CWMonitorHash ([string]$Config.SettingId + '|' + $key))
-        $alert.Kind = 'Vulnerabilities'
-        $alert.CreatedUtc = $NowUtc.ToString('o')
-        $alert.Title = $title
-        $alert.Lines = @($line, ($at + ' の収集：runs\' + $runId + '\candidates.csv'))
-        $State.Processed[$key] = $NowUtc.ToString('o')
-        $alert
     }
+    # Each run's decision saved with its collection (runs\<id>\notices.json), from
+    # every run in the output directory since monitoring began, scheduled or manual.
+    $since = ConvertTo-CWMonitorTime $Config['MonitorStartUtc']
+    $due = New-Object 'Collections.Generic.List[object]'
+    foreach ($notice in @($Observation['Notices'])) {
+        if ($notice -isnot [Collections.IDictionary] -or $State.Processed.ContainsKey('Vulnerabilities|' + $notice.RunId)) { continue }
+        $started = ConvertTo-CWMonitorTime $notice['StartedUtc']
+        if ($null -eq $since -or $null -eq $started -or $started -lt $since) { continue }
+        $due.Add($notice)
+    }
+    New-CWMonitorVulnerabilityAlerts -Config $Config -State $State -Due $due.ToArray() -NowUtc $NowUtc
 }
 
 function Invoke-CWBatchMonitor {
@@ -1436,16 +1429,7 @@ function Test-CWMonitorOperationRecord {
                 $summary.Example -match '[\x00-\x1f\x7f]') { return $false }
         }
     }
-    if (-not $Record.Contains('VulnerabilityNotice')) { return $true }
-    $notice = $Record.VulnerabilityNotice
-    if ($notice -isnot [Collections.IDictionary] -or $Record.Phase -ne 'Finished' -or
-        [string]::IsNullOrWhiteSpace($Record['RunId'])) { return $false }
-    if ($notice.Contains('Failed')) {
-        if (-not $notice.Contains('ConfigId') -or ($null -ne $notice['ConfigId'] -and ($notice['ConfigId'] -isnot [string] -or $notice['ConfigId'] -cnotmatch '^sha256:[a-f0-9]{16}$'))) { return $false }
-        return ($notice['Failed'] -is [bool] -and $notice['Failed'] -and -not $notice.Contains('Count') -and -not $notice.Contains('Example'))
-    }
-    return (($notice['Count'] -is [int] -or $notice['Count'] -is [long]) -and $notice['Count'] -gt 0 -and $notice['Count'] -le [int]::MaxValue -and
-        $notice['Example'] -is [string] -and -not [string]::IsNullOrWhiteSpace($notice.Example) -and $notice.Example.Length -le 256 -and $notice.Example -notmatch '[\x00-\x1f]')
+    return $true
 }
 
 function Read-CWOperationRecords {
@@ -1484,17 +1468,7 @@ function Read-CWOperationRecords {
         try { $record = ConvertTo-CWHashtable (ConvertFrom-CWJsonText $text) } catch { $record = $null }
         $valid = $false
         if ($record -is [Collections.IDictionary]) {
-            $record.Remove('VulnerabilityNoticeCorrection')
             try { $valid = Test-CWMonitorOperationRecord $record $name }
-            catch { $valid = $false }
-        }
-        if ($valid -and $record['VulnerabilityNotice'] -and $record.VulnerabilityNotice['Failed'] -and $record.VulnerabilityNotice['ConfigId']) {
-            $correctionPath = Join-Path (Join-Path $folder 'windows-retry') $name
-            try {
-                $correction = Read-CWOperationNoticeCorrection $correctionPath $record
-                if ($correction) { $record.VulnerabilityNoticeCorrection = $correction }
-            }
-            catch [UnauthorizedAccessException] { $result.Status = 'AccessDenied'; return $result }
             catch { $valid = $false }
         }
         if ($valid) { $records.Add($record) }
@@ -1568,14 +1542,69 @@ function ConvertTo-CWMonitorTaskObservation {
         LogonType = [string]$task.Principal.LogonType
         CollectorIsMonitorUser = [bool]($collectorSid -and $collectorSid -eq [string]$Config.ReceiverSid)
         StartBoundaryUtc = $startBoundary; IntervalMinutes = $intervalMinutes
-        ScheduledTaskPath = $scheduledTaskPath; OperationsVersion = $assessment.OperationsVersion; OutputDirectory = $outputDirectory
+        ScheduledTaskPath = $scheduledTaskPath; OutputDirectory = $outputDirectory
         LastRunUtc = $Snapshot.LastRunUtc; LastTaskResult = $Snapshot.LastTaskResult
         Issues = @($assessment.Issues | Where-Object { $_ -notin @('TaskDisabled', 'WrongScheduledTaskPath') })
     }
 }
 
+function Get-CWRunIdTime {
+    # Run ids begin with their UTC start (yyyyMMddTHHmmssfffZ).
+    param([string]$RunId)
+    if ($RunId -notmatch '^(\d{8}T\d{9}Z)-') { return $null }
+    $parsed = [DateTimeOffset]::MinValue
+    if ([DateTimeOffset]::TryParseExact($Matches[1], 'yyyyMMdd\THHmmssfff\Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$parsed)) { return $parsed.ToUniversalTime() }
+    return $null
+}
+
+function Read-CWRunNoticeFiles {
+    # The saved notification decisions of runs started since SinceUtc that the monitor
+    # has not acknowledged yet (Known). A run without notices.json is still being saved
+    # while it has no status.json (written after the decision), and damaged once it has.
+    param([Parameter(Mandatory = $true)][string]$OutputDirectory, $SinceUtc, [Collections.IDictionary]$Known)
+    $result = @{ Status = 'Ok'; Notices = @(); Corrupt = @() }
+    try { $folders = [IO.Directory]::GetDirectories((Join-Path $OutputDirectory 'runs')) }
+    catch {
+        $failure = $_.Exception.GetBaseException()
+        if ($failure -is [IO.DirectoryNotFoundException]) { return $result }
+        if ($failure -is [UnauthorizedAccessException]) { $result.Status = 'AccessDenied' } else { $result.Status = 'Error' }
+        return $result
+    }
+    $since = ConvertTo-CWMonitorTime $SinceUtc
+    $notices = New-Object 'Collections.Generic.List[object]'
+    $corrupt = New-Object 'Collections.Generic.List[string]'
+    foreach ($folder in @($folders | Sort-Object)) {
+        $runId = [IO.Path]::GetFileName($folder)
+        if ($null -ne $Known -and $Known.Contains('Vulnerabilities|' + $runId)) { continue }
+        $started = Get-CWRunIdTime $runId
+        if ($null -eq $started -or ($null -ne $since -and $started -lt $since)) { continue }
+        $path = Join-Path $folder 'notices.json'
+        $statusPath = Join-Path $folder 'status.json'
+        try {
+            if (-not [IO.File]::Exists($path)) {
+                if (-not [IO.File]::Exists($statusPath)) { continue }
+                # The decision is written before the status; both may have just appeared.
+                if (-not [IO.File]::Exists($path)) { $corrupt.Add($runId); continue }
+            }
+            $value = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
+            Assert-CWRunNotices $value $runId
+            $notices.Add(@{ RunId = $runId; StartedUtc = [string]$value.StartedAt; Count = [int]$value.Summary.Count; Example = [string]$value.Summary['Example'] })
+        }
+        catch {
+            $failure = $_.Exception.GetBaseException()
+            if ($failure -is [UnauthorizedAccessException]) { $result.Status = 'AccessDenied'; return $result }
+            # A file being written or replaced right now is read at the next check.
+            if ($failure -is [IO.FileNotFoundException] -or ($failure -is [IO.IOException] -and ($failure.HResult -band 0xffff) -in @(32, 33))) { continue }
+            $corrupt.Add($runId)
+        }
+    }
+    $result.Notices = @($notices.ToArray())
+    $result.Corrupt = @($corrupt.ToArray())
+    return $result
+}
+
 function Get-CWMonitorObservation {
-    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Config, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Config, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow, [Collections.IDictionary]$State)
     # The scheduler is read before the records: a run that ends in between then
     # already shows its final record.
     $snapshot = Get-CWScheduledTaskSnapshot -TaskPath ([string]$Config.TaskPath)
@@ -1583,7 +1612,13 @@ function Get-CWMonitorObservation {
     $evidence = @()
     if ($task.Status -eq 'Present') { $evidence = @(Get-CWTaskLaunchEvidence -TaskPath ([string]$Config.TaskPath) -SinceUtc $NowUtc.AddDays(-14)) }
     $records = Read-CWOperationRecords -OutputDirectory ([string]$Config.OutputDirectory)
-    return @{ Task = $task; LaunchEvidence = $evidence; RecordsStatus = $records.Status; Records = $records.Records; CorruptRecords = $records.Corrupt; HeldRecords = $records.Held }
+    $known = $null
+    if ($null -ne $State -and $State['Processed'] -is [Collections.IDictionary]) { $known = $State.Processed }
+    $notices = Read-CWRunNoticeFiles -OutputDirectory ([string]$Config.OutputDirectory) -SinceUtc $Config['MonitorStartUtc'] -Known $known
+    return @{
+        Task = $task; LaunchEvidence = $evidence; RecordsStatus = $records.Status; Records = $records.Records; CorruptRecords = $records.Corrupt; HeldRecords = $records.Held
+        Notices = $notices.Notices; NoticesStatus = $notices.Status; CorruptNotices = $notices.Corrupt
+    }
 }
 
 function Read-CWMonitorConfig {

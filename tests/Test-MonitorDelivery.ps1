@@ -27,7 +27,7 @@ function New-DeliveryRecord {
     # A finished scheduled run that started at $Started and ended one minute later.
     param([string]$Id, [string]$Started, [hashtable]$Overrides = @{})
     $record = @{
-        SchemaVersion = 1; AttemptId = $Id; RunId = ('run-' + $Id); TaskPath = '\CriticalWatch'; OperationsVersion = 1; Origin = 'ScheduledTask'
+        SchemaVersion = 1; AttemptId = $Id; RunId = ('run-' + $Id); TaskPath = '\CriticalWatch'; Origin = 'ScheduledTask'
         RunAsSid = 'S-1-5-21-1000'; StartedUtc = $Started; FinishedUtc = ([DateTimeOffset]$Started).AddMinutes(1).ToString('o'); Phase = 'Finished'
         Sources = @{ NVD = 'Success'; RedHat = 'Success'; AmazonLinux2023 = 'Success'; OracleMySQL = 'Success' }
         CollectionStatus = 'Success'; OutputStatus = 'Success'; OutputFailures = @(); TeamsStatus = 'Sent'; TeamsSettingId = 'sha256:00112233aabbccdd'; TeamsErrorCode = $null; PendingItems = 0
@@ -41,7 +41,7 @@ function Reset-DeliveryFeed {
     $script:feed = @{
         Task = @{
             Status = 'Present'; Enabled = $true; Running = $false; LogonType = 'Password'; CollectorIsMonitorUser = $true
-            StartBoundaryUtc = '2026-12-05T09:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'; OperationsVersion = 1
+            StartBoundaryUtc = '2026-12-05T09:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'
             OutputDirectory = 'C:\Critical Watch\data'; LastRunUtc = $null; LastTaskResult = $null; Issues = @()
         }
         Records = New-Object 'Collections.Generic.List[object]'
@@ -59,6 +59,16 @@ $gather = {
     param($Config, $State)
     $script:gatherCount++
     return @{ Task = $script:feed.Task; Records = @($script:feed.Records.ToArray()); RecordsStatus = 'Ok'; LaunchEvidence = @(); CorruptRecords = @() }
+}
+# The real reader of saved decisions (runs\<id>\notices.json) on top of the fake feed.
+$gatherNotices = {
+    param($Config, $State)
+    $observation = & $script:gather $Config $State
+    $known = $null
+    if ($null -ne $State -and $State['Processed'] -is [Collections.IDictionary]) { $known = $State.Processed }
+    $notices = Read-CWRunNoticeFiles -OutputDirectory ([string]$Config.OutputDirectory) -SinceUtc $Config['MonitorStartUtc'] -Known $known
+    $observation.Notices = $notices.Notices; $observation.NoticesStatus = $notices.Status; $observation.CorruptNotices = $notices.Corrupt
+    return $observation
 }
 $deliver = {
     param($Alert)
@@ -82,120 +92,91 @@ function Get-DeliveryEpisodeIds {
     return (@((Read-DeliveryLedger $Directory).State.Episodes | ForEach-Object { [string]$_.EpisodeId } | Sort-Object) -join ',')
 }
 
-function Write-DeliveryCandidates {
-    param([string]$Directory, [string]$RunId, $Event)
-    $runDir = Join-Path $Directory ('runs/' + $RunId)
-    [void][IO.Directory]::CreateDirectory($runDir)
-    Write-CWAtomicText (Join-Path $runDir 'candidates.json') (ConvertTo-Json @{ SchemaVersion=2; EvidenceVersion=2; RunId=$RunId; Items=@($Event) } -Depth 6)
+function Invoke-NoticeCheck {
+    param([string]$Directory, [hashtable]$Config, [string]$At)
+    return (Invoke-CWBatchMonitor -Directory $Directory -Config $Config -Gather $gatherNotices -Deliver $deliver -NowUtc ([DateTimeOffset]$At))
+}
+
+function Write-DeliveryRun {
+    # A run as the collector commits it: its decision (notices.json) with Count watched
+    # KEV items, then, unless it is still being saved, status.json.
+    param([string]$Output, [string]$RunId, [int]$Count, [switch]$Saving)
+    $folder = Join-Path (Join-Path $Output 'runs') $RunId
+    [void][IO.Directory]::CreateDirectory($folder)
+    $items = @(for ($index = 1; $index -le $Count; $index++) {
+        $cve = 'CVE-2026-9' + $index.ToString('0000')
+        [ordered]@{ Key = $cve; Label = $cve; RecordType = 'CVE'; Title = 'fixture'; MaxCvss = $null; Critical = $false; CveLevelCritical = $false
+            Targets = @('MySQL'); Sources = @('CISAKEV'); Changes = @('新規'); CveIds = @($cve); Links = @() }
+    })
+    $notices = [ordered]@{ SchemaVersion = 1; RunId = $RunId; StartedAt = (Get-CWRunIdTime $RunId).ToString('o'); Summary = (Get-CWNoticeSummary $items); Items = $items }
+    Write-CWAtomicText (Join-Path $folder 'notices.json') (ConvertTo-Json -InputObject $notices -Depth 10)
+    if (-not $Saving) { Write-CWAtomicText (Join-Path $folder 'status.json') (ConvertTo-Json -InputObject @{ RunId = $RunId }) }
+}
+
+function Get-NoticeEpisode {
+    param([string]$Directory)
+    return @((Read-DeliveryLedger $Directory).State.Episodes | Where-Object { $_.Kind -eq 'MonitorUnavailable' -and $_.Target -eq 'Notices' })
 }
 
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('cw monitor delivery ' + [guid]::NewGuid().ToString('N'))
 try {
-    # A failed manual selection is retried on a later collection even if that
-    # collection has no candidates. Keep the historical result and notice identity.
-    $archive = Join-Path $temporary 'selection retry'
-    $configFile = Join-Path $archive 'notify.json'
-    [void][IO.Directory]::CreateDirectory($archive)
-    Write-CWAtomicText (Join-Path $archive 'state.json') (ConvertTo-Json @{ SchemaVersion=2; Sources=@{} })
-    Write-CWAtomicText $configFile 'invalid'
-    $original = New-DeliveryRecord 'pending' '2026-12-05T09:00:00Z' @{ Origin='Manual'; TaskPath=$null; OperationsVersion=$null }
-    $oldReport = [pscustomobject]@{ RunId=$original.RunId; CandidateCount=1 }
-    Set-CWOperationVulnerabilityNotice $original $oldReport $archive $configFile
-    Write-CWOperation $archive $original
-    $oldPath = Join-Path $archive 'operations/pending.json'
-    $unchanged = [IO.File]::ReadAllText($oldPath)
-    $fresh = New-DeliveryRecord 'fresh' '2026-12-05T09:08:00Z'
-    $freshReport = [pscustomobject]@{ RunId=$fresh.RunId; CandidateCount=0 }
-    Write-CWAtomicText $configFile '{"Scope":"All"}'
-    $otherConfig = Join-Path $archive 'another.json'
-    Write-CWAtomicText $otherConfig '{"Scope":"All"}'
-    Set-CWOperationVulnerabilityNotice $fresh $freshReport $archive $otherConfig
-    Assert-Delivery (-not $fresh['VulnerabilityRetryFailures']) 'A different selection config must not consume a failed run.'
-    Set-CWOperationVulnerabilityNotice $fresh $freshReport $archive $configFile
-    Assert-Delivery ($fresh['VulnerabilityRetryFailures'] -eq 1) 'An inaccessible candidate archive must remain pending even with zero fresh events.'
-    $event = @{ Source='NVD'; RecordId='CVE-2026-12345'; CveIds=@('CVE-2026-12345'); RecordType='CVE'; SeverityScope='CVE'; Severity='Critical'; MaxCvss=9.5;
-        ChangeType='Updated'; ChangeReasons=@('BecameCritical'); NeedsReview=$true; MeetsThreshold=$true; Products=@('MySQL'); ObservationStatus='Observed' }
-    $monitor = Join-Path $temporary 'historical notice'
-    $config = New-DeliveryConfig
+    # Each run's saved decision (runs\<id>\notices.json) is shown once, from every run in
+    # the output directory since monitoring began: scheduled or manual, Teams on or off.
+    $output = Join-Path $temporary 'notices output'
+    $directory = Join-Path $temporary 'notices monitor'
+    $config = New-DeliveryConfig @{ OutputDirectory = $output }
     Reset-DeliveryFeed
-    $script:feed.Records.Add($original)
-    $warning = Invoke-DeliveryCheck $monitor $config '2026-12-05T09:05:00Z'
-    Assert-Delivery ($warning.Delivered -eq 1) 'An unfinished selection is reported once before repair.'
-    $script:feed.Records.Clear()
-    $notObserved = Invoke-DeliveryCheck $monitor $config '2026-12-05T09:06:00Z'
-    Assert-Delivery ($notObserved.Delivered -eq 0) 'A temporarily absent operation does not prove a pending selection was repaired.'
-    $downgrade = New-DeliveryRecord 'downgrade' '2026-12-05T09:06:00Z'
-    $quiet = $event.Clone()
-    $quiet.MeetsThreshold = $false
-    $quiet.Severity = 'Medium'
-    $quiet.MaxCvss = 6.3
-    Write-DeliveryCandidates $archive $downgrade.RunId $quiet
-    Set-CWOperationVulnerabilityNotice $downgrade @{RunId=$downgrade.RunId; CandidateCount=1} $archive $configFile
-    Assert-Delivery (-not $downgrade['VulnerabilityNotice']) 'A downgraded event is not promoted as a new critical item.'
-    $newer = New-DeliveryRecord 'newer' '2026-12-05T09:08:00Z'
-    Write-DeliveryCandidates $archive $newer.RunId $event
-    Set-CWOperationVulnerabilityNotice $newer @{RunId=$newer.RunId; CandidateCount=1} $archive $configFile
-    Assert-Delivery ($newer.VulnerabilityNotice.Count -eq 1 -and $newer.VulnerabilityRetryFailures -eq 1) 'A newly re-escalated CVE must survive the independent retry failure.'
-    $script:feed.Records.Add($newer)
-    $script:feed.Records.Add($original)
-    $script:feed.Records.Add($downgrade)
-    $current = Invoke-DeliveryCheck $monitor $config '2026-12-05T09:10:00Z'
-    Assert-Delivery ($current.Delivered -eq 1 -and $current.Alerts[0].Kind -eq 'Vulnerabilities' -and $current.Alerts[0].Lines[1] -like '*run-newer*') 'Deliver the latest escalation while the earlier archive remains pending.'
-    Write-DeliveryCandidates $archive $original.RunId $event
-    $next = New-DeliveryRecord 'next' '2026-12-05T09:10:00Z'
-    Set-CWOperationVulnerabilityNotice $next $freshReport $archive $configFile
-    $corrected = (Read-CWOperationRecords $archive).Records[0]
-    $script:feed.Records.Clear()
-    $script:feed.Records.Add($corrected)
-    $script:feed.Records.Add($newer)
-    $retry = Invoke-DeliveryCheck $monitor $config '2026-12-05T09:12:00Z'
-    $historical = @($retry.Alerts | Where-Object Kind -eq 'Vulnerabilities')
-    Assert-Delivery ($historical.Count -eq 1 -and $historical[0].Title -like '*過去*' -and $historical[0].Lines[0] -like '*CVE-2026-12345*') 'A corrected older escalation gets its own explicitly historical CVE notice.'
-    Assert-Delivery ([IO.File]::ReadAllText($oldPath) -ceq $unchanged) 'Retry must preserve the original operation and exit status.'
-    Set-CWOperationVulnerabilityNotice $next $freshReport $archive $configFile
-    Assert-Delivery ((Invoke-DeliveryCheck $monitor $config '2026-12-05T09:17:00Z').Delivered -eq 0) 'Polling and repeating a repaired run must not resend it.'
-    $quietRecord = New-DeliveryRecord 'quietPending' '2026-12-05T09:18:00Z' @{ VulnerabilityNotice=$original.VulnerabilityNotice }
-    Write-CWOperation $archive $quietRecord
-    Write-DeliveryCandidates $archive $quietRecord.RunId $quiet
-    Set-CWOperationVulnerabilityNotice $next $freshReport $archive $configFile
-    $quietResult = @((Read-CWOperationRecords $archive).Records | Where-Object AttemptId -eq 'quietPending')[0]
-    Assert-Delivery ($quietResult.VulnerabilityNoticeCorrection['Count'] -eq 0) 'A repaired run with no actionable item must be explicitly settled.'
-    $script:feed.Records.Add($quietResult)
-    Assert-Delivery ((Invoke-DeliveryCheck $monitor $config '2026-12-05T09:20:00Z').Delivered -eq 0) 'An empty historical selection does not emit a CVE notification.'
-    $correctionPath = Join-Path $archive 'operations/windows-retry/pending.json'
-    Write-CWAtomicText $correctionPath '{"SchemaVersion":1,"RunId":"different"}'
-    $damagedRead = Read-CWOperationRecords $archive
-    Assert-Delivery ($damagedRead.Corrupt -contains 'pending.json') 'A mismatched correction must be reported as corrupt, never applied to the wrong attempt.'
-    # A completed manual or matching scheduled collection can report a watched CVE,
-    # even when Teams was disabled. Records from a different task or before setup do not.
-    $directory = Join-Path $temporary 'vulnerabilities'
-    $config = New-DeliveryConfig
-    Reset-DeliveryFeed
-    $notice = @{ Count = 1; Example = 'CVE-2026-12345 / MySQL / 悪用確認（CISA KEV）' }
-    $record = New-DeliveryRecord 'v1' '2026-12-05T09:00:00Z' @{ VulnerabilityNotice = $notice; TeamsStatus = 'Skipped' }
-    $manual = New-DeliveryRecord 'v2' '2026-12-05T09:01:00Z' @{ Origin = 'Manual'; TaskPath = $null; OperationsVersion = $null; VulnerabilityNotice = $notice; TeamsStatus = 'NotConfigured' }
-    $script:feed.Records.Add($record)
-    $script:feed.Records.Add($manual)
-    $script:feed.Records.Add((New-DeliveryRecord 'foreign' '2026-12-05T09:00:00Z' @{ TaskPath = '\Other'; VulnerabilityNotice = $notice }))
-    $script:feed.Records.Add((New-DeliveryRecord 'old' '2026-12-05T08:00:00Z' @{ VulnerabilityNotice = $notice }))
-    $script:feed.Records.Add((New-DeliveryRecord 'no-candidates' '2026-12-05T09:02:00Z'))
-    $first = Invoke-DeliveryCheck $directory $config '2026-12-05T09:05:00Z'
-    $vulnerabilityAlerts = @($first.Alerts | Where-Object Kind -eq 'Vulnerabilities')
-    Assert-Delivery ($vulnerabilityAlerts.Count -eq 2) 'Notify once for each eligible completed collection, including manual runs.'
-    Assert-Delivery ($vulnerabilityAlerts[0].Lines[0] -like '*CVE-2026-12345*MySQL*悪用*') 'Show the CVE, affected product and notification reason.'
-    $again = Invoke-DeliveryCheck $directory $config '2026-12-05T09:10:00Z'
-    Assert-Delivery ($again.Delivered -eq 0) 'A second check must not replay a vulnerability toast.'
+    $script:feed.Task.OutputDirectory = $output
+    Write-DeliveryRun $output '20261205T084000000Z-00000000' 1
+    Write-DeliveryRun $output '20261205T090000000Z-00000001' 1
+    Write-DeliveryRun $output '20261205T090100000Z-00000002' 0
+    Write-DeliveryRun $output '20261205T090200000Z-00000003' 2 -Saving
+    $first = Invoke-NoticeCheck $directory $config '2026-12-05T09:05:00Z'
+    $shown = @($first.Alerts | Where-Object Kind -eq 'Vulnerabilities')
+    Assert-Delivery ($shown.Count -eq 2 -and $shown[0].Title -like '*脆弱性情報 1件' -and $shown[0].Lines[0] -eq 'CVE-2026-90001 / MySQL / 悪用確認（CISA KEV）' -and
+        $shown[0].Lines[1] -like '*runs\20261205T090000000Z-00000001\candidates.csv' -and $shown[1].Title -like '*脆弱性情報 2件') 'One notification per run with items since monitoring began, including a decision saved before its status; earlier and empty runs are not shown.'
+    Assert-Delivery (@((Invoke-NoticeCheck $directory $config '2026-12-05T09:10:00Z').Alerts | Where-Object Kind -eq 'Vulnerabilities').Count -eq 0) 'A shown decision is not shown again.'
+
+    # A run without its decision is still being saved until its status.json exists, and
+    # damaged after that: reported, and shown once restored.
+    $damagedRun = '20261205T091000000Z-00000004'
+    [void][IO.Directory]::CreateDirectory((Join-Path $output ('runs/' + $damagedRun)))
+    [void](Invoke-NoticeCheck $directory $config '2026-12-05T09:15:00Z')
+    Assert-Delivery (@(Get-NoticeEpisode $directory).Count -eq 0) 'A run still being saved is neither shown nor reported.'
+    Write-CWAtomicText (Join-Path $output ('runs/' + $damagedRun + '/status.json')) '{}'
+    $damaged = Invoke-NoticeCheck $directory $config '2026-12-05T09:20:00Z'
+    $episode = @(Get-NoticeEpisode $directory)
+    Assert-Delivery ($episode.Count -eq 1 -and $episode[0].Status -eq 'Open' -and @($damaged.Alerts | Where-Object { $_.Kind -eq 'Opened' -and (($_.Title + ' ' + ($_.Lines -join ' ')) -like '*脆弱性の通知内容を読み取れない*') }).Count -eq 1) 'A saved run without its decision opens an incident.'
+    Write-DeliveryRun $output $damagedRun 1
+    $repaired = Invoke-NoticeCheck $directory $config '2026-12-05T09:25:00Z'
+    Assert-Delivery (@($repaired.Alerts | Where-Object Kind -eq 'Vulnerabilities').Count -eq 1 -and @(Get-NoticeEpisode $directory)[0].Status -eq 'Recovered') 'The restored decision is shown and the incident recovers.'
+    $brokenRun = '20261205T093000000Z-00000005'
+    [void][IO.Directory]::CreateDirectory((Join-Path $output ('runs/' + $brokenRun)))
+    Write-CWAtomicText (Join-Path $output ('runs/' + $brokenRun + '/notices.json')) '{ broken'
+    [void](Invoke-NoticeCheck $directory $config '2026-12-05T09:35:00Z')
+    Assert-Delivery (@(Get-NoticeEpisode $directory | Where-Object { $_.Status -eq 'Open' }).Count -eq 1) 'An unreadable decision is reported and never counted as shown.'
+    [IO.Directory]::Delete((Join-Path $output ('runs/' + $brokenRun)), $true)
+
+    # A lost monitor ledger shows the saved decisions again rather than lose one; more
+    # than three runs at once become one summary.
+    [IO.File]::Delete((Join-Path $directory 'ledger.json'))
+    Write-DeliveryRun $output '20261205T094000000Z-00000006' 1
+    $resent = @((Invoke-NoticeCheck $directory $config '2026-12-05T09:45:00Z').Alerts | Where-Object Kind -eq 'Vulnerabilities')
+    Assert-Delivery ($resent.Count -eq 1 -and $resent[0].Title -like '*脆弱性情報 5件（4回の収集）' -and $resent[0].Lines[0] -like '最新：CVE-2026-90001*') ('After a lost ledger the four runs with items are shown again as one summary. Got ' + (@($resent | ForEach-Object { $_.Title }) -join '; '))
+    $later = @((Invoke-NoticeCheck $directory $config '2027-07-01T00:00:00Z').Alerts | Where-Object Kind -eq 'Vulnerabilities')
+    Assert-Delivery ($later.Count -eq 0 -and (Read-DeliveryLedger $directory).State.Processed.ContainsKey('Vulnerabilities|20261205T090000000Z-00000001')) 'Shown runs stay acknowledged beyond the 120-day history, so they are never shown twice.'
 
     $warningDir = Join-Path $temporary 'source-warnings'
+    $config = New-DeliveryConfig
     Reset-DeliveryFeed
-    $warningRecord = New-DeliveryRecord 'warning' '2026-12-05T09:00:00Z' @{ VulnerabilityNotice = $notice }
+    $warningRecord = New-DeliveryRecord 'warning' '2026-12-05T09:00:00Z'
     $source = [pscustomobject]@{ Source='OracleMySQL'; Status='Success'; Warnings=@(("Conflicting`r`nrelease dates " + ('w' * 300)), 'Another warning'); WarningRunId='20261204T090000000Z-00000001' }
     $warningReport = [pscustomobject]@{RunId=$warningRecord.RunId; CollectionStatus='Success'; LatestRefreshErrors=@(); Sources=@($source)}
     Set-CWOperationCollection $warningRecord $warningReport
     Assert-Delivery ($warningRecord.Contains('SourceWarnings') -and $warningRecord.SourceWarnings.OracleMySQL.Count -eq 2) 'The operation keeps bounded source warning counts and samples.'
     $summary = $warningRecord.SourceWarnings.OracleMySQL
     Assert-Delivery ($summary.Example -like 'Conflicting*release dates*' -and $summary.Example.Length -le 256 -and $summary.Example -notmatch '[\r\n]') 'The warning sample fits one display line.'
-    Assert-Delivery (Test-CWMonitorOperationRecord $warningRecord 'warning.json') 'A valid operation can carry both CVE and warning notices.'
+    Assert-Delivery (Test-CWMonitorOperationRecord $warningRecord 'warning.json') 'A valid operation can carry warning notices.'
     foreach ($overrides in @(@{WarningRunId='../bad'}, @{Example="broken`nline"}, @{Count=-1})) {
         $invalid = $summary.Clone()
         foreach ($field in $overrides.Keys) { $invalid[$field] = $overrides[$field] }
@@ -207,11 +188,11 @@ try {
     $script:beforeAccept = { param($Alert) if ($Alert.Kind -eq 'SourceWarning') { throw 'Delivery interrupted.' } }
     $first = Invoke-DeliveryCheck $warningDir $config '2026-12-05T09:05:00Z'
     $alert = @($first.Alerts | Where-Object Kind -eq 'SourceWarning')
-    Assert-Delivery ($first.Delivered -eq 1 -and $alert.Count -eq 1 -and $alert[0].Lines -like '*Conflicting*' -and $alert[0].Lines -like '*runs\run-warning\status.json*') 'A current observation of an older warning links to this run, independently of its CVE.'
+    Assert-Delivery ($first.Delivered -eq 0 -and $alert.Count -eq 1 -and $alert[0].Lines -like '*Conflicting*' -and $alert[0].Lines -like '*runs\run-warning\status.json*') 'A current observation of an older warning links to this run.'
     $script:beforeAccept = $null
     $second = Invoke-DeliveryCheck $warningDir $config '2026-12-05T09:10:00Z'
-    Assert-Delivery ($second.Delivered -eq 1 -and $script:accepted[1].Id -eq $alert[0].NotificationId) 'The interrupted warning retries with its original id.'
-    $manualWarning = New-DeliveryRecord 'manual-warning' '2026-12-05T09:11:00Z' @{Origin='Manual';TaskPath=$null;OperationsVersion=$null;SourceWarnings=$warningRecord.SourceWarnings}
+    Assert-Delivery ($second.Delivered -eq 1 -and $script:accepted[0].Id -eq $alert[0].NotificationId) 'The interrupted warning retries with its original id.'
+    $manualWarning = New-DeliveryRecord 'manual-warning' '2026-12-05T09:11:00Z' @{Origin='Manual';TaskPath=$null;SourceWarnings=$warningRecord.SourceWarnings}
     $script:feed.Records.Add($manualWarning)
     Assert-Delivery ((Invoke-DeliveryCheck $warningDir $config '2026-12-05T09:15:00Z').Delivered -eq 0) 'Additional scheduled or manual observations do not repeat an ongoing warning.'
     $script:feed.Records.Clear()
@@ -226,36 +207,27 @@ try {
     $operations = Join-Path $temporary 'input/operations'
     [void][IO.Directory]::CreateDirectory($operations)
     $candidatePath = Join-Path $operations 'v1.json'
-    foreach ($invalid in @(@{ Count = 0; Example = 'CVE' }, @{ Count = 1; Example = '' }, @{ Failed = 'false' }, @{ Failed = $true }, 'invalid')) {
-        $record.VulnerabilityNotice = $invalid
-        Write-CWAtomicText $candidatePath (ConvertTo-Json -InputObject $record -Depth 6)
-        $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations)
-        Assert-Delivery ($inputRecords.Records.Count -eq 0 -and $inputRecords.Corrupt -contains 'v1.json' -and $inputRecords.Held.Count -eq 1) 'An invalid notice must be held without consuming the collection.'
-    }
-    $record.VulnerabilityNotice = $notice
-    Write-CWAtomicText $candidatePath (ConvertTo-Json -InputObject $record -Depth 6)
-    $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations)
-    Assert-Delivery ($inputRecords.Records.Count -eq 1 -and $inputRecords.Held.Count -eq 0) 'A corrected notice must be usable on the next check.'
     foreach ($change in @(@{ Origin = $null }, @{ FinishedUtc = 'bad date' }, @{ Sources = @{ NVD = 'Unknown' } }, @{ OutputStatus = 'Success'; OutputFailures = 'not an array' }, @{ TeamsStatus = 'unknown' })) {
         $invalidRecord = New-DeliveryRecord 'v1' '2026-12-05T09:00:00Z' $change
         Write-CWAtomicText $candidatePath (ConvertTo-Json -InputObject $invalidRecord -Depth 6)
         $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations)
-        Assert-Delivery ($inputRecords.Records.Count -eq 0 -and $inputRecords.Corrupt -contains 'v1.json') 'A finished record with invalid operational evidence must not advance delivery or recovery.'
+        Assert-Delivery ($inputRecords.Records.Count -eq 0 -and $inputRecords.Corrupt -contains 'v1.json' -and $inputRecords.Held.Count -eq 1) 'A finished record with invalid operational evidence must be held without advancing delivery or recovery.'
     }
+    Write-CWAtomicText $candidatePath (ConvertTo-Json -InputObject (New-DeliveryRecord 'v1' '2026-12-05T09:00:00Z') -Depth 6)
+    $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations)
+    Assert-Delivery ($inputRecords.Records.Count -eq 1 -and $inputRecords.Held.Count -eq 0) 'A corrected record must be usable on the next check.'
 
     $failureConfig = New-DeliveryConfig
-    $failedRecord = New-DeliveryRecord 'selection' '2026-12-05T09:00:00Z' @{ RecordFailures = @('StartNotSaved') }
-    Set-CWOperationVulnerabilityNotice $failedRecord @{RunId=$failedRecord.RunId; CandidateCount=0} $archive 'MissingCWTestDrive:\notify.json'
-    Assert-Delivery ($failedRecord.VulnerabilityNotice['Failed'] -and $failedRecord.VulnerabilityNotice.Contains('ConfigId') -and $null -eq $failedRecord.VulnerabilityNotice.ConfigId) 'An unusable config path explicitly records why its selection cannot be replayed.'
+    $failedRecord = New-DeliveryRecord 'start-not-saved' '2026-12-05T09:00:00Z' @{ RecordFailures = @('StartNotSaved') }
     $observation = & $gather $failureConfig $null
     $observation.Records = @($failedRecord)
     $transition = Get-CWMonitorTransitions -Config $failureConfig -Observation $observation -NowUtc ([DateTimeOffset]'2026-12-05T09:05:00Z')
     $failures = @($transition.Transitions | Where-Object Type -eq 'Opened' | ForEach-Object { $_.Kind })
-    Assert-Delivery ($failures -contains 'VulnerabilitySelectionFailed' -and $failures -contains 'OperationWriteFailed') 'A finished collection with incomplete recording or notification selection remains unhealthy.'
+    Assert-Delivery ($failures -contains 'OperationWriteFailed') 'A finished collection with incomplete recording remains unhealthy.'
     $observation.Records += New-DeliveryRecord 'fixed' '2026-12-05T09:06:00Z'
     $transition = Get-CWMonitorTransitions -Config $failureConfig -State $transition.NextState -Observation $observation -NowUtc ([DateTimeOffset]'2026-12-05T09:10:00Z')
     $recoveries = @($transition.Transitions | Where-Object Type -eq 'Recovered' | ForEach-Object { $_.Kind })
-    Assert-Delivery ($recoveries -contains 'VulnerabilitySelectionFailed' -and $recoveries -contains 'OperationWriteFailed') 'A later successful scheduled run recovers both problems.'
+    Assert-Delivery ($recoveries -contains 'OperationWriteFailed') 'A later successful scheduled run recovers it.'
 
     # 1. Teams fails in two runs and the same record is read again in between: one
     #    failure notification. The later successful send gives one recovery notification.
@@ -428,7 +400,7 @@ try {
     $launcherSrc = Join-Path $launcher 'src'
     [void][IO.Directory]::CreateDirectory($launcherSrc)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Watch-CriticalBatch.ps1') -Destination $launcher
-    foreach ($name in @('Core.ps1', 'Http.ps1', 'Review.ps1', 'BatchMonitor.ps1', 'Operations.ps1')) {
+    foreach ($name in @('Core.ps1', 'Http.ps1', 'Review.ps1', 'Notify.ps1', 'BatchMonitor.ps1', 'Operations.ps1')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../src/' + $name)) -Destination $launcherSrc
     }
     [IO.File]::WriteAllText((Join-Path $launcherSrc 'Environment.ps1'), '')
@@ -467,7 +439,7 @@ function Get-CWMonitorObservation { return @{ Task = @{ Status = 'Missing' }; Re
     $texts = @($xml.SelectNodes('//text') | ForEach-Object { $_.InnerText })
     Assert-Delivery ($texts.Count -eq 3 -and $texts[0] -eq 'Critical Watch — A & <B>' -and $texts[1] -eq '一行目 "x"' -and $texts -notcontains '三行目') 'The toast text is escaped and limited to a title and two lines.'
 
-    Write-Host 'PASS: batch monitor delivery once per failure and recovery, absence summary order, restart after stops before and after Windows accepts, retry limit, busy lock, damaged ledger, toast tag and escaping'
+    Write-Host 'PASS: batch monitor delivery of each saved run decision once, damaged decisions, resend after ledger loss as one summary, once per failure and recovery, absence summary order, restart after stops before and after Windows accepts, retry limit, busy lock, damaged ledger, toast tag and escaping'
 }
 finally {
     if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Recurse -Force }

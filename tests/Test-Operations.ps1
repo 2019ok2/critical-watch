@@ -25,7 +25,7 @@ $previousTelemetry = $env:POWERSHELL_TELEMETRY_OPTOUT
 try {
     # The start and the final result of one attempt share one file.
     $direct = Join-Path $temporary 'direct'
-    $record = New-CWOperationRecord -TaskPath '\CriticalWatch' -OperationsVersion 1 -StartedUtc ([DateTimeOffset]'2026-12-03T00:00:00Z')
+    $record = New-CWOperationRecord -TaskPath '\CriticalWatch' -StartedUtc ([DateTimeOffset]'2026-12-03T00:00:00Z')
     Assert-Operations (Save-CWOperation -Directory $direct -Record $record) 'The start record must be saved.'
     $saved = @(Read-OperationRecords $direct)
     Assert-Operations ($saved.Count -eq 1 -and $saved[0].Phase -eq 'Started' -and $saved[0].AttemptId -eq $record.AttemptId -and $null -eq $saved[0].FinishedUtc) 'A started attempt must be visible before the collection ends.'
@@ -64,7 +64,7 @@ try {
     $status = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $case.OutputDirectory 'status.json') | ConvertFrom-Json
     Assert-Operations ($records.Count -eq 1) 'One scheduled attempt must leave exactly one operations record.'
     $op = $records[0]
-    Assert-Operations ($op.Phase -eq 'Finished' -and $op.Origin -eq 'ScheduledTask' -and $op.TaskPath -eq '\CriticalWatch' -and $op.OperationsVersion -eq 1) 'A scheduled attempt must record its origin, task path and record version.'
+    Assert-Operations ($op.Phase -eq 'Finished' -and $op.Origin -eq 'ScheduledTask' -and $op.TaskPath -eq '\CriticalWatch') 'A scheduled attempt must record its origin and task path.'
     Assert-Operations ($op.RunId -eq $status.RunId -and $op.Sources.RedHat -eq 'Success' -and $op.Sources.NVD -eq 'Success' -and $op.OutputStatus -eq 'Success') 'The record must link the saved collection run and its per-source results.'
     Assert-Operations ($op.TeamsStatus -eq 'Failed' -and $op.ErrorStage -eq 'TeamsSend' -and $op.ErrorCode -eq 'HTTP400' -and $op.PendingItems -eq 4) 'A failed Teams post after a saved collection must be recorded as a send failure with its unsent count.'
     Assert-Operations ($op.ExitCode -eq 2 -and $case.ExitCode -eq 2) 'A Teams failure must keep exit code 2 in both the record and the process.'
@@ -77,11 +77,14 @@ try {
     Assert-Operations ($op.TeamsStatus -eq 'NothingToSend' -and $op.PendingItems -eq 0 -and $op.ExitCode -eq 0 -and $null -eq $op.ErrorStage -and $case.TeamsPosts -eq 0) 'No watched item must be recorded as nothing to send, not as a send.'
     Assert-Operations (@($op.Sources.PSObject.Properties).Count -eq 1 -and $op.Sources.NVD -eq 'Success') 'Only the collected sources must appear in the record.'
 
+    # Each run decides what to notify while it is saved, so an unreadable config stops
+    # the run before any source is fetched: the next run after the fix collects the
+    # same period.
     $case = $results['ConfigError']
     $op = @(Read-OperationRecords $case.OutputDirectory)[0]
-    Assert-Operations ($op.TeamsStatus -eq 'Failed' -and $op.ErrorStage -eq 'NotifyConfig' -and $op.ErrorCode -eq 'InvalidConfig' -and $op.ExitCode -eq 2) 'An unreadable notification config must be recorded at the config stage.'
-    Assert-Operations ($null -eq $op.PendingItems -and $op.OutputStatus -eq 'Success' -and $op.RunId) 'The collection saved before a config failure must stay recorded.'
-    Assert-Operations ($op.TeamsSettingId -match '^sha256:[0-9a-f]{16}$') 'A config failure after the webhook was read names its webhook setting, so a later post to it can prove the fix.'
+    Assert-Operations ($op.Phase -eq 'Finished' -and $op.ErrorStage -eq 'Collect' -and $op.ErrorCode -eq 'InvalidNotifyConfig' -and $op.ExitCode -eq 1 -and $case.ExitCode -eq 1) 'An unreadable notification config aborts the collection with its own error code.'
+    Assert-Operations ($null -eq $op.RunId -and $op.OutputStatus -eq 'NotReached' -and $op.TeamsStatus -eq 'Sent' -and $case.TeamsPosts -eq 1) 'No run is saved, and Teams is told the collection stopped.'
+    Assert-Operations (-not (Test-Path -LiteralPath (Join-Path $case.OutputDirectory 'state.json')) -and -not (Test-Path -LiteralPath (Join-Path $case.OutputDirectory 'runs'))) 'No checkpoint or run exists after a config failure.'
 
     $case = $results['Aborted']
     $op = @(Read-OperationRecords $case.OutputDirectory)[0]
@@ -92,15 +95,17 @@ try {
     $case = $results['Manual']
     $op = @(Read-OperationRecords $case.OutputDirectory)[0]
     Assert-Operations ($op.Origin -eq 'Manual' -and $null -eq $op.TaskPath -and $op.TeamsStatus -eq 'Skipped' -and $op.ExitCode -eq 0 -and $case.ExitCode -eq 0) 'A manual run is recorded as manual and keeps its exit code.'
-    Assert-Operations ($op.VulnerabilityNotice.Count -eq 4 -and $op.VulnerabilityNotice.Example -match 'CVE-2026-91005' -and $op.VulnerabilityNotice.Example -match 'MySQL' -and $op.VulnerabilityNotice.Example -match '悪用') 'A Teams-skipped collection still records a watched KEV notification for Windows.'
+    $notices = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path (Join-Path (Join-Path $case.OutputDirectory 'runs') $op.RunId) 'notices.json')))
+    Assert-Operations ($notices.Summary.Count -eq 4 -and $notices.Summary.Example -match 'CVE-2026-91005' -and $notices.Summary.Example -match 'MySQL' -and $notices.Summary.Example -match '悪用') 'A Teams-skipped collection still saves its watched KEV decision for Windows.'
+    Assert-Operations ($null -eq $op.PSObject.Properties['VulnerabilityNotice']) 'The operations record does not carry notification decisions.'
 
     $case = $results['RecordFailure']
     Assert-Operations ($results['ManualRecordFailure'].ExitCode -eq 2) 'Manual collection must report failure to save the record used by the Windows monitor.'
     $markerFailure=$results['StartMarkerFailure']
     Assert-Operations ($markerFailure.ExitCode -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $markerFailure.OutputDirectory 'state.json'))) 'When the configured Teams baseline cannot be persisted, do not create unreachable notification history or advance checkpoints.'
     $empty = $results['EmptyInvalidConfig']
-    $emptyOp = @(Read-OperationRecords $empty.OutputDirectory | Where-Object { $_.ErrorStage -eq 'WindowsNotify' })
-    Assert-Operations ($empty.ExitCode -eq 2 -and $emptyOp.Count -eq 1) 'An invalid Windows selection config must fail even with zero new candidates and Teams skipped.'
+    $emptyOp = @(Read-OperationRecords $empty.OutputDirectory | Where-Object { $_.ErrorCode -eq 'InvalidNotifyConfig' })
+    Assert-Operations ($empty.ExitCode -eq 1 -and $emptyOp.Count -eq 1 -and @(Get-ChildItem -LiteralPath (Join-Path $empty.OutputDirectory 'runs') -Directory).Count -eq 1) 'An invalid config aborts even with Teams skipped, adding no run after the earlier one.'
     $held=$results['UnreadableHistory']
     $failedHistory=@(Read-OperationRecords $held.OutputDirectory | Where-Object { $_.TeamsStatus -eq 'Failed' })
     Assert-Operations ($held.ExitCode -eq 2 -and $failedHistory.Count -eq 1 -and $failedHistory[0].ErrorStage -eq 'NotifyState' -and $null -eq $failedHistory[0].PendingItems) 'Unreadable source history must be reported as notification state failure with unknown pending count.'
@@ -126,7 +131,7 @@ try {
     $monitorConfig = @{ SettingId = '0123456789abcdef'; TaskPath = '\CriticalWatch'; OutputDirectory = $case.OutputDirectory; MonitorStartUtc = '2026-12-02T00:00:00Z' }
     $monitorTask = @{
         Status = 'Present'; Enabled = $true; Running = $false; LogonType = 'Password'; CollectorIsMonitorUser = $true
-        StartBoundaryUtc = '2026-12-03T00:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'; OperationsVersion = 1
+        StartBoundaryUtc = '2026-12-03T00:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'
         OutputDirectory = $case.OutputDirectory; LastRunUtc = $null; LastTaskResult = $null; Issues = @()
     }
     $observation = @{ Task = $monitorTask; Records = $read.Records; RecordsStatus = $read.Status; LaunchEvidence = @(); CorruptRecords = $read.Corrupt }
@@ -140,6 +145,14 @@ try {
     $observation = @{ Task = $monitorTask; Records = $read.Records; RecordsStatus = $read.Status; LaunchEvidence = @(); CorruptRecords = $read.Corrupt }
     $judged = Get-CWMonitorTransitions -Config $monitorConfig -State $null -Observation $observation -NowUtc ([DateTimeOffset]'2026-12-03T00:05:00Z')
     Assert-Operations (@($judged.Transitions | Where-Object { $_.Type -eq 'Opened' -and $_.Kind -eq 'CollectionAborted' }).Count -eq 1) 'An aborted collection must open a collection-aborted episode in the monitor.'
+    $case = $results['ConfigError']
+    $read = Read-CWOperationRecords -OutputDirectory $case.OutputDirectory
+    $monitorConfig.OutputDirectory = $case.OutputDirectory
+    $monitorTask.OutputDirectory = $case.OutputDirectory
+    $observation = @{ Task = $monitorTask; Records = $read.Records; RecordsStatus = $read.Status; LaunchEvidence = @(); CorruptRecords = $read.Corrupt }
+    $judged = Get-CWMonitorTransitions -Config $monitorConfig -State $null -Observation $observation -NowUtc ([DateTimeOffset]'2026-12-03T00:05:00Z')
+    $aborted = @($judged.Transitions | Where-Object { $_.Type -eq 'Opened' -and $_.Kind -eq 'CollectionAborted' })
+    Assert-Operations ($aborted.Count -eq 1 -and (Get-CWMonitorOpenedText $aborted[0]) -match '通知設定') 'The monitor says a config failure stopped the collection before fetching.'
 
     Write-Host 'PASS: operations records for scheduled and manual runs, Teams failure after a saved collection, nothing to send, config errors, aborted runs and record failures, a start record that alone failed, read back by the batch monitor'
 }

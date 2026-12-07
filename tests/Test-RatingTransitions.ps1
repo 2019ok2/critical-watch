@@ -2,6 +2,8 @@
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
 foreach ($name in @('Core','Alas','Notify','Operations')) { . (Join-Path $PSScriptRoot ("../src/$name.ps1")) }
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 
 function Assert-Rating($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
 
@@ -66,7 +68,7 @@ try {
     $packageUpdate=Invoke-RatingRun 6
     $event=(Read-RatingFile 'latest.json').Items[0]
     $delivery=Invoke-CWNotification $directory $packageUpdate $config $send
-    $desktop=Get-CWOperationVulnerabilitySummary $directory $packageUpdate.RunId $config
+    $desktop=(Read-CWRunNotices $directory $packageUpdate.RunId).Summary
     Assert-Rating (($event.ChangeReasons -join ',') -eq 'AffectedProductsChanged' -and $event.ChangeKind -eq 'SubstantiveChange' -and $event.SourceDetails -ceq 'kernel-tools' -and $desktop.Count -eq 1 -and $delivery.Items -eq 1 -and $delivery.Status -eq 'Sent') 'A real ALAS package edit and its generated title must trigger product-change notices in Windows and Teams.'
     Set-CWReview -Directory $directory -Id $cve -Status '確認済み' -Note 'checked packages' | Out-Null
     $samePackage=Invoke-RatingRun 7
@@ -77,7 +79,7 @@ try {
     $titleUpdate=Invoke-RatingRun 8
     $event=(Read-RatingFile 'latest.json').Items[0]
     $delivery=Invoke-CWNotification $directory $titleUpdate $config $send
-    $desktop=Get-CWOperationVulnerabilitySummary $directory $titleUpdate.RunId $config
+    $desktop=(Read-CWRunNotices $directory $titleUpdate.RunId).Summary
     Assert-Rating (($event.ChangeReasons -join ',') -eq 'ChangeContentUnconfirmed' -and $desktop.Count -eq 0 -and $delivery.Status -eq 'NothingToSend') 'A title edit without a package change must remain review-only.'
 
     $scoreDirectory=Join-Path $directory 'scores'
@@ -100,7 +102,7 @@ try {
         $metric.Score=$case.Score
         $item.Severity=$case.Severity
         $report=Invoke-CriticalWatch $scoreDirectory $scoreSources -NowUtc $base.AddHours($i)
-        $alerts=@(Get-CWNotificationItems $scoreDirectory @($report.RunId) $config)
+        $alerts=@((Read-CWRunNotices $scoreDirectory $report.RunId).Items)
         Assert-Rating ($report.ExitCode -eq 0 -and $report.CandidateCount -eq $case.Changes -and $alerts.Count -eq $case.Notify) ("Unexpected change or notification at step $i, score "+$case.Score+', rating '+$case.Severity)
     }
     Write-Host 'PASS: advisory upgrades, tracked downgrades, malformed revision, re-escalation, failed send and metadata-only retry'

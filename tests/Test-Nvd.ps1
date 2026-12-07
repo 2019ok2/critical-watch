@@ -280,6 +280,8 @@ $auxiliary.metrics = @{ ssvcV2=@(@{ example='auxiliary' }) }
 Assert-NvdTest ($null -eq (ConvertTo-NvdCandidate $auxiliary)) 'Non-CVSS supplemental metrics may be present on an unscored CVE.'
 
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/Core.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 $replayDirectory = Join-Path ([IO.Path]::GetTempPath()) ('cw-nvd-replay-' + [guid]::NewGuid())
 try {
     $baselineTime = [DateTimeOffset]'2026-12-02T23:00:00Z'

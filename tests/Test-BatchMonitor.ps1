@@ -16,7 +16,7 @@ function New-TestTask {
     param([hashtable]$Overrides = @{})
     $task = @{
         Status = 'Present'; Enabled = $true; Running = $false; LogonType = 'Password'; CollectorIsMonitorUser = $true
-        StartBoundaryUtc = '2026-12-05T09:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'; OperationsVersion = 1
+        StartBoundaryUtc = '2026-12-05T09:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'
         OutputDirectory = 'C:\Critical Watch\data'; LastRunUtc = $null; LastTaskResult = $null; Issues = @()
     }
     foreach ($key in $Overrides.Keys) { $task[$key] = $Overrides[$key] }
@@ -28,7 +28,7 @@ function New-TestRecord {
     $phase = 'Started'
     if ($Finished) { $phase = 'Finished' }
     $record = @{
-        SchemaVersion = 1; AttemptId = $Id; RunId = ('run-' + $Id); TaskPath = '\CriticalWatch'; OperationsVersion = 1; Origin = 'ScheduledTask'
+        SchemaVersion = 1; AttemptId = $Id; RunId = ('run-' + $Id); TaskPath = '\CriticalWatch'; Origin = 'ScheduledTask'
         RunAsSid = 'S-1-5-21-1000'; StartedUtc = $Started; FinishedUtc = $null; Phase = $phase
         Sources = @{ NVD = 'Success'; RedHat = 'Success'; AmazonLinux2023 = 'Success'; OracleMySQL = 'Success' }
         OutputStatus = 'Success'; OutputFailures = @(); TeamsStatus = 'Sent'; TeamsSettingId = 'sha256:00112233aabbccdd'; PendingItems = 0
@@ -77,7 +77,7 @@ Assert-Monitor ($missed.Count -eq 1 -and $missed[0].Detail.SlotUtc -eq ([DateTim
 
 # 2. A manual collection succeeds afterwards, and so does a late start of the task with no
 #    trigger evidence: neither settles the missed scheduled run.
-$manual = New-TestRecord 'manual-1' '2026-12-05T09:38:00Z' '2026-12-05T09:39:00Z' @{ Origin = 'Manual'; TaskPath = $null; OperationsVersion = $null }
+$manual = New-TestRecord 'manual-1' '2026-12-05T09:38:00Z' '2026-12-05T09:39:00Z' @{ Origin = 'Manual'; TaskPath = $null }
 $late = New-TestRecord 'late-1' '2026-12-05T09:42:00Z' '2026-12-05T09:43:00Z'
 [void](Invoke-TestCheck '2026-12-05T09:40:00Z' (New-TestObservation (New-TestTask) @($manual)))
 [void](Invoke-TestCheck '2026-12-05T09:45:00Z' (New-TestObservation (New-TestTask @{ LastRunUtc = '2026-12-05T09:42:00Z' }) @($manual, $late)))
@@ -236,11 +236,11 @@ Assert-Monitor (@(Get-TestTransitions 'Recovered' 'TaskDisabled').Count -eq 1 -a
 while ($at -le [DateTimeOffset]'2026-12-06T09:40:00Z') { [void](Invoke-TestCheck $at.ToString('o') (New-TestObservation (New-TestTask))); $at = $at.AddMinutes(10) }
 Assert-Monitor (@(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 1) 'The first slot after re-enabling is judged.'
 
-# A task registered before operations records waits for an update instead of alerting per slot.
+# A task whose arguments are not the registered form is a mismatch, not a missed run per slot.
 Reset-TestMonitor
 $at = [DateTimeOffset]'2026-12-05T08:55:00Z'
-while ($at -le [DateTimeOffset]'2026-12-05T10:00:00Z') { [void](Invoke-TestCheck $at.ToString('o') (New-TestObservation (New-TestTask @{ OperationsVersion = $null; ScheduledTaskPath = $null }))); $at = $at.AddMinutes(5) }
-Assert-Monitor (@(Get-TestTransitions 'Opened' 'TaskOutdated').Count -eq 1 -and @(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0) 'An old registration is "waiting for update", not missed runs.'
+while ($at -le [DateTimeOffset]'2026-12-05T10:00:00Z') { [void](Invoke-TestCheck $at.ToString('o') (New-TestObservation (New-TestTask @{ ScheduledTaskPath = $null; Issues = @('UnexpectedActionArguments') }))); $at = $at.AddMinutes(5) }
+Assert-Monitor (@(Get-TestTransitions 'Opened' 'TaskMismatch').Count -eq 1 -and @(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0) 'Unexpected task arguments are reported once as a mismatch, not as missed runs.'
 
 # 9. The same inputs give the same ids: a retried check never issues new episode ids.
 Reset-TestMonitor
@@ -359,7 +359,7 @@ $snapshotTask = [pscustomobject]@{
 $snapshotConfig = $config.Clone(); $snapshotConfig.CollectorPath = 'C:\Critical Watch\Collect-Critical.ps1'; $snapshotConfig.ReceiverSid = $identity.User.Value
 $observed = ConvertTo-CWMonitorTaskObservation -Snapshot @{ Status = 'Present'; Task = $snapshotTask; Enabled = $true; Running = $false; LastRunUtc = $null; LastTaskResult = 0 } -Config $snapshotConfig
 $localStart = ([DateTimeOffset][datetime]::SpecifyKind([datetime]'2026-12-05T09:00:00', [DateTimeKind]::Local)).ToUniversalTime().ToString('o')
-Assert-Monitor ($observed.OperationsVersion -eq 1 -and $observed.ScheduledTaskPath -eq '\CriticalWatch' -and $observed.IntervalMinutes -eq 720 -and $observed.StartBoundaryUtc -eq $localStart) 'The monitor reads the record version, task path and local start boundary of the task.'
+Assert-Monitor (@($observed.Issues) -notcontains 'UnexpectedActionArguments' -and $observed.ScheduledTaskPath -eq '\CriticalWatch' -and $observed.IntervalMinutes -eq 720 -and $observed.StartBoundaryUtc -eq $localStart) 'The monitor reads the task path and local start boundary from the registered arguments.'
 Assert-Monitor ($observed.CollectorIsMonitorUser -and $observed.LogonType -eq 'Interactive') 'The collector account is compared with the receiving user by SID.'
 
-Write-Host 'PASS: batch monitor first missed run at 30 minutes, manual and late runs, forced stops, launches without records, user-triggered starts, access problems, resume grace, interactive sign-out, per-source recovery, Teams failure and recovery rules, webhook changes, disabled and outdated tasks, stable ids, one late reading after an absence, damaged records held until repaired'
+Write-Host 'PASS: batch monitor first missed run at 30 minutes, manual and late runs, forced stops, launches without records, user-triggered starts, access problems, resume grace, interactive sign-out, per-source recovery, Teams failure and recovery rules, webhook changes, disabled and mismatched tasks, stable ids, one late reading after an absence, damaged records held until repaired'

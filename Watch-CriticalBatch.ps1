@@ -34,7 +34,7 @@ try {
         Write-Host 'テスト通知を送りました。表示されない場合は、Windowsの通知設定で「Critical Watch 運用状況」が許可されているか確認してください。'
         exit 0
     }
-    $gather = { param($Config, $State) Get-CWMonitorObservation -Config $Config }
+    $gather = { param($Config, $State) Get-CWMonitorObservation -Config $Config -State $State }
     $result = Invoke-CWBatchMonitor -Directory $monitorDirectory -Config $monitorConfig -Gather $gather -Deliver $deliver
     # A completed check clears the previous failure, so the list shows only current ones.
     $errorPath = Join-Path $monitorDirectory 'last-error.json'

@@ -1,6 +1,7 @@
-﻿# Teams notification. Runs after a collection is committed: it reads the
-# immutable run output (runs/<id>/candidates.json) and keeps its own
-# notify-state.json. It never changes collection checkpoints or review decisions.
+﻿# Notification decisions and Teams delivery. A collection decides what to notify
+# while it commits (New-CWRunNotices -> runs/<id>/notices.json). Teams and the
+# Windows monitor then deliver those saved decisions; Teams keeps its own
+# notify-state.json. Nothing here changes collection checkpoints or review decisions.
 
 function Get-CWNotifyField {
     param($Object, [string]$Name)
@@ -77,6 +78,8 @@ function Read-CWNotifyConfig {
             }
             $name = Get-CWNotifyField $target 'Name'
             if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) { throw 'Each notification target needs a Name.' }
+            # Names are saved in each run's notices.json and shown on one line.
+            if ($name.Trim().Length -gt 100 -or $name -match '[\x00-\x1f\x7f]') { throw ('Notification target Name must be one line of at most 100 characters: ' + $name.Trim()) }
             $sources = @(Get-CWNotifyField $target 'Sources' | Where-Object { $_ } | ForEach-Object { [string]$_ })
             foreach ($source in $sources) {
                 if ($knownSources -notcontains $source) { throw ('Unknown source in notification target ' + $name + ': ' + $source) }
@@ -168,20 +171,18 @@ function Update-CWPendingAssociation {
 }
 
 function Get-CWNotifySourceIndex {
-    # Older baseline entries are deliberately absent from review-state. Read the
-    # checkpoint once and index vendor evidence only for CVEs involved in a join.
-    param([string]$Directory, $PendingRecords)
+    # Baseline entries are deliberately absent from review-state, so evidence comes from
+    # the checkpoint this run saves. Only CVEs involved in a join are indexed.
+    param($PendingRecords, [Collections.IDictionary]$State)
     $index = @{ KevSeen=$null; ByCve=@{} }
-    $path = Join-Path $Directory 'state.json'
-    $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
-    Assert-CWCheckpointState $state
+    Assert-CWCheckpointState $State
     foreach ($pending in $PendingRecords.Values) {
         if ($pending.Latest.Source -eq 'CISAKEV' -or $pending.AddedTargets.Count -gt 0) {
             foreach ($id in $pending.Latest.CveIds) { $index.ByCve[$id] = @{} }
         }
     }
-    foreach ($name in $state.Sources.Keys) {
-        $source = $state.Sources[$name]
+    foreach ($name in $State.Sources.Keys) {
+        $source = $State.Sources[$name]
         if (-not $source.LastSuccessUtc) { continue }
         if ($name -eq 'CISAKEV') { $index.KevSeen = $source.Seen; continue }
         if ($index.ByCve.Count -eq 0) { continue }
@@ -210,37 +211,32 @@ function Get-CWActiveKevEvidence {
 }
 
 function Get-CWNotificationItems {
-    param([string]$Directory, [string[]]$RunIds, $Config)
-    # Pending runs are read oldest first. Each source record is judged by its
-    # latest event, and keeps the change labels of its unsent notifiable events.
+    # The selection rule. A collection runs it once for its own run while committing:
+    # Payload and State are the candidates and the checkpoint that the commit saves.
+    param([string]$RunId, $Payload, [Collections.IDictionary]$State, $Config)
+    $path = 'the candidates of ' + $RunId
+    if ($null -eq $Payload -or $Payload -is [array] -or (Get-CWNotifyField $Payload 'SchemaVersion') -ne 2 -or (Get-CWNotifyField $Payload 'EvidenceVersion') -ne 2 -or
+        (Get-CWNotifyField $Payload 'RunId') -cne $RunId -or $Payload.PSObject.Properties['Items'].Value -isnot [array]) {
+        throw ('Invalid candidate archive: ' + $path)
+    }
+    # Each source record is judged by its event, with the change label it carries.
     $records = [ordered]@{}
-    foreach ($runId in @($RunIds)) {
-        $path = Join-Path (Join-Path (Join-Path $Directory 'runs') $runId) 'candidates.json'
-        $payload = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path))
-        if ($null -eq $payload -or $payload -is [array] -or (Get-CWNotifyField $payload 'SchemaVersion') -ne 2 -or (Get-CWNotifyField $payload 'EvidenceVersion') -ne 2 -or
-            (Get-CWNotifyField $payload 'RunId') -cne $runId -or $payload.PSObject.Properties['Items'].Value -isnot [array]) {
-            throw ('Invalid candidate archive: ' + $path)
+    foreach ($event in $Payload.Items) {
+        if ([string]::IsNullOrWhiteSpace((Get-CWNotifyField $event 'Source')) -or [string]::IsNullOrWhiteSpace((Get-CWNotifyField $event 'RecordId')) -or
+            (Get-CWNotifyField $event 'ChangeType') -notin @('New','Updated','Reappeared','NoLongerListed') -or
+            (Get-CWNotifyField $event 'NeedsReview') -isnot [bool] -or (Get-CWNotifyField $event 'MeetsThreshold') -isnot [bool]) {
+            throw ('Invalid candidate in archive: ' + $path)
         }
-        foreach ($event in $payload.Items) {
-            if ([string]::IsNullOrWhiteSpace((Get-CWNotifyField $event 'Source')) -or [string]::IsNullOrWhiteSpace((Get-CWNotifyField $event 'RecordId')) -or
-                (Get-CWNotifyField $event 'ChangeType') -notin @('New','Updated','Reappeared','NoLongerListed') -or
-                (Get-CWNotifyField $event 'NeedsReview') -isnot [bool] -or (Get-CWNotifyField $event 'MeetsThreshold') -isnot [bool]) {
-                throw ('Invalid candidate in archive: ' + $path)
-            }
-            foreach ($name in @('CveIds','Products','ChangeReasons')) {
-                $field = $event.PSObject.Properties[$name]
-                if ($null -eq $field -or $field.Value -isnot [array]) { throw ('Invalid candidate ' + $name + ' in archive: ' + $path) }
-            }
-            $recordKey = [string](Get-CWNotifyField $event 'Source') + ':' + [string](Get-CWNotifyField $event 'RecordId')
-            if (-not $records.Contains($recordKey)) { $records[$recordKey] = [pscustomobject]@{ Latest = $null; Changes = @(); AssociationCve = $null; AddedTargets = @() } }
-            $record = $records[$recordKey]
-            $record.Latest = $event
-            Update-CWPendingAssociation $record $event $Config
-            if (Test-CWNotifiableEvent $event) {
-                $change = Get-CWNotifyChangeLabel -Event $event
-                if ($record.Changes -notcontains $change) { $record.Changes = @(@($record.Changes) + $change) }
-            }
+        foreach ($name in @('CveIds','Products','ChangeReasons')) {
+            $field = $event.PSObject.Properties[$name]
+            if ($null -eq $field -or $field.Value -isnot [array]) { throw ('Invalid candidate ' + $name + ' in archive: ' + $path) }
         }
+        $recordKey = [string](Get-CWNotifyField $event 'Source') + ':' + [string](Get-CWNotifyField $event 'RecordId')
+        if ($records.Contains($recordKey)) { throw ('Duplicate candidate in archive: ' + $path) }
+        $record = [pscustomobject]@{ Latest = $event; Changes = @(); AssociationCve = $null; AddedTargets = @() }
+        $records[$recordKey] = $record
+        Update-CWPendingAssociation $record $event $Config
+        if (Test-CWNotifiableEvent $event) { $record.Changes = @(Get-CWNotifyChangeLabel -Event $event) }
     }
     $groups = [ordered]@{}
     $sourceIndex = $null
@@ -251,7 +247,7 @@ function Get-CWNotificationItems {
             $targets = @(Get-CWWatchTargetNames -Event $event -Config $Config)
         }
         elseif ($record.AddedTargets.Count -gt 0) {
-            if ($null -eq $sourceIndex) { $sourceIndex = Get-CWNotifySourceIndex $Directory $records }
+            if ($null -eq $sourceIndex) { $sourceIndex = Get-CWNotifySourceIndex $records $State }
             $cve = $record.AssociationCve
             $kev = Get-CWActiveKevEvidence $cve $sourceIndex
             if (-not $kev) { continue }
@@ -268,7 +264,7 @@ function Get-CWNotificationItems {
             }
             $targets = @($record.AddedTargets | Where-Object { $known -notcontains $_ })
             $currentKey = $event.Source + ':' + $event.RecordId
-            # Delayed single-run retry: confirm that this association is still present.
+            # The association must still be present in the checkpoint this run saves.
             if (-not $vendors.ContainsKey($currentKey)) { continue }
             $stillMatched = @(Get-CWAssociationTargets $vendors[$currentKey] $event.Source $cve $Config)
             $targets = @($targets | Where-Object { $stillMatched -contains $_ })
@@ -279,7 +275,7 @@ function Get-CWNotificationItems {
         # KEV can name an upstream component while a vendor already lists this CVE
         # against a watched OS. Use only evidence still associated with this CVE.
         if ($event.Source -eq 'CISAKEV') {
-            if ($null -eq $sourceIndex) { $sourceIndex = Get-CWNotifySourceIndex $Directory $records }
+            if ($null -eq $sourceIndex) { $sourceIndex = Get-CWNotifySourceIndex $records $State }
             $cve = [string]$event.RecordId
             $kev = Get-CWActiveKevEvidence $cve $sourceIndex
             if (-not $kev) { continue }
@@ -332,7 +328,7 @@ function Get-CWNotificationItems {
     # promoting unrelated events or marking an entire multi-CVE advisory.
     foreach ($item in $groups.Values) {
         if ($item.CveIds.Count -ne 1 -or $item.Sources -contains 'CISAKEV') { continue }
-        if ($null -eq $sourceIndex) { $sourceIndex = Get-CWNotifySourceIndex $Directory $records }
+        if ($null -eq $sourceIndex) { $sourceIndex = Get-CWNotifySourceIndex $records $State }
         $kev = Get-CWActiveKevEvidence $item.CveIds[0] $sourceIndex
         if (-not $kev) { continue }
         $item.Sources = @($item.Sources) + 'CISAKEV'
@@ -340,7 +336,96 @@ function Get-CWNotificationItems {
             $item.Links = @($item.Links) + [pscustomobject]@{ Source = 'CISAKEV'; Url = $kev.Url }
         }
     }
-    return @($groups.Values | Sort-Object @{ Expression = { $_.Sources -contains 'CISAKEV' }; Descending = $true }, @{ Expression = { if ($null -eq $_.MaxCvss) { 0 } else { $_.MaxCvss } }; Descending = $true }, @{ Expression = 'Critical'; Descending = $true }, Key)
+    return (Sort-CWNotificationItems @($groups.Values))
+}
+
+function Sort-CWNotificationItems {
+    # KEV entries first, then the highest score, then Critical, then the key.
+    param([object[]]$Items)
+    return @($Items | Where-Object { $null -ne $_ } | Sort-Object @{ Expression = { @($_.Sources) -contains 'CISAKEV' }; Descending = $true }, @{ Expression = { if ($null -eq $_.MaxCvss) { 0 } else { [double]$_.MaxCvss } }; Descending = $true }, @{ Expression = { [bool]$_.Critical }; Descending = $true }, @{ Expression = { [string]$_.Key } })
+}
+
+function Get-CWNoticeSummary {
+    # The one-line Windows summary of a run's decision: the count and the first item.
+    param([object[]]$Items)
+    $Items = @($Items | Where-Object { $null -ne $_ })
+    if ($Items.Count -eq 0) { return [ordered]@{ Count = 0 } }
+    $example = $Items[0]
+    $reason = if (@($example.Sources) -contains 'CISAKEV') { '悪用確認（CISA KEV）' }
+        elseif ($example.Critical) { 'Critical' }
+        elseif ($null -ne $example.MaxCvss) { 'CVSS ' + ([double]$example.MaxCvss).ToString('0.0', [Globalization.CultureInfo]::InvariantCulture) }
+        else { '監視対象製品との新しい関連' }
+    $label = if ([string]$example.Label -match '^[a-zA-Z0-9_.:-]{1,80}$') { [string]$example.Label } else { '勧告' }
+    $targets = @($example.Targets | Where-Object { [string]$_ -match '^[\p{L}\p{N} ._()+-]{1,60}$' } | Select-Object -First 2)
+    return [ordered]@{ Count = $Items.Count; Example = ((@($label) + $targets + @($reason)) -join ' / ') }
+}
+
+function ConvertTo-CWNoticeItem {
+    # A plain copy of one selected item, stable across both PowerShell engines.
+    param($Item)
+    $score = $null
+    if ($null -ne $Item.MaxCvss) { $score = [double]$Item.MaxCvss }
+    return [ordered]@{
+        Key = [string]$Item.Key; Label = [string]$Item.Label; RecordType = [string]$Item.RecordType; Title = [string]$Item.Title
+        MaxCvss = $score; Critical = [bool]$Item.Critical; CveLevelCritical = [bool]$Item.CveLevelCritical
+        Targets = @($Item.Targets | ForEach-Object { [string]$_ }); Sources = @($Item.Sources | ForEach-Object { [string]$_ })
+        Changes = @($Item.Changes | ForEach-Object { [string]$_ }); CveIds = @($Item.CveIds | ForEach-Object { [string]$_ })
+        Links = @(foreach ($link in @($Item.Links)) { [ordered]@{ Source = [string]$link.Source; Url = [string]$link.Url } })
+    }
+}
+
+function New-CWRunNotices {
+    # The notification decision of one run, made while it is committed from the same
+    # candidates and checkpoint state that the commit saves.
+    param([string]$RunId, [DateTimeOffset]$StartedAt, $Config, [string]$PayloadText, [string]$StateText)
+    $payload = ConvertFrom-CWJsonText $PayloadText
+    $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText $StateText)
+    $selected = @(Get-CWNotificationItems -RunId $RunId -Payload $payload -State $state -Config $Config)
+    return [ordered]@{
+        SchemaVersion = 1; RunId = $RunId; StartedAt = $StartedAt.ToUniversalTime().ToString('o')
+        Summary = (Get-CWNoticeSummary $selected); Items = @($selected | ForEach-Object { ConvertTo-CWNoticeItem $_ })
+    }
+}
+
+function Read-CWRunNotices {
+    # The saved decision of one run. Every saved run has one; a missing or damaged file
+    # is reported, never decided again from today's data.
+    param([string]$Directory, [string]$RunId)
+    $path = Join-Path (Join-Path (Join-Path $Directory 'runs') $RunId) 'notices.json'
+    if (-not [IO.File]::Exists($path)) {
+        throw ('Missing runs/' + $RunId + '/notices.json. Restore it from backup; this run decided its notifications when it was saved.')
+    }
+    $notices = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
+    Assert-CWRunNotices $notices $RunId
+    return $notices
+}
+
+function Merge-CWNoticeItems {
+    # Decisions of several unsent runs, oldest first. A later decision about the same
+    # CVE or record updates its scores and adds its labels; an earlier one is never dropped.
+    param([object[]]$Batches)
+    $merged = [ordered]@{}
+    foreach ($batch in @($Batches)) {
+        foreach ($item in @($batch | Where-Object { $null -ne $_ })) {
+            $key = [string]$item.Key
+            if (-not $merged.Contains($key)) {
+                $merged[$key] = [pscustomobject]@{ Key = $key; Label = ''; RecordType = ''; Title = ''; MaxCvss = $null; Critical = $false; CveLevelCritical = $false
+                    Targets = @(); Sources = @(); Changes = @(); CveIds = @(); Links = @() }
+            }
+            $entry = $merged[$key]
+            $entry.Label = [string]$item.Label; $entry.RecordType = [string]$item.RecordType; $entry.CveIds = @($item.CveIds)
+            if ($item.Title) { $entry.Title = [string]$item.Title }
+            $entry.MaxCvss = $item.MaxCvss; $entry.Critical = [bool]$item.Critical; $entry.CveLevelCritical = [bool]$item.CveLevelCritical
+            $entry.Targets = @(@($entry.Targets) + @($item.Targets) | Where-Object { $_ } | Sort-Object -Unique)
+            foreach ($name in @('Sources','Changes')) {
+                foreach ($value in @($item.$name)) { if (@($entry.$name) -notcontains $value) { $entry.$name = @(@($entry.$name) + $value) } }
+            }
+            foreach ($link in @($item.Links)) {
+                if (@($entry.Links | Where-Object { $_.Url -eq $link.Url }).Count -eq 0) { $entry.Links = @(@($entry.Links) + [pscustomobject]@{ Source = [string]$link.Source; Url = [string]$link.Url }) }
+            }
+        }
+    }
+    return (Sort-CWNotificationItems @($merged.Values))
 }
 
 function Get-CWNotifyChangeLabel {
@@ -423,10 +508,11 @@ function New-CWTeamsMessage {
     # FailedSources: Source, Error, New (not yet told to Teams), Since and SinceRunId.
     # TransientFailures: failures that began and ended among the unsent runs.
     # SourceHeldRunId: a saved run whose source results cannot be read yet.
+    # PendingRuns: how many runs' saved decisions the items come from.
     param(
         [object[]]$Items, $Report, $Config,
         [object[]]$FailedSources, [string[]]$RecoveredSources, [object[]]$TransientFailures,
-        [string]$SourceHeldRunId, [object[]]$WarningGroups
+        [string]$SourceHeldRunId, [object[]]$WarningGroups, [int]$PendingRuns = 1
     )
     $Items = @($Items | Where-Object { $null -ne $_ })
     $FailedSources = @($FailedSources | Where-Object { $null -ne $_ })
@@ -465,6 +551,9 @@ function New-CWTeamsMessage {
             $body.Add((New-CWTeamsText -Text 'Critical Watch：取得元の状態が変わりました' -Bold -Size 'Large' -Color 'Warning'))
         }
         $body.Add((New-CWTeamsText -Text ('収集 ' + (Format-CWLocalTime $Report.StartedAt) + '　監視対象：' + $targetText + '　収集結果：' + $statusText) -Subtle))
+        if ($Items.Count -gt 0 -and $PendingRuns -gt 1) {
+            $body.Add((New-CWTeamsText -Text ('送信できなかった回を含む ' + $PendingRuns + '回分の収集です。各項目は、その回の収集時点で判定した内容です。') -Subtle))
+        }
 
         for ($index = 0; $index -lt $shown; $index++) {
             $item = $Items[$index]
@@ -652,9 +741,10 @@ function New-CWNotifyState {
 }
 
 function Test-CWRecordedTeamsUse {
-    # Prior installations may have a completed collection recorded before the
-    # independent start marker existed. A standalone collector-error post does
-    # not prove delivery of any collection, so require a committed run ID.
+    # With both notification files missing, the operations records still tell whether
+    # Teams was used here, so a lost ledger is not taken for a first setup. A standalone
+    # collector-error post does not prove delivery of any collection, so require a
+    # committed run ID.
     param([string]$Directory)
     $operations = Join-Path $Directory 'operations'
     if (-not (Test-Path -LiteralPath $operations -ErrorAction Stop)) { return $false }
@@ -729,6 +819,11 @@ function Get-CWNotifyLedger {
     }
     $state = Read-CWNotifyLedgerFile $Directory
     $created = $null -eq $state
+    # The start marker is always written before the ledger, so a ledger without it
+    # means the marker was lost.
+    if ($null -eq $marker -and -not $created) {
+        throw 'Missing notify-start.json for an existing notify-state.json. Restore both files from the same backup.'
+    }
     if ($null -ne $marker -and $null -ne $state -and ($marker.StartRunId -cne $state.StartRunId -or
         [DateTimeOffset]$marker.CreatedAtUtc -ne [DateTimeOffset]$state.CreatedAtUtc)) {
         throw 'notify-start.json does not match notify-state.json. Restore both files from the same output directory.'
@@ -750,15 +845,9 @@ function Get-CWNotifyLedger {
         return @{State=$state; Created=$false}
     }
     if ($null -eq $marker) {
-        if ($created) {
-            if ($StartRunId -notmatch '^[A-Za-z0-9_-]+$') { throw 'Cannot initialize notifications without a valid start run ID.' }
-            $marker = @{SchemaVersion=1; Phase='Initializing'; StartRunId=$StartRunId; CreatedAtUtc=$NowUtc.ToString('o')}
-            Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
-        }
-        else {
-            # Enroll a valid existing ledger without changing its baseline/cursors.
-            $marker = @{SchemaVersion=1; Phase='Active'; StartRunId=$state.StartRunId; CreatedAtUtc=(ConvertTo-CWNotifyTimeText $state.CreatedAtUtc)}
-        }
+        if ($StartRunId -notmatch '^[A-Za-z0-9_-]+$') { throw 'Cannot initialize notifications without a valid start run ID.' }
+        $marker = @{SchemaVersion=1; Phase='Initializing'; StartRunId=$StartRunId; CreatedAtUtc=$NowUtc.ToString('o')}
+        Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
     }
     if ($created) {
         $state = New-CWNotifyState -StartRunId $marker.StartRunId -NowUtc ([DateTimeOffset]$marker.CreatedAtUtc)
@@ -895,22 +984,15 @@ function Get-CWRunSourceResults {
         if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name) -or $seen.ContainsKey($name) -or
             (Get-CWNotifyField $entry 'Status') -notin @('Success','Failed')) { return $unread }
         $seen[$name] = $true
-        # Only new reports mark actionable warning episodes. Older Warnings included coverage notes.
-        if ($entry -is [Collections.IDictionary]) {
-            if (-not $entry.Contains('WarningRunId')) {
-                if ($entry.Contains('CoverageNotes')) { return $unread }
-                continue
-            }
-            $sourceWarnings = $entry['Warnings']
-        } else {
-            if ($null -eq $entry.PSObject.Properties['WarningRunId']) {
-                if ($null -ne $entry.PSObject.Properties['CoverageNotes']) { return $unread }
-                continue
-            }
-            if ($null -eq $entry.PSObject.Properties['Warnings']) { return $unread }
-            $sourceWarnings = $entry.Warnings
+        # Every source result carries its warnings, the run that began them and its
+        # coverage notes; a result without them is not read as having none.
+        foreach ($field in @('Warnings','WarningRunId','CoverageNotes')) {
+            $present = if ($entry -is [Collections.IDictionary]) { $entry.Contains($field) } else { $null -ne $entry.PSObject.Properties[$field] }
+            if (-not $present) { return $unread }
         }
-        $origin = $entry.WarningRunId
+        # Read directly: a function return would turn an empty array into $null.
+        if ($entry -is [Collections.IDictionary]) { $sourceWarnings = $entry['Warnings'] } else { $sourceWarnings = $entry.Warnings }
+        $origin = Get-CWNotifyField $entry 'WarningRunId'
         if ($sourceWarnings -isnot [array]) { return $unread }
         if ($sourceWarnings.Count -eq 0) {
             if ($null -ne $origin) { return $unread }
@@ -1052,7 +1134,7 @@ function Invoke-CWNotification {
                 # Core reserves a directory before collecting. An interrupted run
                 # can leave it empty. Any published archive makes this run eligible.
                 $artifacts = Get-ChildItem -LiteralPath $folder.FullName -Force -ErrorAction Stop |
-                    Where-Object { $_.Name -in @('candidates.json','candidates.csv','status.json') } | Select-Object -First 1
+                    Where-Object { $_.Name -in @('candidates.json','candidates.csv','notices.json','status.json') } | Select-Object -First 1
                 if ($artifacts) { $folder.Name }
             }
         })
@@ -1069,7 +1151,11 @@ function Invoke-CWNotification {
         }
         $pending = @($runIds | Where-Object { -not $state.HandledRuns.ContainsKey($_) })
         $sourcePending = @($runIds | Where-Object { -not $state.SourceRuns.ContainsKey($_) })
-        try { $items = @(Get-CWNotificationItems -Directory $directoryPath -RunIds $pending -Config $Config) }
+        try {
+            # Each run's decision was saved with it (notices.json); Teams only delivers it.
+            $batches = @(foreach ($runId in @($pending | Sort-Object)) { ,@((Read-CWRunNotices -Directory $directoryPath -RunId $runId).Items) })
+            $items = @(Merge-CWNoticeItems $batches)
+        }
         catch {
             # Remember the discovered runs even if the failing file/directory is
             # subsequently removed. A later retry must see all pending archives.
@@ -1092,7 +1178,7 @@ function Invoke-CWNotification {
             # With source failures turned off, neither the decision nor the card mentions them.
             $cardFailed = @(); $cardRecovered = @(); $cardTransient = @(); $cardWarnings = @(); $cardHeld = $null
             if ($notifyFailures) { $cardFailed = @($changes.Failed); $cardRecovered = @($changes.Recovered); $cardTransient = @($changes.Transient); $cardHeld = $changes.HeldRunId; $cardWarnings = @($changes.WarningGroups) }
-            $message = New-CWTeamsMessage -Items $items -Report $Report -Config $Config -FailedSources $cardFailed -RecoveredSources $cardRecovered -TransientFailures $cardTransient -SourceHeldRunId $cardHeld -WarningGroups $cardWarnings
+            $message = New-CWTeamsMessage -Items $items -Report $Report -Config $Config -FailedSources $cardFailed -RecoveredSources $cardRecovered -TransientFailures $cardTransient -SourceHeldRunId $cardHeld -WarningGroups $cardWarnings -PendingRuns $pending.Count
             try {
                 & $Send $message.Json
                 $result.Status = 'Sent'
@@ -1189,7 +1275,8 @@ function Send-CWTeamsMessage {
 }
 
 function Invoke-CWConfiguredNotification {
-    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)]$Report, [string]$ConfigPath)
+    # Config is the notification config the collection validated before it started.
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)]$Report, [Parameter(Mandatory = $true)]$Config)
     # An exception carries the stage it came from, so the operations record can say
     # which step failed without storing the message.
     $stage = 'WebhookRead'
@@ -1212,12 +1299,10 @@ function Invoke-CWConfiguredNotification {
         if ($null -ne $readFailure) { throw $readFailure }
         if ($null -eq $webhook) { return [pscustomobject]@{ Status = 'NotConfigured'; Items = 0; Shown = 0; Error = $null; SettingId = $null } }
         $webhookUrl = $webhook.Url
-        $stage = 'NotifyConfig'
-        $config = Read-CWNotifyConfig -Path $ConfigPath
         [void](Test-CWTeamsWebhookUrl -Url $webhookUrl)
         $stage = 'NotifyState'
         $send = { param($Json) [void](Send-CWTeamsMessage -WebhookUrl $webhookUrl -Json $Json) }
-        $result = Invoke-CWNotification -Directory $Directory -Report $Report -Config $config -Send $send
+        $result = Invoke-CWNotification -Directory $Directory -Report $Report -Config $Config -Send $send
     }
     catch {
         $_.Exception.Data['CriticalWatchStage'] = $stage

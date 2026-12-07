@@ -2,6 +2,8 @@
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '../src/Core.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 function Assert-Recovery($Condition,[string]$Message) { if (-not $Condition) {throw ('FAIL: '+$Message)} }
 if ($RecoverDirectory) {
     Assert-Recovery (Repair-CWPendingCommit $RecoverDirectory) 'The journal from the other engine must recover.'

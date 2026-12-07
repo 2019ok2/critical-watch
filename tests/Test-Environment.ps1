@@ -26,7 +26,7 @@ $task = [pscustomobject]@{
     })
     Actions = @([pscustomobject]@{
         Execute = $engine; WorkingDirectory = 'C:\Critical Watch'
-        Arguments = '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\Critical Watch\data" -ScheduledTaskPath "\CriticalWatch" -OperationsVersion 1'
+        Arguments = '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\Critical Watch\data" -ScheduledTaskPath "\CriticalWatch"'
     })
 }
 
@@ -108,18 +108,18 @@ $assessment.WindowsPlatform = $false
 $result = Get-CWTaskAssessment @assessment
 Assert-Environment ($result.Status -eq 'UnsupportedPlatform' -and -not $result.RequirementMet) 'Non-Windows must never report operational readiness'
 
-# Tasks registered for the batch monitor pass the task path and the record version.
+# Tasks registered for the batch monitor pass the task path.
 $assessment.WindowsPlatform = $true
 $assessment.Task = $task
 $task.Principal.LogonType = 'Password'
 $monitoredArguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory $output -ScheduledTaskPath '\CriticalWatch'
-Assert-Environment ($monitoredArguments -ceq $goodArguments) 'The registration command must include the task path and record version.'
-$task.Actions[0].Arguments = $goodArguments.Replace(' -ScheduledTaskPath "\CriticalWatch" -OperationsVersion 1','')
+Assert-Environment ($monitoredArguments -ceq $goodArguments) 'The registration command must include the task path.'
+$task.Actions[0].Arguments = $goodArguments.Replace(' -ScheduledTaskPath "\CriticalWatch"','')
 $result = Get-CWTaskAssessment @assessment -RequireTask
 Assert-Environment (-not $result.RequirementMet -and 'UnexpectedActionArguments' -in $result.Issues) 'A scheduled action missing its record identity must be flagged for re-registration.'
 $task.Actions[0].Arguments = $monitoredArguments
 $result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment ($result.RequirementMet -and $result.OperationsVersion -eq 1 -and $result.Actions[0].ScheduledTaskPath -ceq '\CriticalWatch' -and $result.Actions[0].CollectorPath -ceq $collector) 'A monitored task with spaces in its paths must parse every argument'
+Assert-Environment ($result.RequirementMet -and $result.Actions[0].ScheduledTaskPath -ceq '\CriticalWatch' -and $result.Actions[0].CollectorPath -ceq $collector) 'A monitored task with spaces in its paths must parse every argument'
 $task | Add-Member -NotePropertyMembers @{ TaskPath = '\'; TaskName = 'CriticalWatch' }
 $result = Get-CWTaskAssessment @assessment -RequireTask
 Assert-Environment ($result.RequirementMet) 'The task path argument must match the registered task'
@@ -127,9 +127,6 @@ $task.TaskName = 'CriticalWatch-Test'
 $result = Get-CWTaskAssessment @assessment -RequireTask
 Assert-Environment (-not $result.RequirementMet -and 'WrongScheduledTaskPath' -in $result.Issues) 'A task path argument of another task must be visible'
 $task.TaskName = 'CriticalWatch'
-$task.Actions[0].Arguments = $monitoredArguments.Replace('-OperationsVersion 1', '-OperationsVersion 2')
-$result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment (-not $result.RequirementMet -and 'UnsupportedOperationsVersion' -in $result.Issues -and $null -eq $result.OperationsVersion) 'An unknown record version must not count as monitored'
 $task.Actions[0].Arguments = $goodArguments
 
 $arguments = New-CWTaskArguments -CollectorPath $collector -OutputDirectory 'C:\' -ScheduledTaskPath '\CriticalWatch'

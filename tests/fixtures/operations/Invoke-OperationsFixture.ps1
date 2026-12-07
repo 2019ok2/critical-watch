@@ -55,7 +55,7 @@ function Invoke-WebRequest {
 }
 
 [IO.Directory]::CreateDirectory($OutputRoot) | Out-Null
-$scheduled = @{ ScheduledTaskPath = '\CriticalWatch'; OperationsVersion = 1 }
+$scheduled = @{ ScheduledTaskPath = '\CriticalWatch' }
 $now = [DateTimeOffset]'2026-12-03T00:00:00Z'
 $scenarios = @(
     @{ Name = 'TeamsFailed'; Teams = 'Reject'; Arguments = $scheduled }

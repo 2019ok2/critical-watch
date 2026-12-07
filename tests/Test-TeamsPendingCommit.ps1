@@ -5,6 +5,8 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'src/Core.ps1')
 . (Join-Path $root 'src/Notify.ps1')
 . (Join-Path $root 'src/BatchMonitor.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 function Assert-Journal($condition, $message) { if (-not $condition) { throw ('FAIL: ' + $message) } }
 
 $temp = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('cw-teams-journal-' + [guid]::NewGuid().ToString('N')))).FullName
@@ -82,7 +84,7 @@ try {
     $gather = {
         $read = Read-CWOperationRecords $temp
         $task = @{Status='Present'; Enabled=$true; LogonType='Password'; IntervalMinutes=720; StartBoundaryUtc=$clock.AddHours(1).ToString('o')
-            ScheduledTaskPath='\Fixture'; OperationsVersion=1; OutputDirectory=$temp}
+            ScheduledTaskPath='\Fixture'; OutputDirectory=$temp}
         @{Task=$task; Records=$read.Records; RecordsStatus=$read.Status; CorruptRecords=$read.Corrupt; HeldRecords=$read.Held}
     }
     $firstCheck = Invoke-CWBatchMonitor $monitorFolder $monitorConfig $gather {throw 'fixture Windows delivery declined'} $clock
@@ -97,7 +99,7 @@ try {
         $again.Delivered -eq 0) 'Windows retries the same journal-hold notification and subsequent polls do not repeat it.'
     $scheduled = $op.Clone()
     $scheduled.AttemptId = [guid]::NewGuid().ToString(); $scheduled.Origin = 'ScheduledTask'
-    $scheduled.TaskPath = $monitorConfig.TaskPath; $scheduled.OperationsVersion = 1
+    $scheduled.TaskPath = $monitorConfig.TaskPath
     $scheduled.StartedUtc = $clock.AddMinutes(11).ToString('o'); $scheduled.FinishedUtc = $clock.AddMinutes(12).ToString('o')
     Write-CWOperation $temp $scheduled
     $scheduledCheck = Invoke-CWBatchMonitor $monitorFolder $monitorConfig $gather $receive $clock.AddMinutes(15)

@@ -1,6 +1,8 @@
 ﻿$ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '../src/Core.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 
 function Assert-Review($Condition,[string]$Message) { if (-not $Condition) { throw ('FAIL: '+$Message) } }
 function New-ReviewFixture([string]$Source,[string]$Id,[double]$Score=9.0) {
@@ -97,21 +99,21 @@ try {
     Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers ([ordered]@{ALAS=$failure}) -NowUtc $now.AddHours(96) | Out-Null
     Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items.Count -eq 3) 'pending work must survive source failure and days without review'
 
-    # Version 1 output is no longer migrated: refuse it and leave the files untouched.
+    # Output in an unsupported format is refused and left untouched, never converted.
     $legacy=Join-Path $temp 'legacy'
     [IO.Directory]::CreateDirectory($legacy) | Out-Null
     $legacyText=ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;Sources=@{Old=@{Seen=@{};LastSuccessUtc=$now.ToString('o')}}}
     Write-CWAtomicText (Join-Path $legacy 'state.json') $legacyText
     $refused=$false
     try { Invoke-CriticalWatch -OutputDirectory $legacy -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*state.json*' }
-    Assert-Review ($refused -and [IO.File]::ReadAllText((Join-Path $legacy 'state.json')) -ceq $legacyText -and -not (Test-Path -LiteralPath (Join-Path $legacy 'runs'))) 'a version 1 state.json must be refused without changes'
+    Assert-Review ($refused -and [IO.File]::ReadAllText((Join-Path $legacy 'state.json')) -ceq $legacyText -and -not (Test-Path -LiteralPath (Join-Path $legacy 'runs'))) 'an unsupported state.json must be refused without changes'
     $legacyRuns=Join-Path $temp 'legacy-runs'
     $legacyRun=Join-Path $legacyRuns 'runs/20261203T000000000Z-old'
     [IO.Directory]::CreateDirectory($legacyRun) | Out-Null
     Write-CWAtomicText (Join-Path $legacyRun 'candidates.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;RunId='20261203T000000000Z-old';Items=@()})
     $refused=$false
     try { Invoke-CriticalWatch -OutputDirectory $legacyRuns -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*unsupported archived run*' }
-    Assert-Review ($refused -and -not (Test-Path -LiteralPath (Join-Path $legacyRuns 'review-state.json'))) 'version 1 run history must be refused, not imported'
+    Assert-Review ($refused -and -not (Test-Path -LiteralPath (Join-Path $legacyRuns 'review-state.json'))) 'unsupported run history must be refused, not imported'
 
     # A returning snapshot entry is new evidence even when its text is identical.
     $returnDir=Join-Path $temp 'returning'
@@ -186,6 +188,6 @@ try {
     $blocked=$false
     try { Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '未確認' | Out-Null } catch { $blocked=$true } finally { $lock.Dispose() }
     Assert-Review $blocked 'concurrent review must not race the collector'
-    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported version 1 data, last observation of unchanged records and locking'
+    Write-Host 'PASS: review queue retention, source merging, timestamp classification, recheck, notes, revisions, replay, advisory scope, unsupported data formats, last observation of unchanged records and locking'
 }
 finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force } }

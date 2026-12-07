@@ -1,40 +1,55 @@
 # Critical Watch の使い方
 
-Critical Watch は5つの公開情報源から脆弱性の候補を集め、前回からの変化をこの PC に保存します。CVSS 基本値が 9.0 以上、公開元による Critical 評価、CISA の悪用確認済みカタログ（KEV）への掲載のいずれかが収集条件です。KEV は初回は掲載日が収集期間に入る CVE を対象とし、その後はカタログの変更も追います。自分の環境に該当するかは、一覧を見て判断します。
+Critical Watch は、5つの公開情報源（NVD、Red Hat、Amazon Linux 2023、Oracle MySQL、CISA KEV）から重大な脆弱性の情報を集め、前回からの変化を記録します。CVSS 9.0 以上、公開元の Critical 評価、CISA KEV（悪用が確認された脆弱性のカタログ）への掲載のいずれかが収集の条件です。自分の環境に関係するかは、一覧を見て人が判断します。
 
-## 収集する
+この資料は最初の1回を試すための短い手順です。設定の詳細と仕組みは [README](../README.md) にあります。
 
-`critical-watch` フォルダーで PowerShell を開き、次の1行を実行します。
+## 1. 収集する
+
+clone したフォルダーで PowerShell を開き、次を実行します。
 
 ```powershell
-.\Collect-Critical.ps1 -OutputDirectory .\data\watch -NoNotify
+.\Collect-Critical.ps1
 ```
 
-これで **収集 → 前回との比較 → レポート保存** が1回で完了します。初回は `-OutputDirectory` に未作成のフォルダーを指定してください。2回目以降も同じフォルダーを指定すると、前回からの変更を追跡できます。
+1回の実行で、取得、前回との比較、保存までを行います。初回は直前1日分を取得し、2回目以降は前回の続きから取得します。前回と内容が同じ記録は変更として扱いません。終わると、取得元ごとの結果と、この回の保存先（`Saved run:`）が表示されます。
 
-Critical への昇格・格下げ・再昇格を再現するには、リポジトリ直下で `.\tests\Test-RatingTransitions.ps1` を実行します。このオフライン試験は毎回新しい一時フォルダーを使います。[新規運用の検証記録](fresh-start-validation.md)
-
-## 結果を見る
-
-実行後、画面の `Saved run` に表示されたフォルダーを開きます。
+## 2. 結果を見る
 
 | 知りたいこと | 開くファイル |
 |---|---|
-| 今回、何が追加・更新されたか | `candidates.csv`。Excelで件名、変更理由、参照URLを確認できます。 |
-| 取得元はすべて成功したか | `status.json`。取得元ごとの成否と件数が載っています。変更が0件でも保存されます。 |
-| 取得元の警告が届いた理由は何か | 通知に表示された実行の `status.json` を開き、該当する取得元の `Warnings` を確認します。 |
-| 前回までの分を含めて、何が確認待ちか | `data/watch/review-queue.csv`。確認待ちの候補をまとめた一覧です。 |
+| 確認が必要な脆弱性 | `data\review-queue.csv`。前回までの分も含む確認待ちの一覧で、Excel で開けます。確認が済んだら閉じてください |
+| この回に何が変わったか | `Saved run:` のフォルダーの `candidates.csv` |
+| この回に何を通知するか | 同じフォルダーの `notices.json`。Teams と Windows 通知はこの内容を届けます |
+| 取得元がすべて成功したか | 同じフォルダーの `status.json`。取得元の警告の詳細もここにあります |
 
-## Windows・Teams 通知と自動実行
+## 3. 確認した結果を記録する
 
-手動で使う場合は、必要なときに同じ収集コマンドを実行します。12時間ごとに自動収集し、Windows で通知を受け取る場合は、収集用アカウントで収集タスクを、通知を受け取る利用者で監視タスクを一度ずつ登録します。両方に収集と同じ保存先を指定します。
+一覧の `Id` と `Revision` を指定して、確認状態とメモを記録します。次の ID と数値は例です。
 
 ```powershell
-# サインイン中に収集するタスクを登録
-.\Register-CriticalTask.ps1 -OutputDirectory .\data\watch
-
-# この Windows 利用者に通知する監視タスクを登録
-.\Register-CriticalBatchMonitor.ps1 -OutputDirectory .\data\watch
+.\Set-CriticalReview.ps1 -Id 'CVE-2026-12345' -ExpectedRevision 2 -Status '確認済み' -Note '対象外（利用していない製品）'
 ```
 
-登録後、既定では RHEL・Amazon Linux・MySQL に関係する新規候補や重要な更新を日本語で通知します。手動収集の `-NoNotify` は今回の Teams 投稿だけを省きます。Teams にも届けたい場合は Webhook を設定し、手動実行では `-NoNotify` を外します。Teams・自動収集・Windows 通知の設定は [README の第4〜6章](../README.md) にあります。
+記録した候補は、内容が変わらない限り確認待ちに戻りません。スコアや影響製品が変わると、メモを残したまま再確認に戻ります。
+
+## 4. 自動で収集して通知を受ける
+
+12時間ごとに自動で収集し、Windows 通知で知らせるには、次の2つを一度ずつ登録します。
+
+```powershell
+# 収集に使うアカウントで：12時間ごとの収集タスク
+.\Register-CriticalTask.ps1
+
+# 通知を受ける利用者で：Windows 通知の監視
+.\Register-CriticalBatchMonitor.ps1
+```
+
+既定では、RHEL・Amazon Linux・MySQL に関係する新規の脆弱性と重要な変更を通知します。収集の失敗やタスクの停止も知らせます。Teams にも送る場合は、[README 第4章](../README.md#4-teams-通知) で Webhook を設定します。
+
+## 5. うまくいかないとき
+
+- 終了コード（`$LASTEXITCODE`）が `2` なら一部の失敗、`1` なら中断です。表示された警告と `status.json` を確認します。
+- 一覧の CSV を開いたままだと一覧を更新できません。閉じてからもう一度収集します。
+- 以前の版で作った出力先では、収集が止まることがあります。`-OutputDirectory` で新しいフォルダーを指定して始めます（[README 第8章](../README.md#8-最新版に更新する)）。
+- 取得元に接続できるかは `.\Test-CriticalEnvironment.ps1` で確かめられます（[README 第1章](../README.md#1-導入)）。

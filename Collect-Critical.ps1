@@ -20,10 +20,8 @@ One or more of NVD, RedHat, AmazonLinux2023, OracleMySQL, CISAKEV. Defaults to a
 Collection end time. Omit for current UTC; useful for an explicit historical run
 with a separate OutputDirectory.
 .PARAMETER ScheduledTaskPath
-Set by the registered task (with OperationsVersion) to mark a scheduled run in the
-operations record. Manual runs omit it.
-.PARAMETER OperationsVersion
-Operations record format the registered task expects. Only 1 is supported.
+Set by the registered task to mark a scheduled run in the operations record. Manual
+runs omit it.
 #>
 [CmdletBinding()]
 param(
@@ -35,8 +33,7 @@ param(
     [DateTimeOffset]$NowUtc=[DateTimeOffset]::UtcNow,
     [switch]$NoNotify,
     [string]$NotifyConfigPath,
-    [ValidatePattern('^\\[^"]+$')][string]$ScheduledTaskPath,
-    [ValidateRange(1,1)][int]$OperationsVersion
+    [ValidatePattern('^\\[^"]+$')][string]$ScheduledTaskPath
 )
 $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
@@ -53,14 +50,22 @@ try {
     $OutputDirectory = Resolve-CWEnvironmentOutputPath -Path $OutputDirectory
     # The start is recorded before anything can fail, so a monitor can tell a run that
     # never started from one that stopped part way.
-    $operation = New-CWOperationRecord -TaskPath $ScheduledTaskPath -OperationsVersion $OperationsVersion
+    $operation = New-CWOperationRecord -TaskPath $ScheduledTaskPath
     $operationSaved = Save-CWOperation -Directory $OutputDirectory -Record $operation
     # The final record says so too, so the record and the exit code agree.
     if (-not $operationSaved) { $operation.RecordFailures = @('StartNotSaved') }
     if (-not $NotifyConfigPath) { $NotifyConfigPath = Get-CWDefaultNotifyConfigPath -Root $PSScriptRoot }
+    # Each run decides what to notify while it is saved. A config that cannot be read
+    # stops the run here, before any source is fetched or checkpoint moves, so the
+    # next run after the fix collects the same period instead of skipping it.
+    try { $notifyConfig = Read-CWNotifyConfig -Path $NotifyConfigPath }
+    catch {
+        $_.Exception.Data['CriticalWatchErrorCode'] = 'InvalidNotifyConfig'
+        throw
+    }
     # With a webhook set, Teams covers runs from the first one that starts with it. That
     # is saved before collecting, so this run is still sent when its own notification
-    # fails first (an invalid config) or a run started later notifies first.
+    # fails first or a run started later notifies first.
     if (Test-CWTeamsWebhookConfigured) {
         # A later initialization could classify this run as pre-notification history.
         [void](Initialize-CWNotifyStart -Directory $OutputDirectory -StartRunId (Get-CWRunIdPrefix $NowUtc))
@@ -81,9 +86,8 @@ try {
             'CISAKEV' { $fetchers.CISAKEV={ Get-CisaKevCandidates -FetchJson $fetchJson } }
         }
     }
-    $report=Invoke-CriticalWatch -OutputDirectory $OutputDirectory -SourceFetchers $fetchers -NowUtc $NowUtc -InitialLookbackDays $InitialLookbackDays -OverlapHours $OverlapHours
+    $report=Invoke-CriticalWatch -OutputDirectory $OutputDirectory -SourceFetchers $fetchers -NowUtc $NowUtc -InitialLookbackDays $InitialLookbackDays -OverlapHours $OverlapHours -NoticeConfig $notifyConfig
     Set-CWOperationCollection -Record $operation -Report $report
-    Set-CWOperationVulnerabilityNotice -Record $operation -Report $report -Directory $OutputDirectory -ConfigPath $NotifyConfigPath
     $report.Sources | Select-Object Source,Status,MatchingRecords,NewOrUpdated,Error | Format-Table -Wrap -AutoSize | Out-Host
     Write-Host ('Result: {0}; new/updated candidates: {1}' -f $report.Status,$report.CandidateCount)
     Write-Host ('Review queue: {0} pending / {1} total; review-relevant changes in this run: {2}' -f $report.ReviewPendingCount,$report.ReviewTotalCount,$report.ReviewRequiredChanges)
@@ -92,12 +96,11 @@ try {
     foreach ($sourceResult in $report.Sources) { foreach ($warning in $sourceResult.Warnings) { Write-Warning ($sourceResult.Source + ': ' + $warning) } }
     foreach ($refreshError in $report.LatestRefreshErrors) { Write-Warning $refreshError }
     $exitCode = [int]$report.ExitCode
-    if ($exitCode -eq 0 -and (($operation['VulnerabilityNotice'] -and $operation.VulnerabilityNotice['Failed']) -or $operation['VulnerabilityRetryFailures'] -gt 0)) { $exitCode = 2 }
     if ($NoNotify) { $operation.TeamsStatus = 'Skipped' }
     else {
         # The collection is already saved; a notification problem never rolls it back.
         try {
-            $notification = Invoke-CWConfiguredNotification -Directory $OutputDirectory -Report $report -ConfigPath $NotifyConfigPath
+            $notification = Invoke-CWConfiguredNotification -Directory $OutputDirectory -Report $report -Config $notifyConfig
             Set-CWOperationNotification -Record $operation -Notification $notification
             switch ($notification.Status) {
                 'NotConfigured' { Write-Host 'Teams notification: not configured (run Set-CriticalTeamsWebhook.ps1 to enable)' }
@@ -122,6 +125,7 @@ try {
 catch {
     $collectorError = $_.Exception.Message
     $collectorErrorType = $_.Exception.GetBaseException().GetType().Name
+    if ($_.Exception.Data['CriticalWatchErrorCode']) { $collectorErrorType = [string]$_.Exception.Data['CriticalWatchErrorCode'] }
     Write-Error -Message $collectorError -ErrorAction Continue
     $teamsStatus = 'Skipped'
     if (-not $NoNotify) {

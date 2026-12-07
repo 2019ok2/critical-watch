@@ -4,6 +4,8 @@ $ErrorActionPreference='Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '../src/Core.ps1')
 . (Join-Path $PSScriptRoot '../src/Alas.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 function Assert-Fingerprint($Condition,[string]$Message) { if (-not $Condition) { throw $Message } }
 
 if ($Directory) {

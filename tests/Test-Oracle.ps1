@@ -244,6 +244,8 @@ Assert-OracleTest ($untrackedCorrection.Items.Count -eq 0) 'A vulnerability outs
 # The same correction through the collector reopens the review and replaces the
 # stored MySQL CVSS 9.7 evidence, keeping the human note.
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'src/Core.ps1')
+# Every collection saves its notification decision; these tests use the shipped defaults.
+$PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 $ledger = Join-Path ([IO.Path]::GetTempPath()) ('cw-oracle-' + [guid]::NewGuid().ToString('N'))
 try {
     $correction.Document = New-OracleProductCorrection '2026-11-17T13:00:00-07:00' 'MYSQL-84' 9.7
