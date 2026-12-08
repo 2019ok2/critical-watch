@@ -91,7 +91,7 @@ function Get-CWMonitorInputDefaults {
 }
 
 function Get-CWMonitorHeldRecords {
-    # Record files that exist but could not be read (damaged, or being replaced). Any of
+    # Record files that exist but could not be read (damaged, or held open). Any of
     # them may hold the start or the result of a run, so judgments that rest on a record
     # being absent wait for them. A damaged file named only in CorruptRecords has no
     # known write time and holds every such judgment.
@@ -99,10 +99,10 @@ function Get-CWMonitorHeldRecords {
     $held = @{}
     foreach ($item in @($Observation.HeldRecords | Where-Object { $_ -is [Collections.IDictionary] })) {
         $name = [string]$item['Name']
-        if ($name) { $held[$name.ToLowerInvariant()] = @{ AttemptId = [IO.Path]::GetFileNameWithoutExtension($name); LastWriteUtc = (ConvertTo-CWMonitorTime $item['LastWriteUtc']) } }
+        if ($name) { $held[$name.ToLowerInvariant()] = @{ AttemptId = (Get-CWOperationAttemptId $name); LastWriteUtc = (ConvertTo-CWMonitorTime $item['LastWriteUtc']) } }
     }
     foreach ($name in @($Observation.CorruptRecords | Where-Object { $_ } | ForEach-Object { [string]$_ })) {
-        if (-not $held.ContainsKey($name.ToLowerInvariant())) { $held[$name.ToLowerInvariant()] = @{ AttemptId = [IO.Path]::GetFileNameWithoutExtension($name); LastWriteUtc = $null } }
+        if (-not $held.ContainsKey($name.ToLowerInvariant())) { $held[$name.ToLowerInvariant()] = @{ AttemptId = (Get-CWOperationAttemptId $name); LastWriteUtc = $null } }
     }
     return @($held.Values)
 }
@@ -994,10 +994,7 @@ function Get-CWMonitorOpenedText {
             if ($detail.CollectionCompleted) { $head = (Format-CWMonitorTime $detail.StartedUtc) + 'の収集は完了しました。' }
             switch ([string]$detail.ErrorStage) {
                 'WebhookRead' { return ($head + '保存したWebhookを読み取れず、Teamsへ送信できませんでした。') }
-                'NotifyState' {
-                    if ($detail['ErrorCode'] -eq 'PendingCollectionCommit') { return ($head + 'pending-commit.json が残っていたため Teams への送信を保留しました。次回の収集で保存を完了して再試行します。') }
-                    return ($head + '通知に必要な状態や実行記録を確認できません。')
-                }
+                'NotifyState' { return ($head + '通知に必要な状態や実行記録を確認できません。') }
             }
             if ([string]$detail['TeamsErrorCode'] -eq 'WebhookUnreadable') { return ($head + '保存したWebhookを読み取れず、Teamsへ送信できませんでした。') }
             if ($null -ne $detail.PendingItems -and [int]$detail.PendingItems -gt 0) { return ($head + '監視対象' + [int]$detail.PendingItems + '件の通知を送信できませんでした。次回の通知処理で再判定します。') }
@@ -1241,7 +1238,7 @@ function Get-CWMonitoredRunRecords {
     if ($null -eq $since) { return }
     foreach ($record in @($Observation['Records'])) {
         if ($record -isnot [Collections.IDictionary] -or $record['Phase'] -ne 'Finished') { continue }
-        if (-not $record['RunId'] -or (-not $record['SourceWarnings'] -and $record['ErrorCode'] -ne 'PendingCollectionCommit')) { continue }
+        if (-not $record['RunId'] -or -not $record['SourceWarnings']) { continue }
         $started = ConvertTo-CWMonitorTime $record['StartedUtc']
         if ($null -eq $started -or $started -lt $since -or $started -lt $NowUtc.AddDays(-95)) { continue }
         $manual = $record['Origin'] -eq 'Manual' -and -not $record['TaskPath']
@@ -1289,21 +1286,6 @@ function New-CWMonitorCollectionAlerts {
     foreach ($record in $records) {
         $runId = [string]$record['RunId']
         $at = (ConvertTo-CWMonitorTime $record.StartedUtc).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
-        # Scheduled Teams failures already have an incident. A manual hold is
-        # a one-time notice about this attempt, independent of scheduled health.
-        if ($record.Origin -eq 'Manual' -and $record['TeamsStatus'] -eq 'Failed' -and $record['ErrorStage'] -eq 'NotifyState' -and $record['ErrorCode'] -eq 'PendingCollectionCommit') {
-            $key = 'ManualTeamsPendingCommit|' + $record.AttemptId
-            if (-not $State.Processed.ContainsKey($key)) {
-                $alert = Get-CWMonitorOutboxDefaults
-                $alert.NotificationId = 'n' + (Get-CWMonitorHash ([string]$Config.SettingId + '|' + $key))
-                $alert.Kind = 'ManualTeamsPendingCommit'
-                $alert.CreatedUtc = $NowUtc.ToString('o')
-                $alert.Title = 'Critical Watch — 手動収集の Teams 送信を保留'
-                $alert.Lines = @(($at + ' の収集で pending-commit.json が残っていたため、Teams に送信できませんでした。'), '次回の収集で保存を完了して再試行します。')
-                $State.Processed[$key] = $NowUtc.ToString('o')
-                $alert
-            }
-        }
         $warnings = $record['SourceWarnings']
         if ($warnings) {
             foreach ($source in ($warnings.Keys | Sort-Object)) {
@@ -1409,8 +1391,8 @@ function Invoke-CWBatchMonitor {
 function Test-CWMonitorOperationRecord {
     param([Collections.IDictionary]$Record, [string]$Name)
     foreach ($field in (Get-CWMonitorInputDefaults 'Record').Keys) { if (-not $Record.Contains($field)) { return $false } }
-    if ($Record['SchemaVersion'] -ne 1 -or ([string]$Record['AttemptId'] + '.json') -ine $Name -or
-        $Record['Origin'] -notin @('Manual', 'ScheduledTask') -or $Record['Phase'] -notin @('Started', 'Finished') -or
+    if ($Record['SchemaVersion'] -ne 1 -or $Record['Phase'] -notin @('Started', 'Finished') -or (Get-CWOperationFileName $Record) -ine $Name -or
+        $Record['Origin'] -notin @('Manual', 'ScheduledTask') -or
         $null -eq (ConvertTo-CWMonitorTime $Record['StartedUtc']) -or $Record['Sources'] -isnot [Collections.IDictionary]) { return $false }
     if (($Record['Origin'] -eq 'ScheduledTask') -ne (-not [string]::IsNullOrWhiteSpace($Record['TaskPath']))) { return $false }
     foreach ($sourceStatus in $Record.Sources.Values) {
@@ -1439,28 +1421,32 @@ function Test-CWMonitorOperationRecord {
 }
 
 function Read-CWOperationRecords {
-    # Reads <output>\operations. A file being replaced at this moment is read next time.
-    # Held lists every file that exists but could not be used now (damaged, or being
-    # replaced), with its write time, so the monitor can wait for it; Corrupt names the
-    # damaged ones.
-    param([Parameter(Mandatory = $true)][string]$OutputDirectory)
+    # Reads <output>\operations: the records written in the last 90 days. Older files stay
+    # where they are and are not read. An attempt is known by its finished record once
+    # that can be read, otherwise by its start. A file that cannot be read now (another
+    # process has it open) is read next time. Held lists every file that exists but could
+    # not be used now (damaged, or held), with its write time, so the monitor can wait for
+    # it; Corrupt names the damaged ones. Neither names a file of an attempt whose
+    # finished record was read.
+    param([Parameter(Mandatory = $true)][string]$OutputDirectory, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
     $result = @{ Status = 'Ok'; Records = @(); Corrupt = @(); Held = @() }
     $folder = Join-Path $OutputDirectory 'operations'
-    try { $files = [IO.Directory]::GetFiles($folder, '*.json') }
+    try { $files = @(([IO.DirectoryInfo]::new($folder)).GetFiles('*.json')) }
     catch {
         $failure = $_.Exception.GetBaseException()
         if ($failure -is [IO.DirectoryNotFoundException]) { return $result }
         if ($failure -is [UnauthorizedAccessException]) { $result.Status = 'AccessDenied' } else { $result.Status = 'Error' }
         return $result
     }
-    $records = New-Object 'Collections.Generic.List[object]'
+    $oldest = $NowUtc.UtcDateTime.AddDays(-90)
+    $byAttempt = @{}
     $corrupt = New-Object 'Collections.Generic.List[string]'
     $held = New-Object 'Collections.Generic.List[object]'
     foreach ($file in $files) {
-        $name = [IO.Path]::GetFileName($file)
-        $written = $null
-        try { $written = ([DateTimeOffset][IO.File]::GetLastWriteTimeUtc($file)).ToString('o') } catch { $written = $null }
-        try { $text = [IO.File]::ReadAllText($file) }
+        if ($file.LastWriteTimeUtc -lt $oldest) { continue }
+        $name = $file.Name
+        $written = ([DateTimeOffset]$file.LastWriteTimeUtc).ToString('o')
+        try { $text = [IO.File]::ReadAllText($file.FullName) }
         catch {
             $failure = $_.Exception.GetBaseException()
             if ($failure -is [UnauthorizedAccessException]) { $result.Status = 'AccessDenied'; return $result }
@@ -1477,15 +1463,19 @@ function Read-CWOperationRecords {
             try { $valid = Test-CWMonitorOperationRecord $record $name }
             catch { $valid = $false }
         }
-        if ($valid) { $records.Add($record) }
-        else {
+        if (-not $valid) {
             $corrupt.Add($name)
             $held.Add(@{ Name = $name; LastWriteUtc = $written })
+            continue
         }
+        $id = ([string]$record.AttemptId).ToLowerInvariant()
+        if (-not $byAttempt.ContainsKey($id) -or $record.Phase -eq 'Finished') { $byAttempt[$id] = $record }
     }
-    $result.Records = @($records.ToArray())
-    $result.Corrupt = @($corrupt.ToArray())
-    $result.Held = @($held.ToArray())
+    $finished = @{}
+    foreach ($id in $byAttempt.Keys) { if ($byAttempt[$id].Phase -eq 'Finished') { $finished[$id] = $true } }
+    $result.Records = @($byAttempt.Values)
+    $result.Corrupt = @($corrupt | Where-Object { -not $finished.ContainsKey((Get-CWOperationAttemptId $_).ToLowerInvariant()) })
+    $result.Held = @($held | Where-Object { -not $finished.ContainsKey((Get-CWOperationAttemptId $_.Name).ToLowerInvariant()) })
     return $result
 }
 
@@ -1599,7 +1589,7 @@ function Read-CWRunNoticeFiles {
         catch {
             $failure = $_.Exception.GetBaseException()
             if ($failure -is [UnauthorizedAccessException]) { $result.Status = 'AccessDenied'; return $result }
-            # A file being written or replaced right now is read at the next check.
+            # A file another process has open right now is read at the next check.
             if ($failure -is [IO.FileNotFoundException] -or ($failure -is [IO.IOException] -and ($failure.HResult -band 0xffff) -in @(32, 33))) { continue }
             $corrupt.Add($runId)
         }
@@ -1617,7 +1607,7 @@ function Get-CWMonitorObservation {
     $task = ConvertTo-CWMonitorTaskObservation -Snapshot $snapshot -Config $Config
     $evidence = @()
     if ($task.Status -eq 'Present') { $evidence = @(Get-CWTaskLaunchEvidence -TaskPath ([string]$Config.TaskPath) -SinceUtc $NowUtc.AddDays(-14)) }
-    $records = Read-CWOperationRecords -OutputDirectory ([string]$Config.OutputDirectory)
+    $records = Read-CWOperationRecords -OutputDirectory ([string]$Config.OutputDirectory) -NowUtc $NowUtc
     $known = $null
     if ($null -ne $State -and $State['Processed'] -is [Collections.IDictionary]) { $known = $State.Processed }
     $notices = Read-CWRunNoticeFiles -OutputDirectory ([string]$Config.OutputDirectory) -SinceUtc $Config['MonitorStartUtc'] -Known $known

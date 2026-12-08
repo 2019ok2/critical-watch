@@ -12,27 +12,41 @@ function Assert-Operations {
 }
 
 function Read-OperationRecords {
+    # One record per attempt: its finished record once saved, otherwise its start.
     param([string]$OutputDirectory)
     $folder = Join-Path $OutputDirectory 'operations'
     if (-not (Test-Path -LiteralPath $folder -PathType Container)) { return @() }
-    return @(Get-ChildItem -LiteralPath $folder -Filter '*.json' -File | ForEach-Object {
-        ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $_.FullName)
-    })
+    $byAttempt = [ordered]@{}
+    foreach ($file in @(Get-ChildItem -LiteralPath $folder -Filter '*.json' -File | Sort-Object Name)) {
+        $record = ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $file.FullName)
+        if (-not $byAttempt.Contains($record.AttemptId) -or $record.Phase -eq 'Finished') { $byAttempt[$record.AttemptId] = $record }
+    }
+    return @($byAttempt.Values)
 }
 
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('cw operations ' + [guid]::NewGuid().ToString('N'))
 $previousTelemetry = $env:POWERSHELL_TELEMETRY_OPTOUT
 try {
-    # The start and the final result of one attempt share one file.
+    # The start and the final result of one attempt are two new files; neither is
+    # replaced, so a monitor reading the start never blocks the result.
     $direct = Join-Path $temporary 'direct'
     $record = New-CWOperationRecord -TaskPath '\CriticalWatch' -StartedUtc ([DateTimeOffset]'2026-12-03T00:00:00Z')
     Assert-Operations (Save-CWOperation -Directory $direct -Record $record) 'The start record must be saved.'
     $saved = @(Read-OperationRecords $direct)
     Assert-Operations ($saved.Count -eq 1 -and $saved[0].Phase -eq 'Started' -and $saved[0].AttemptId -eq $record.AttemptId -and $null -eq $saved[0].FinishedUtc) 'A started attempt must be visible before the collection ends.'
-    $record.ExitCode = 0
-    Assert-Operations (Complete-CWOperation -Directory $direct -Record $record -FinishedUtc ([DateTimeOffset]'2026-12-03T00:01:00Z')) 'The final record must be saved.'
+    $startPath = Join-Path (Join-Path $direct 'operations') ($record.AttemptId + '.started.json')
+    $startBytes = [IO.File]::ReadAllBytes($startPath)
+    $reader = [IO.File]::Open($startPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    try {
+        $record.ExitCode = 0
+        Assert-Operations (Complete-CWOperation -Directory $direct -Record $record -FinishedUtc ([DateTimeOffset]'2026-12-03T00:01:00Z')) 'The final record must be saved while the start is open in another reader.'
+    }
+    finally { $reader.Dispose() }
     $saved = @(Read-OperationRecords $direct)
-    Assert-Operations ($saved.Count -eq 1 -and $saved[0].Phase -eq 'Finished' -and $saved[0].AttemptId -eq $record.AttemptId) 'The final record must replace the start record at the same path.'
+    $names = @(Get-ChildItem -LiteralPath (Join-Path $direct 'operations') -File | ForEach-Object { $_.Name } | Sort-Object)
+    Assert-Operations ($saved.Count -eq 1 -and $saved[0].Phase -eq 'Finished' -and $saved[0].AttemptId -eq $record.AttemptId -and
+        ($names -join ',') -ceq ($record.AttemptId + '.finished.json,' + $record.AttemptId + '.started.json') -and
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($startPath)) -ceq [Convert]::ToBase64String($startBytes)) 'The final record is a file of its own; the start stays as it was.'
     $fields = @($saved[0].PSObject.Properties | ForEach-Object { $_.Name })
     foreach ($name in @('SchemaVersion','AttemptId','RunId','TaskPath','Origin','StartedUtc','FinishedUtc','Phase','Sources','OutputStatus','TeamsStatus','ErrorStage','ErrorCode','PendingItems','ExitCode')) {
         Assert-Operations ($fields -contains $name) ('The operations record must contain ' + $name)
@@ -104,7 +118,7 @@ try {
     $startFailure=$results['TeamsStartFailure']
     $startOutput=$startFailure.OutputDirectory
     Assert-Operations ($startFailure.ExitCode -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $startOutput 'state.json')) -and -not (Test-Path -LiteralPath (Join-Path $startOutput 'runs')) -and
-        -not (Test-Path -LiteralPath (Join-Path $startOutput 'pending-commit.json'))) 'When the start of Teams delivery cannot be saved, the collection stops before collecting and saves no run Teams would not owe.'
+        -not (Test-Path -LiteralPath (Join-Path $startOutput 'journal'))) 'When the start of Teams delivery cannot be saved, the collection stops before collecting and saves no run Teams would not owe.'
     $empty = $results['EmptyInvalidConfig']
     $emptyOp = @(Read-OperationRecords $empty.OutputDirectory | Where-Object { $_.ErrorCode -eq 'InvalidNotifyConfig' })
     Assert-Operations ($empty.ExitCode -eq 1 -and $emptyOp.Count -eq 1 -and @(Get-ChildItem -LiteralPath (Join-Path $empty.OutputDirectory 'runs') -Directory).Count -eq 1) 'An invalid config aborts even with Teams skipped, adding no run after the earlier one.'

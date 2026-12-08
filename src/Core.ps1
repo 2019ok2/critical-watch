@@ -28,14 +28,16 @@ function ConvertTo-CWHashtable {
 }
 
 function Write-CWAtomicText {
+    # Replaces a file that can be made again: a derived file, a list, a setting. The text
+    # is written to <name>.tmp and swapped in whole. A replace fails while another process
+    # holds the file, so callers of files written on every run treat that as a note and
+    # carry on. Nothing is deleted: a failure leaves <name>.tmp, which the next write
+    # overwrites.
     param([string]$Path, [AllowEmptyString()][string]$Text, [switch]$Bom)
-    $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        [IO.File]::WriteAllText($temporary, $Text, (New-Object Text.UTF8Encoding([bool]$Bom)))
-        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
-        else { [IO.File]::Move($temporary, $Path) }
-    }
-    finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+    $temporary = $Path + '.tmp'
+    [IO.File]::WriteAllText($temporary, $Text, (New-Object Text.UTF8Encoding([bool]$Bom)))
+    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
+    else { [IO.File]::Move($temporary, $Path) }
 }
 
 function Get-CWHash {
@@ -209,7 +211,6 @@ function Get-CWCheckpointProjection {
 function Add-CWRunCommit {
     # Publishes a run: a Commit entry names its files by length and hash.
     param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$History, [Parameter(Mandatory=$true)][string]$RunId)
-    Add-CWHistoryCreated -Directory $Directory -History $History
     $runDirectory = Join-Path (Join-Path $Directory 'runs') $RunId
     $files = [ordered]@{}
     foreach ($name in Get-CWRunFileNames) { $files[$name] = Get-CWFileFact (Join-Path $runDirectory $name) }
@@ -326,10 +327,11 @@ function Invoke-CriticalWatch {
         # its projections.
         $history=Read-CWHistory -Directory $directory
         Assert-CWHistoryComplete -Directory $directory -History $history
+        # The history exists before anything is prepared against it.
+        Add-CWHistoryCreated -Directory $directory -History $history
         # Saved before this run, so the run is owed to Teams even when this collection
         # stops and a later one completes its commit.
         if ($StartTeams) { Add-CWTeamsStart -Directory $directory -History $history }
-        $statePath = Join-Path $directory 'state.json'
         $state=Get-CWCheckpointProjection -Directory $directory -History $history -Notes $projectionNotes
         $reviewState=Get-CWReviewProjection -Directory $directory -History $history -Notes $projectionNotes
         $runId = (Get-CWRunIdPrefix $NowUtc) + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
@@ -532,23 +534,31 @@ function Invoke-CriticalWatch {
         Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $noticesText)) $runId
         Assert-CWRunObservations (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $observationsText)) $runId
         # The journal holds everything this commit saves, so a stopped commit is completed
-        # with the same content.
-        $pending=@{SchemaVersion=3;RunId=$runId;ObservationsText=$observationsText;JsonText=$json;CsvText=$csv;NoticesText=$noticesText;Report=$report}
-        Write-CWAtomicText (Join-Path $directory 'pending-commit.json') (ConvertTo-Json -InputObject $pending -Depth 100)
-        [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
-        Write-CWAtomicText (Join-Path $runDirectory 'observations.json') $observationsText
-        Write-CWAtomicText (Join-Path $runDirectory 'candidates.json') $json
-        Write-CWAtomicText (Join-Path $runDirectory 'candidates.csv') $csv -Bom
-        Write-CWAtomicText (Join-Path $runDirectory 'notices.json') $noticesText
-        # The Commit entry publishes the run. The review ledger and the checkpoints written
-        # after it catch up from the history when this stops before them.
+        # with the same content. It is named for the history entry that will publish the
+        # run and is never removed: the history and the run's status.json say whether the
+        # commit finished. Every file of the commit is new, so no file another process
+        # holds can stop it.
+        $journalSeq=[int]$history.LastSeq+1
+        $journal=[ordered]@{SchemaVersion=1;Seq=$journalSeq;PreviousHash=$history.LastHash;RunId=$runId;ObservationsText=$observationsText;JsonText=$json;CsvText=$csv;NoticesText=$noticesText;Report=$report}
+        $journalFolder=Join-Path $directory 'journal'
+        [void][IO.Directory]::CreateDirectory($journalFolder)
+        Write-CWNewText (Join-Path $journalFolder ($journalSeq.ToString('D8')+'.json')) (ConvertTo-Json -InputObject $journal -Depth 100)
+        [void][IO.Directory]::CreateDirectory($runDirectory)
+        Write-CWNewText (Join-Path $runDirectory 'observations.json') $observationsText
+        Write-CWNewText (Join-Path $runDirectory 'candidates.json') $json
+        Write-CWNewText (Join-Path $runDirectory 'candidates.csv') $csv -Bom
+        Write-CWNewText (Join-Path $runDirectory 'notices.json') $noticesText
+        # The Commit entry publishes the run. The review ledger and the checkpoints after
+        # it are derived from the history: one that cannot be replaced now is caught up
+        # by the next command.
         $commit=Add-CWRunCommit -Directory $directory -History $history -RunId $runId
         Sync-CWHistoryProjection -Directory $directory -History $history -State $reviewState -Apply 'Update-CWReviewState'
-        Write-CWAtomicText (Join-Path $directory 'review-state.json') (ConvertTo-Json -InputObject $reviewState -Depth 100)
+        Save-CWProjection -Directory $directory -Name 'review-state.json' -State $reviewState -Notes $projectionNotes
         # The checkpoints already include this run's observations.
         $state.LedgerSeq=$commit.Seq
         $state.LedgerHash=$commit.Hash
-        Write-CWAtomicText $statePath (ConvertTo-Json -InputObject $state -Depth 100)
+        Save-CWProjection -Directory $directory -Name 'state.json' -State $state -Notes $projectionNotes
+        $report.ProjectionNotes=@($projectionNotes.ToArray())
         $refreshErrors = New-Object 'Collections.Generic.List[string]'
         $reviewViews=Write-CWReviewViews -Directory $directory -State $reviewState
         $report.ReviewTotalCount=$reviewViews.Total
@@ -561,17 +571,15 @@ function Invoke-CriticalWatch {
             $report.ExitCode=2
             $report.LatestRefreshErrors=@($refreshErrors.ToArray())
         }
-        $reportJson=ConvertTo-Json -InputObject $report -Depth 100
-        Write-CWAtomicText (Join-Path $runDirectory 'status.json') $reportJson
-        try { Write-CWAtomicText (Join-Path $directory 'status.json') $reportJson }
+        try { Write-CWAtomicText (Join-Path $directory 'status.json') (ConvertTo-Json -InputObject $report -Depth 100) }
         catch {
             $refreshErrors.Add('status.json: ' + $_.Exception.Message)
             if ($report.Status -eq 'Success') { $report.Status='Partial' }
             $report.ExitCode=2
             $report.LatestRefreshErrors=@($refreshErrors.ToArray())
-            Write-CWAtomicText (Join-Path $runDirectory 'status.json') (ConvertTo-Json -InputObject $report -Depth 100)
         }
-        Remove-Item -LiteralPath (Join-Path $directory 'pending-commit.json') -Force
+        # The run's own report is written once, last: it marks the commit finished.
+        Write-CWNewText (Join-Path $runDirectory 'status.json') (ConvertTo-Json -InputObject $report -Depth 100)
         return $report
     }
     finally { if ($null -ne $lock) { $lock.Dispose() } }

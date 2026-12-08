@@ -49,8 +49,8 @@ try {
         Assert-EntryPoint ($invocation.ReviewExitCode -eq 0) 'Set-CriticalReview must accept the same path form used by the collector.'
         $decision = Import-Csv -LiteralPath (Join-Path $invocation.OutputDirectory 'review-all.csv') | Where-Object Id -eq 'CVE-2026-91002'
         Assert-EntryPoint ($decision.Note -eq 'Relative path test') 'The human decision must reach the requested collection ledger.'
-        $operations = @(Get-ChildItem -LiteralPath (Join-Path $invocation.OutputDirectory 'operations') -Filter '*.json' -File)
-        Assert-EntryPoint ($operations.Count -eq 1) 'The collector must record the operation in the same output directory.'
+        $operations = @(Get-ChildItem -LiteralPath (Join-Path $invocation.OutputDirectory 'operations') -Filter '*.json' -File | ForEach-Object { $_.Name -replace '^[^.]+', '<attempt>' } | Sort-Object)
+        Assert-EntryPoint (($operations -join ',') -ceq '<attempt>.finished.json,<attempt>.started.json') 'The collector must record the start and the result of the operation, each in a file of its own, in the same output directory.'
         $report = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'status.json') | ConvertFrom-Json
         $sourceErrors = $report.Sources | Select-Object Source, Status, Error | ConvertTo-Json -Depth 5 -Compress
         Assert-EntryPoint ($invocation.ExitCode -eq 0 -and $report.Status -eq 'Success') ('Normally invoking Collect-Critical.ps1 must succeed for every source. ' + $sourceErrors)

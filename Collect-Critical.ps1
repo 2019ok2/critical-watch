@@ -67,7 +67,6 @@ try {
     # the collection saves that start in the history before its own run, so the run is
     # sent later even when its own notification fails or is skipped.
     $teamsConfigured = Test-CWTeamsWebhookConfigured
-    Remove-CWOldOperations -Directory $OutputDirectory
     $clientState=@{NvdApiKey=$env:NVD_API_KEY;LastNvdRequestUtc=$null;TimeoutSeconds=$RequestTimeoutSeconds}
     # Keep callbacks in this script's scope so they can resolve the dot-sourced
     # helpers. GetNewClosure would bind them to separate dynamic modules.

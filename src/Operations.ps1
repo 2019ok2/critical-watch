@@ -1,6 +1,8 @@
-﻿# Operations records: one file per collector attempt in <output>\operations. The start
-# is written first and replaced by the final result at the same path, so a separate
-# monitor can tell "never started", "started but unfinished" and "finished" apart.
+﻿# Operations records: <output>\operations\<attempt>.started.json is written when a collector
+# attempt starts and <attempt>.finished.json with its result, so a separate monitor can
+# tell "never started", "started but unfinished" and "finished" apart. Each is a new file
+# and neither is replaced or removed: the monitor may be reading the start at the moment
+# the result is saved. The monitor reads the records of the last 90 days.
 # Records hold operation codes and a small display summary, never webhook URLs or review notes.
 
 function Get-CWCurrentUserSid {
@@ -38,11 +40,23 @@ function New-CWOperationRecord {
     }
 }
 
+function Get-CWOperationFileName {
+    # <attempt>.started.json or <attempt>.finished.json.
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Record)
+    return ([string]$Record['AttemptId'] + '.' + ([string]$Record['Phase']).ToLowerInvariant() + '.json')
+}
+
+function Get-CWOperationAttemptId {
+    # The attempt a record file belongs to, from its name.
+    param([string]$Name)
+    return ([string]$Name).Split('.')[0]
+}
+
 function Write-CWOperation {
     param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][Collections.IDictionary]$Record)
     $folder = Join-Path ([IO.Path]::GetFullPath($Directory)) 'operations'
     [void][IO.Directory]::CreateDirectory($folder)
-    Write-CWAtomicText (Join-Path $folder ([string]$Record.AttemptId + '.json')) (ConvertTo-Json -InputObject $Record -Depth 6)
+    Write-CWNewText (Join-Path $folder (Get-CWOperationFileName $Record)) (ConvertTo-Json -InputObject $Record -Depth 6)
 }
 
 function Save-CWOperation {
@@ -56,19 +70,6 @@ function Save-CWOperation {
         Write-Warning ('The operations record could not be saved (' + $_.Exception.GetType().Name + '). The collection result is kept.')
         return $false
     }
-}
-
-function Remove-CWOldOperations {
-    param([string]$Directory, [int]$KeepDays = 90)
-    try {
-        $folder = Join-Path ([IO.Path]::GetFullPath($Directory)) 'operations'
-        if (-not [IO.Directory]::Exists($folder)) { return }
-        $limit = [DateTime]::UtcNow.AddDays(-$KeepDays)
-        foreach ($file in [IO.Directory]::GetFiles($folder, '*.json')) {
-            if ([IO.File]::GetLastWriteTimeUtc($file) -lt $limit) { [IO.File]::Delete($file) }
-        }
-    }
-    catch { Write-Verbose ('Old operations records were not pruned: ' + $_.Exception.GetType().Name) }
 }
 
 function Set-CWOperationCollection {
@@ -138,10 +139,7 @@ function Set-CWOperationNotificationError {
     $Record.ErrorStage = $stage
     $Record.ErrorCode = switch ($stage) {
         'WebhookRead' { 'WebhookUnreadable' }
-        'NotifyState' {
-            if ($ErrorRecord.Exception.Data['CriticalWatchPendingCommit'] -eq $true) { 'PendingCollectionCommit' }
-            else { 'NotifyStateUnavailable' }
-        }
+        'NotifyState' { 'NotifyStateUnavailable' }
         default { $ErrorRecord.Exception.GetType().Name }
     }
     # TeamsErrorCode says whether the saved webhook could be read, whichever step failed:

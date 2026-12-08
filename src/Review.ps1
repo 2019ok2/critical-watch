@@ -379,12 +379,9 @@ function Set-CWReview {
         if ($PSBoundParameters.ContainsKey('Note')) { $decision.Note=$Note }
         [void](Add-CWHistoryEntry -Directory $directoryPath -History $history -Type 'Review' -Data $decision)
         Sync-CWHistoryProjection -Directory $directoryPath -History $history -State $state -Apply 'Update-CWReviewState'
-        $errors=New-Object 'Collections.Generic.List[string]'
-        try { Write-CWAtomicText (Join-Path $directoryPath 'review-state.json') (ConvertTo-Json -InputObject $state -Depth 100) }
-        catch { $errors.Add('review-state.json: '+$_.Exception.Message) }
+        Save-CWProjection -Directory $directoryPath -Name 'review-state.json' -State $state -Notes $notes
         $views=Write-CWReviewViews -Directory $directoryPath -State $state
-        foreach ($viewError in $views.Errors) { $errors.Add($viewError) }
-        return [pscustomobject]@{Id=$Id;Status=$Status;Revision=$entry.Revision;Note=$entry.Note;ViewErrors=@($errors.ToArray());ProjectionNotes=@($notes.ToArray())}
+        return [pscustomobject]@{Id=$Id;Status=$Status;Revision=$entry.Revision;Note=$entry.Note;ViewErrors=@($views.Errors);ProjectionNotes=@($notes.ToArray())}
     }
     finally { if ($null -ne $lock) { $lock.Dispose() } }
 }
@@ -426,74 +423,124 @@ function Assert-CWRunNotices {
     elseif (-not (Test-CWNoticeText $summary['Example'] 256)) { & $fail 'summary example' }
 }
 
-function Repair-CWPendingCommit {
-    # pending-commit.json holds everything one collection saves. A collector that stopped
-    # part way leaves it, and the next command that takes the lock completes the same
-    # commit from it: the run files, the Commit entry that publishes them, and the run's
-    # status report. Run files that differ from the journal stop the repair before
-    # anything is published. The review ledger and state.json catch up from the history.
-    # Notes receives what was rebuilt from the history.
-    param([string]$Directory,[Collections.Generic.List[string]]$Notes)
-    $path=Join-Path $Directory 'pending-commit.json'
-    if (-not (Test-Path -LiteralPath $path)) { return $false }
-    $pending=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
-    # The journal carries the run's observations and notification decision. A collector
-    # that cannot read them must leave the journal alone rather than commit without them.
-    if ($pending -isnot [Collections.IDictionary] -or $pending['SchemaVersion'] -ne 3 -or [string]$pending['RunId'] -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$' -or
-        $pending['ObservationsText'] -isnot [string] -or $pending['NoticesText'] -isnot [string] -or
-        $pending['JsonText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.JsonText) -or
-        $pending['CsvText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($pending.CsvText) -or $pending['Report'] -isnot [Collections.IDictionary]) {
-        throw 'Invalid or unsupported pending-commit.json. Preserve the file for recovery.'
+function Assert-CWHistoryNotAhead {
+    # Files written after a history entry name it: state.json and review-state.json the
+    # last entry they include, each Teams delivery record the last entry it read. One that
+    # names an entry after LastSeq shows the history had it, so a commit that seems to have
+    # stopped before LastSeq + 1 was published and its entry lost. A file that cannot be
+    # read proves nothing here.
+    param([Parameter(Mandatory=$true)][string]$Directory,[Parameter(Mandatory=$true)][int]$LastSeq)
+    $named=@()
+    foreach ($name in @('state.json','review-state.json')) {
+        $path=Join-Path $Directory $name
+        if (-not [IO.File]::Exists($path)) { continue }
+        try { $named+=,@($name,[long](ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path))).LedgerSeq) } catch { }
     }
-    $runId=[string]$pending.RunId
-    Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $pending.NoticesText)) $runId
-    Assert-CWRunObservations (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $pending.ObservationsText)) $runId 'pending-commit.json'
-    $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText $pending.JsonText)
-    Assert-CWRunPayload $payload $runId
+    $deliveries=Join-Path (Join-Path $Directory 'delivery') 'teams'
+    if ([IO.Directory]::Exists($deliveries)) {
+        foreach ($path in [IO.Directory]::GetFiles($deliveries,'*.json')) {
+            try { $named+=,@(('delivery/teams/'+[IO.Path]::GetFileName($path)),[long](ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path))).HistorySeq) } catch { }
+        }
+    }
+    foreach ($item in $named) {
+        if ($item[1] -gt $LastSeq) {
+            throw ($item[0]+' includes history entry '+$item[1]+', but the history ends at entry '+$LastSeq+'. Later history was lost; restore the history folder from backup.')
+        }
+    }
+}
+
+function Repair-CWPendingCommit {
+    # journal\<n>.json holds everything one collection saves, before history entry n
+    # publishes it. Journals are never removed: a commit has finished once entry n is its
+    # Commit and runs\<id>\status.json exists. Every command that takes the lock finishes
+    # a stopped commit first, so only the newest journal can be unfinished, and it is
+    # completed with the same content: the run files, the Commit entry, and the run's
+    # status report. A run file that differs from the journal, or a history that does not
+    # end where the journal was prepared, stops the repair before anything is published.
+    # The review ledger and state.json catch up from the history. Returns the run id of
+    # the commit it finished, or $null. Notes receives what was rebuilt or not written.
+    param([Parameter(Mandatory=$true)][string]$Directory,[Collections.Generic.List[string]]$Notes)
+    if ($null -eq $Notes) { $Notes=New-Object 'Collections.Generic.List[string]' }
+    $folder=Join-Path $Directory 'journal'
+    if (-not [IO.Directory]::Exists($folder)) { return $null }
+    # A *.tmp file is a journal that was never written whole: nothing of its run was saved.
+    $names=[string[]]@([IO.Directory]::GetFiles($folder) | ForEach-Object { [IO.Path]::GetFileName($_) } |
+        Where-Object { -not $_.EndsWith('.tmp',[StringComparison]::OrdinalIgnoreCase) })
+    if ($names.Count -eq 0) { return $null }
+    foreach ($name in $names) {
+        if ($name -cnotmatch '^[0-9]{8}\.json$') { throw ('Unexpected file in the journal folder: '+$name+'. Only numbered journals belong there; preserve the folder.') }
+    }
+    [Array]::Sort($names,[StringComparer]::Ordinal)
+    $name=$names[$names.Count-1]
+    $label='journal/'+$name
+    $seq=[int]$name.Substring(0,8)
+    $history=Read-CWHistory -Directory $Directory
+    # A finished commit is recognised without reading its journal.
+    if ($history.LastSeq -ge $seq) {
+        $entry=$history.Entries[$seq-1].Entry
+        if ($entry.Type -eq 'Commit' -and [IO.File]::Exists((Join-Path (Join-Path (Join-Path $Directory 'runs') ([string]$entry.RunId)) 'status.json'))) { return $null }
+    }
+    $journal=$null
+    try { $journal=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ((New-Object Text.UTF8Encoding($false,$true)).GetString([IO.File]::ReadAllBytes((Join-Path $folder $name))))) }
+    catch { $journal=$null }
+    # The journal carries the run's observations and notification decision. A command
+    # that cannot read them leaves it alone rather than commit without them.
+    if ($journal -isnot [Collections.IDictionary] -or $journal['SchemaVersion'] -ne 1 -or $journal['Seq'] -ne $seq -or $seq -lt 2 -or
+        [string]$journal['PreviousHash'] -cnotmatch '^[a-f0-9]{64}$' -or [string]$journal['RunId'] -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$' -or
+        $journal['ObservationsText'] -isnot [string] -or $journal['NoticesText'] -isnot [string] -or
+        $journal['JsonText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($journal.JsonText) -or
+        $journal['CsvText'] -isnot [string] -or [string]::IsNullOrWhiteSpace($journal.CsvText) -or $journal['Report'] -isnot [Collections.IDictionary]) {
+        throw ('Invalid or unsupported '+$label+'. Preserve the file for recovery.')
+    }
+    $runId=[string]$journal.RunId
     $runDirectory=Join-Path (Join-Path $Directory 'runs') $runId
     $reportPath=Join-Path $runDirectory 'status.json'
-    $report=$pending['Report']
-    $existingReport=$null
-    if (Test-Path -LiteralPath $reportPath) {
-        $existingReport=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($reportPath)))
-        if ((Get-CWValueHash $existingReport.Sources) -ne (Get-CWValueHash $report.Sources)) {
-            throw ('Existing status.json source results conflict with pending-commit.json for '+$runId)
+    $published=$history.LastSeq -ge $seq
+    if ($published) {
+        $entry=$history.Entries[$seq-1].Entry
+        if ($entry.Type -ne 'Commit' -or [string]$entry.RunId -cne $runId) {
+            throw ('History entry '+$seq+' is not the commit that '+$label+' prepared. The history was changed; restore it from backup.')
         }
     }
-    foreach ($summary in @($report,$existingReport)) {
-        if ($null -eq $summary) { continue }
-        if ($summary.RunId -cne $runId -or $summary.CandidateCount -ne $payload.Items.Count -or $summary.Sources -isnot [array] -or $summary.Sources.Count -eq 0 -or
-            $summary.CollectionStatus -ne $payload.Status -or $summary.Status -notin @('Success','Partial','Failed') -or
-            ($summary.Status -eq 'Success' -and ($summary.CollectionStatus -ne 'Success' -or $summary.ExitCode -ne 0)) -or
-            ($summary.Status -ne 'Success' -and $summary.ExitCode -ne 2)) { throw ('Invalid status report for pending run '+$runId) }
+    elseif ($history.LastSeq -ne $seq-1 -or [string]$history.LastHash -cne [string]$journal.PreviousHash) {
+        throw ($label+' was prepared after history entry '+($seq-1)+', but the history ends at entry '+$history.LastSeq+' or that entry was replaced. History entries were lost; restore the history folder from backup.')
     }
-    $texts=[ordered]@{'observations.json'=$pending.ObservationsText;'candidates.json'=$pending.JsonText;'candidates.csv'=$pending.CsvText;'notices.json'=$pending.NoticesText}
-    foreach ($name in $texts.Keys) {
-        $file=Join-Path $runDirectory $name
-        if ((Test-Path -LiteralPath $file) -and -not [string]::Equals([IO.File]::ReadAllText($file),$texts[$name],[StringComparison]::Ordinal)) {
-            throw ('Existing '+$name+' conflicts with pending-commit.json for '+$runId)
+    elseif ([IO.File]::Exists($reportPath)) {
+        throw ('runs/'+$runId+'/status.json exists, but no history entry publishes the run. History entries were lost; restore the history folder from backup.')
+    }
+    else { Assert-CWHistoryNotAhead -Directory $Directory -LastSeq $history.LastSeq }
+    $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText $journal.JsonText)
+    Assert-CWRunPayload $payload $runId
+    $report=$journal.Report
+    if ($report.RunId -cne $runId -or $report.CandidateCount -ne $payload.Items.Count -or $report.Sources -isnot [array] -or $report.Sources.Count -eq 0 -or
+        $report.CollectionStatus -ne $payload.Status -or $report.Status -notin @('Success','Partial','Failed') -or
+        ($report.Status -eq 'Success' -and ($report.CollectionStatus -ne 'Success' -or $report.ExitCode -ne 0)) -or
+        ($report.Status -ne 'Success' -and $report.ExitCode -ne 2)) { throw ('Invalid status report in '+$label+'. Preserve the file for recovery.') }
+    if (-not $published) {
+        Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $journal.NoticesText)) $runId
+        Assert-CWRunObservations (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $journal.ObservationsText)) $runId $label
+        $texts=[ordered]@{'observations.json'=$journal.ObservationsText;'candidates.json'=$journal.JsonText;'candidates.csv'=$journal.CsvText;'notices.json'=$journal.NoticesText}
+        foreach ($fileName in $texts.Keys) {
+            $file=Join-Path $runDirectory $fileName
+            if ([IO.File]::Exists($file) -and -not [string]::Equals([IO.File]::ReadAllText($file),$texts[$fileName],[StringComparison]::Ordinal)) {
+                throw ('runs/'+$runId+'/'+$fileName+' differs from '+$label+'. Preserve both for recovery.')
+            }
         }
-    }
-    $history=Read-CWHistory -Directory $Directory
-    if (-not $history.RunIds.ContainsKey($runId)) {
-        [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
-        foreach ($name in $texts.Keys) {
-            $file=Join-Path $runDirectory $name
-            if (-not (Test-Path -LiteralPath $file)) { Write-CWAtomicText $file $texts[$name] -Bom:($name -eq 'candidates.csv') }
+        [void][IO.Directory]::CreateDirectory($runDirectory)
+        foreach ($fileName in $texts.Keys) {
+            $file=Join-Path $runDirectory $fileName
+            if (-not [IO.File]::Exists($file)) { Write-CWNewText $file $texts[$fileName] -Bom:($fileName -eq 'candidates.csv') }
         }
         [void](Add-CWRunCommit -Directory $Directory -History $history -RunId $runId)
     }
-    if ($null -eq $existingReport) {
-        # Every command completes a stopped commit before it appends, so the history
-        # still ends with this run: the counts are the ones the collector would have saved.
-        $review=Get-CWReviewProjection -Directory $Directory -History $history -Notes $Notes
-        Write-CWAtomicText (Join-Path $Directory 'review-state.json') (ConvertTo-Json -InputObject $review -Depth 100)
-        $rows=@(Get-CWReviewRows -State $review)
-        $report.ReviewTotalCount=$rows.Count
-        $report.ReviewPendingCount=@($rows | Where-Object {$_.Status -ne '確認済み' -or $_.NeedsReview}).Count
-        $report.RecoveredAtUtc=[DateTimeOffset]::UtcNow.ToString('o')
-        Write-CWAtomicText $reportPath (ConvertTo-Json -InputObject $report -Depth 100)
-    }
-    Remove-Item -LiteralPath $path -Force
-    return $true
+    # Every command finishes a stopped commit before it appends, so the history still
+    # ends with this run: the counts are the ones the collector would have saved.
+    $review=Get-CWReviewProjection -Directory $Directory -History $history -Notes $Notes
+    Save-CWProjection -Directory $Directory -Name 'review-state.json' -State $review -Notes $Notes
+    $rows=@(Get-CWReviewRows -State $review)
+    $report.ReviewTotalCount=$rows.Count
+    $report.ReviewPendingCount=@($rows | Where-Object {$_.Status -ne '確認済み' -or $_.NeedsReview}).Count
+    $report.RecoveredAtUtc=[DateTimeOffset]::UtcNow.ToString('o')
+    Write-CWNewText $reportPath (ConvertTo-Json -InputObject $report -Depth 100)
+    return $runId
 }

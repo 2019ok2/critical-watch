@@ -110,18 +110,16 @@ function Get-CWScheduledTaskSnapshot {
 }
 
 function Test-CWEnvironmentOutput {
+    # Writes .write-check in the output directory. The file is kept rather than removed:
+    # a removal fails while another process (a virus scanner, a sync client) has it open,
+    # and would then report a writable directory as not writable.
     param([string]$Path)
 
-    $probe = $null
     try {
         [void][IO.Directory]::CreateDirectory($Path)
-        $probePath = [IO.Path]::Combine($Path, ('.critical-watch-preflight-' + [guid]::NewGuid().ToString('N') + '.tmp'))
-        $probe = [IO.File]::Open($probePath, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { $probe.WriteByte(1) }
-        finally {
-            $probe.Dispose()
-            [IO.File]::Delete($probePath)
-        }
+        $probe = [IO.File]::Open([IO.Path]::Combine($Path, '.write-check'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete)
+        try { $probe.SetLength(0); $probe.WriteByte(1); $probe.Flush() }
+        finally { $probe.Dispose() }
         [pscustomobject]@{ Path = $Path; Status = 'Writable'; Error = $null }
     }
     catch { [pscustomobject]@{ Path = $Path; Status = 'NotWritable'; Error = $_.Exception.Message } }

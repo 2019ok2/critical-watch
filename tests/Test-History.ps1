@@ -134,7 +134,7 @@ try {
     $stateBytes = [IO.File]::ReadAllBytes($statePath)
     Remove-Item -LiteralPath $last, $statePath
     $message = Get-Failure { Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(84) }
-    Assert-History ($message -like ('*runs/' + $lastRunId + ' was saved, but no history entry publishes it*') -and -not [IO.File]::Exists($statePath)) ('A saved run that no entry publishes is a loss of facts. Got: ' + $message)
+    Assert-History ($message -like ('*runs/' + $lastRunId + '*no history entry publishes*') -and -not [IO.File]::Exists($statePath)) ('A saved run that no entry publishes is a loss of facts. Got: ' + $message)
     [IO.File]::WriteAllBytes($statePath, $stateBytes)
     $lastRun = Join-Path (Join-Path $directory 'runs') $lastRunId
     [IO.Directory]::Move($lastRun, (Join-Path $temp 'held-run'))
@@ -165,14 +165,14 @@ try {
     Assert-History ($message -like ('*History entry ' + $bogus.Seq + ' is not a decision on a listed review item*')) ('A decision on an item no earlier run listed stops the replay. Got: ' + $message)
     Remove-Item -LiteralPath (Join-Path $folder ($bogus.Seq.ToString('D8') + '.json'))
 
-    # 5. An entry is never replaced: an append from a stale history fails, and leaves
-    #    the entry and no temporary file behind. A leftover temporary file is not an entry.
+    # 5. An entry is never replaced: an append from a stale history fails and leaves the
+    #    entry as it was. Nothing is deleted, so its temporary file stays; it is not an entry.
     $current = Read-CWHistory -Directory $directory
     $stale = @{ Entries = @(); LastSeq = $current.LastSeq - 1; LastHash = $current.Entries[$current.LastSeq - 2].Hash; RunIds = @{}; StoreId = $current.StoreId }
     $before = [IO.File]::ReadAllBytes((Join-Path $folder ($current.LastSeq.ToString('D8') + '.json')))
     $message = Get-Failure { Add-CWHistoryEntry -Directory $directory -History $stale -Type 'Commit' -Data ([ordered]@{ RunId = '20261203T000000000Z-0000abcd'; Files = $current.Entries[-1].Entry.Files }) }
     $after = [IO.File]::ReadAllBytes((Join-Path $folder ($current.LastSeq.ToString('D8') + '.json')))
-    Assert-History ($null -ne $message -and [Convert]::ToBase64String($before) -eq [Convert]::ToBase64String($after) -and @(Get-ChildItem -LiteralPath $folder -Filter '*.tmp').Count -eq 0) 'An append never replaces an existing entry.'
+    Assert-History ($null -ne $message -and [Convert]::ToBase64String($before) -eq [Convert]::ToBase64String($after) -and (@(Get-ChildItem -LiteralPath $folder -Filter '*.tmp' | ForEach-Object { $_.Name }) -join ',') -ceq ($current.LastSeq.ToString('D8') + '.json.tmp')) 'An append never replaces an existing entry.'
     [IO.File]::WriteAllText((Join-Path $folder '00000099.json.0123.tmp'), 'partial')
     Assert-History ((Read-CWHistory -Directory $directory).LastSeq -eq $current.LastSeq) 'A temporary file of an unfinished append is not an entry.'
 

@@ -379,6 +379,12 @@ function Get-CWBatchStatus {
         $status.AbandonedNotifications = @($status.Undelivered | Where-Object { $_.Abandoned }).Count
         $status.RecentNotifications = @($outbox | Select-Object -Last 10)
     }
+    # last-error.json holds the latest check that failed and is never removed: a check
+    # completed after it supersedes it. One that cannot be read or dated stays shown.
+    if ($status.LastError -and $status.LastCheckUtc) {
+        $failedAt = ConvertTo-CWMonitorTime $status.LastError.Utc
+        if ($null -ne $failedAt -and (ConvertTo-CWMonitorTime $status.LastCheckUtc) -gt $failedAt) { $status.LastError = $null }
+    }
     $status.Overall = if ($read.Status -eq 'Corrupt') { Get-CWMonitorEpisodeLabel 'MonitorUnavailable' 'Ledger' }
         elseif ($read.Status -eq 'Unreadable') { '監視不能（監視台帳を読み取れません）' }
         elseif ($monitorTask -in @('Disabled', 'Missing')) { '監視停止（監視タスクが無効または未登録）' }

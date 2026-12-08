@@ -93,6 +93,7 @@ function Write-NotifyRun {
     $notices = New-CWRunNotices -RunId $runId -StartedAt ([DateTimeOffset]$Report.StartedAt) -Config $Config -PayloadText $payloadText -StateText $stateText
     Write-CWAtomicText (Join-Path $runDirectory 'notices.json') (ConvertTo-Json -InputObject $notices -Depth 10)
     $history = Read-CWHistory -Directory $Directory
+    Add-CWHistoryCreated -Directory $Directory -History $history
     if (-not $BeforeTeams) { Add-CWTeamsStart -Directory $Directory -History $history }
     [void](Add-CWRunCommit -Directory $Directory -History $history -RunId $runId)
     Write-CWAtomicText (Join-Path $runDirectory 'status.json') (ConvertTo-Json -InputObject $Report -Depth 20)

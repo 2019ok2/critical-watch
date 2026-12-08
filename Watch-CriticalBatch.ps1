@@ -35,10 +35,9 @@ try {
         exit 0
     }
     $gather = { param($Config, $State) Get-CWMonitorObservation -Config $Config -State $State }
+    # last-error.json is never removed: the status list shows it only while no check
+    # has completed since (Get-CWBatchStatus).
     $result = Invoke-CWBatchMonitor -Directory $monitorDirectory -Config $monitorConfig -Gather $gather -Deliver $deliver
-    # A completed check clears the previous failure, so the list shows only current ones.
-    $errorPath = Join-Path $monitorDirectory 'last-error.json'
-    if ($result.Status -eq 'Checked') { [IO.File]::Delete($errorPath) }
     Write-Host ('Monitor: {0}; notifications delivered: {1}' -f $result.Status, $result.Delivered)
     if ($result.Status -in @('DeliveryFailed', 'LedgerCorrupt')) { exit 1 }
     exit 0

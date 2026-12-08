@@ -1,28 +1,21 @@
 ﻿# Loaded only at the end of the disposable installation's Operations.ps1 by
 # Test-CommitNotices.ps1. The collector otherwise runs its production code; only
 # commit faults, the console and the network are replaced.
-$fixtureWriter = (Get-Command Write-CWAtomicText).ScriptBlock
-function Write-CWAtomicText {
+$fixtureWriter = (Get-Command Write-CWNewText).ScriptBlock
+function Write-CWNewText {
     param([string]$Path, [AllowEmptyString()][string]$Text, [switch]$Bom)
-    if ($env:CW_TEST_COMMIT_FAULT -eq 'StatusWrite' -and $Path -match '[\\/]runs[\\/][^\\/]+[\\/]status\.json$') {
-        # The real atomic replace against an exclusively held file. The holder removes
-        # its own placeholder, so the next collector can complete the commit.
+    $status = $Path -match '[\\/]runs[\\/][^\\/]+[\\/]status\.json$'
+    if ($env:CW_TEST_COMMIT_FAULT -eq 'StatusWrite' -and $status) {
+        # Another process holds a file under the name, so the run's report cannot be
+        # saved. The holder removes its placeholder, so the next command can finish.
         $blocked = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
         try { & $fixtureWriter $Path $Text -Bom:$Bom }
         finally { $blocked.Dispose(); [IO.File]::Delete($Path) }
-        throw 'Fixture: the exclusively locked status was unexpectedly writable.'
+        throw 'Fixture: the held status name was unexpectedly writable.'
     }
     & $fixtureWriter $Path $Text -Bom:$Bom
-    if ($env:CW_TEST_COMMIT_FAULT -eq 'JournalWritten' -and [IO.Path]::GetFileName($Path) -eq 'pending-commit.json') {
-        [Environment]::Exit(71)
-    }
-}
-function Remove-Item {
-    [CmdletBinding()] param([string]$LiteralPath, [switch]$Force, [switch]$Recurse)
-    Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
-    if ($env:CW_TEST_COMMIT_FAULT -eq 'JournalRemoved' -and [IO.Path]::GetFileName($LiteralPath) -eq 'pending-commit.json') {
-        [Environment]::Exit(72)
-    }
+    if ($env:CW_TEST_COMMIT_FAULT -eq 'JournalWritten' -and $Path -match '[\\/]journal[\\/][0-9]{8}\.json$') { [Environment]::Exit(71) }
+    if ($env:CW_TEST_COMMIT_FAULT -eq 'StatusWritten' -and $status) { [Environment]::Exit(72) }
 }
 function Out-Host {
     # The collector prints its source table after the commit and before Teams.

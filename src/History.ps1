@@ -115,17 +115,28 @@ function Read-CWHistory {
 
 function Write-CWNewFile {
     # Saves a fact under a name that must be new: the bytes are written and flushed under
-    # a temporary name, then moved to the name with a move that fails when it exists, so
-    # a saved fact is never replaced. A stop part way leaves only a *.tmp file.
+    # <name>.tmp, then moved to the name with a move that fails when it exists, so a saved
+    # fact is never replaced. Nothing is deleted: another process may hold any file open,
+    # and a delete or replace would then fail. A stop part way leaves <name>.tmp, which
+    # readers skip and the next write of the same name overwrites.
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][byte[]]$Bytes)
-    $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) }
-        finally { $stream.Dispose() }
-        [IO.File]::Move($temporary, $Path)
-    }
-    finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+    $temporary = $Path + '.tmp'
+    $stream = [IO.File]::Open($temporary, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) }
+    finally { $stream.Dispose() }
+    [IO.File]::Move($temporary, $Path)
+}
+
+function Write-CWNewText {
+    # A text fact under a new name (Write-CWNewFile), as UTF-8 with or without a BOM.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text, [switch]$Bom)
+    $encoding = New-Object Text.UTF8Encoding([bool]$Bom)
+    $body = $encoding.GetBytes($Text)
+    $preamble = $encoding.GetPreamble()
+    $bytes = New-Object byte[] ($preamble.Length + $body.Length)
+    [Buffer]::BlockCopy($preamble, 0, $bytes, 0, $preamble.Length)
+    [Buffer]::BlockCopy($body, 0, $bytes, $preamble.Length, $body.Length)
+    Write-CWNewFile -Path $Path -Bytes $bytes
 }
 
 function Add-CWHistoryEntry {
@@ -249,6 +260,20 @@ function Sync-CWHistoryProjection {
         $State.LedgerSeq = $item.Seq
         $State.LedgerHash = $item.Hash
     }
+}
+
+function Save-CWProjection {
+    # Writes a file derived from the history. While another process holds it, it cannot
+    # be replaced; it then stays as it was, the next command catches it up from the
+    # history, and Notes says so.
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][hashtable]$State,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.List[string]]$Notes
+    )
+    try { Write-CWAtomicText (Join-Path $Directory $Name) (ConvertTo-Json -InputObject $State -Depth 100) }
+    catch { $Notes.Add($Name + ' could not be updated; the next command catches it up from the history (' + $_.Exception.Message + ')') }
 }
 
 function Read-CWCommittedRunFile {

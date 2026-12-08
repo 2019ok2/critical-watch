@@ -212,6 +212,13 @@ try {
     Assert-Registration ($status.Overall -eq '正常') 'A recent check without problems is shown as normal.'
     $status = Get-CWBatchStatus -Directory $directory -Config $plan.Config -MonitorTaskSnapshot @{ Status = 'Present'; Enabled = $true } -NowUtc $at.AddMinutes(30)
     Assert-Registration ($status.MonitorStale -and $status.Overall -like '監視の確認が止まっています*') 'Checks that stopped coming are shown when the list is opened.'
+    # last-error.json is never removed: a check completed after the failure supersedes it.
+    [IO.File]::WriteAllText((Join-Path $directory 'last-error.json'), '{"Utc":"2026-12-05T08:55:00Z","ErrorType":"IOException"}')
+    $status = Get-CWBatchStatus -Directory $directory -Config $plan.Config -MonitorTaskSnapshot @{ Status = 'Present'; Enabled = $true } -NowUtc $at
+    Assert-Registration ($null -eq $status.LastError -and $status.Overall -eq '正常' -and [IO.File]::Exists((Join-Path $directory 'last-error.json'))) 'An error that a later completed check superseded is kept but not shown.'
+    [IO.File]::WriteAllText((Join-Path $directory 'last-error.json'), '{"Utc":"2026-12-05T09:02:00Z","ErrorType":"IOException"}')
+    $status = Get-CWBatchStatus -Directory $directory -Config $plan.Config -MonitorTaskSnapshot @{ Status = 'Present'; Enabled = $true } -NowUtc $at
+    Assert-Registration ($status.LastError.ErrorType -eq 'IOException' -and $status.Overall -eq '監視処理でエラーが発生しました') 'An error after the last completed check is shown.'
     [IO.File]::WriteAllText((Join-Path $directory 'last-error.json'), '{"Utc":')
     $status = Get-CWBatchStatus -Directory $directory -Config $plan.Config -MonitorTaskSnapshot @{ Status = 'Present'; Enabled = $true } -NowUtc $at
     Assert-Registration ($status.LastError.ErrorType -eq 'Unreadable' -and $status.Overall -ne '正常') 'An unreadable error file cannot appear healthy.'

@@ -140,7 +140,11 @@ try {
     $path = Join-Path $temp 'a new output folder'
     $result = Test-CWEnvironmentOutput -Path $path
     Assert-Environment ($result.Status -eq 'Writable' -and (Test-Path -LiteralPath $path -PathType Container)) 'Output check must support a new data directory'
-    Assert-Environment (@(Get-ChildItem -LiteralPath $path -Force).Count -eq 0) 'Output check must clean up its own probe'
+    Assert-Environment ((@(Get-ChildItem -LiteralPath $path -Force | ForEach-Object { $_.Name }) -join ',') -ceq '.write-check') 'Output check leaves only its own probe, which it never deletes'
+    $probe = [IO.File]::Open((Join-Path $path '.write-check'), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try { $result = Test-CWEnvironmentOutput -Path $path }
+    finally { $probe.Dispose() }
+    Assert-Environment ($result.Status -eq 'Writable') 'A repeated check reuses its probe, also while another reader has it open'
     $file = Join-Path $temp 'file.txt'
     [IO.File]::WriteAllText($file, 'keep this content')
     $result = Test-CWEnvironmentOutput -Path $file

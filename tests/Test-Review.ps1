@@ -179,7 +179,7 @@ try {
     $kev.ContentFingerprintData.Remove('ShortDescription')
     $invalid=Invoke-CriticalWatch $badKevDir $kevSources -NowUtc $now
     Assert-Review ($invalid.Status -eq 'Failed' -and $invalid.Sources[0].Error -like '*KEV evidence*' -and
-        -not (Test-Path -LiteralPath (Join-Path $badKevDir 'pending-commit.json'))) 'Incompatible incoming KEV evidence must fail at the source before publication, leaving recovery usable.'
+        $null -eq (Repair-CWPendingCommit -Directory $badKevDir)) 'Incompatible incoming KEV evidence must fail at the source before publication, leaving nothing to finish.'
 
     # Review commands and collectors must share the same exclusion lock.
     $lock=[IO.File]::Open((Join-Path $temp '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)

@@ -176,12 +176,12 @@ try {
     Assert-Delivery ($warningRecord.Contains('SourceWarnings') -and $warningRecord.SourceWarnings.OracleMySQL.Count -eq 2) 'The operation keeps bounded source warning counts and samples.'
     $summary = $warningRecord.SourceWarnings.OracleMySQL
     Assert-Delivery ($summary.Example -like 'Conflicting*release dates*' -and $summary.Example.Length -le 256 -and $summary.Example -notmatch '[\r\n]') 'The warning sample fits one display line.'
-    Assert-Delivery (Test-CWMonitorOperationRecord $warningRecord 'warning.json') 'A valid operation can carry warning notices.'
+    Assert-Delivery (Test-CWMonitorOperationRecord $warningRecord 'warning.finished.json') 'A valid operation can carry warning notices.'
     foreach ($overrides in @(@{WarningRunId='../bad'}, @{Example="broken`nline"}, @{Count=-1})) {
         $invalid = $summary.Clone()
         foreach ($field in $overrides.Keys) { $invalid[$field] = $overrides[$field] }
         $bad = $warningRecord.Clone(); $bad.SourceWarnings = @{OracleMySQL=$invalid}
-        Assert-Delivery (-not (Test-CWMonitorOperationRecord $bad 'warning.json')) 'Malformed optional warnings cannot enter the monitor.'
+        Assert-Delivery (-not (Test-CWMonitorOperationRecord $bad 'warning.finished.json')) 'Malformed optional warnings cannot enter the monitor.'
     }
     $script:feed.Records.Add($warningRecord)
     $script:feed.Records.Add((New-DeliveryRecord 'other-warning' '2026-12-05T09:01:00Z' @{TaskPath='\Other';SourceWarnings=@{NVD=@{WarningRunId=$source.WarningRunId;Count=1;Example='Foreign task warning'}}}))
@@ -206,16 +206,29 @@ try {
 
     $operations = Join-Path $temporary 'input/operations'
     [void][IO.Directory]::CreateDirectory($operations)
-    $candidatePath = Join-Path $operations 'v1.json'
+    $candidatePath = Join-Path $operations 'v1.finished.json'
     foreach ($change in @(@{ Origin = $null }, @{ FinishedUtc = 'bad date' }, @{ Sources = @{ NVD = 'Unknown' } }, @{ OutputStatus = 'Success'; OutputFailures = 'not an array' }, @{ TeamsStatus = 'unknown' })) {
         $invalidRecord = New-DeliveryRecord 'v1' '2026-12-05T09:00:00Z' $change
         Write-CWAtomicText $candidatePath (ConvertTo-Json -InputObject $invalidRecord -Depth 6)
         $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations)
-        Assert-Delivery ($inputRecords.Records.Count -eq 0 -and $inputRecords.Corrupt -contains 'v1.json' -and $inputRecords.Held.Count -eq 1) 'A finished record with invalid operational evidence must be held without advancing delivery or recovery.'
+        Assert-Delivery ($inputRecords.Records.Count -eq 0 -and $inputRecords.Corrupt -contains 'v1.finished.json' -and $inputRecords.Held.Count -eq 1) 'A finished record with invalid operational evidence must be held without advancing delivery or recovery.'
     }
     Write-CWAtomicText $candidatePath (ConvertTo-Json -InputObject (New-DeliveryRecord 'v1' '2026-12-05T09:00:00Z') -Depth 6)
     $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations)
     Assert-Delivery ($inputRecords.Records.Count -eq 1 -and $inputRecords.Held.Count -eq 0) 'A corrected record must be usable on the next check.'
+    # Records are never removed: the monitor reads those written in the last 90 days and
+    # leaves older ones where they are. An attempt is known by its finished record, so a
+    # damaged start of a finished attempt holds nothing back.
+    $readAt = [DateTimeOffset]::UtcNow
+    $oldPath = Join-Path $operations 'old.finished.json'
+    Write-CWAtomicText $oldPath (ConvertTo-Json -InputObject (New-DeliveryRecord 'old' '2026-08-01T09:00:00Z') -Depth 6)
+    [IO.File]::SetLastWriteTimeUtc($oldPath, $readAt.UtcDateTime.AddDays(-91))
+    [IO.File]::WriteAllText((Join-Path $operations 'v1.started.json'), '{')
+    $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations) -NowUtc $readAt
+    Assert-Delivery ((@($inputRecords.Records | ForEach-Object { $_.AttemptId }) -join ',') -ceq 'v1' -and $inputRecords.Corrupt.Count -eq 0 -and $inputRecords.Held.Count -eq 0 -and [IO.File]::Exists($oldPath)) 'A record written more than 90 days ago stays unread in place, and a damaged start of a finished attempt holds nothing.'
+    [IO.File]::SetLastWriteTimeUtc($oldPath, $readAt.UtcDateTime.AddDays(-89))
+    $inputRecords = Read-CWOperationRecords -OutputDirectory (Split-Path $operations) -NowUtc $readAt
+    Assert-Delivery ((@($inputRecords.Records | ForEach-Object { $_.AttemptId } | Sort-Object) -join ',') -ceq 'old,v1') 'A record written within 90 days is read.'
 
     $failureConfig = New-DeliveryConfig
     $failedRecord = New-DeliveryRecord 'start-not-saved' '2026-12-05T09:00:00Z' @{ RecordFailures = @('StartNotSaved') }

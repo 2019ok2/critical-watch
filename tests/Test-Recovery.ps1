@@ -64,19 +64,21 @@ try {
     $item=New-RecoveryItem;$context.Items=@($item)
     Invoke-CriticalWatch -OutputDirectory $crashDir -SourceFetchers $sources -NowUtc $now | Out-Null
     $item.CvssScores[0].Score=9.8
-    $writer=${function:Write-CWAtomicText}
+    $writer=${function:Write-CWNewText}
     $failed=$false
     try {
-        function Write-CWAtomicText {param([string]$Path,[AllowEmptyString()][string]$Text,[switch]$Bom)
+        function Write-CWNewText {param([string]$Path,[AllowEmptyString()][string]$Text,[switch]$Bom)
             if ((Split-Path -Leaf $Path) -eq 'candidates.csv') {throw [IO.IOException]::new('Simulated failed run file write')}
             & $writer -Path $Path -Text $Text -Bom:$Bom
         }
         $partialSources=[ordered]@{Fixture=$fetch;Outage={param($Since,$Until,$TrackedRecordIds) throw 'Source B outage detail'}}
         try {Invoke-CriticalWatch -OutputDirectory $crashDir -SourceFetchers $partialSources -NowUtc $now.AddHours(12) | Out-Null} catch {$failed=$true}
-    } finally {Set-Item Function:Write-CWAtomicText -Value $writer}
+    } finally {Set-Item Function:Write-CWNewText -Value $writer}
     Assert-Recovery $failed 'fault injection must actually interrupt the run files'
-    $journalPath=Join-Path $crashDir 'pending-commit.json'
-    Assert-Recovery (Test-Path -LiteralPath $journalPath) 'an interrupted commit must have a recoverable journal'
+    # Each collection keeps its journal; the second one stopped before its commit.
+    $journals=@(Get-ChildItem -LiteralPath (Join-Path $crashDir 'journal') -File | Sort-Object Name)
+    Assert-Recovery ($journals.Count -eq 2 -and $journals[1].Name -ceq '00000003.json') 'an interrupted commit must have a recoverable journal'
+    $journalPath=$journals[1].FullName
     $interrupted=Read-RecoveryJson $journalPath
     $interruptedRun=Join-Path (Join-Path $crashDir 'runs') $interrupted.RunId
     $published={ (Read-CWHistory -Directory $crashDir).RunIds.ContainsKey($interrupted.RunId) }
@@ -90,7 +92,7 @@ try {
         $oldJournal.Remove($field)
         Write-CWAtomicText $journalPath (ConvertTo-Json $oldJournal -Depth 100)
         $refused=$false
-        try { Repair-CWPendingCommit $crashDir | Out-Null } catch { $refused=$_.Exception.Message -like '*pending-commit.json*' }
+        try { Repair-CWPendingCommit $crashDir | Out-Null } catch { $refused=$_.Exception.Message -like '*journal/00000003.json*' }
         Assert-Recovery ($refused -and [IO.File]::Exists($journalPath) -and -not (& $published) -and -not [IO.File]::Exists((Join-Path $interruptedRun 'candidates.csv'))) "Missing journal field $field must stop recovery before the run is published."
     }
     Write-CWAtomicText $journalPath $journalText
@@ -103,7 +105,7 @@ try {
     [IO.File]::WriteAllText($statusPath,'{"RunId":"different","Status":"Success","Sources":[]}')
     $conflictDetected=$false
     try { Repair-CWPendingCommit -Directory $crashDir | Out-Null } catch { $conflictDetected=$true }
-    Assert-Recovery ($conflictDetected -and (Test-Path -LiteralPath $journalPath) -and -not (& $published)) 'A conflicting status report must not survive recovery as the authoritative record.'
+    Assert-Recovery ($conflictDetected -and (Test-Path -LiteralPath $journalPath) -and -not (& $published)) 'A status report for a run the history does not publish must stop recovery.'
     [IO.File]::Delete($statusPath)
     $otherEngine = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'pwsh' } else { 'powershell.exe' }
     $otherHost = Get-Command $otherEngine -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -118,7 +120,7 @@ try {
     Invoke-CriticalWatch -OutputDirectory $crashDir -SourceFetchers $sources -NowUtc $now.AddHours(24) | Out-Null
     $queue=Read-RecoveryJson (Join-Path $crashDir 'review-queue.json')
     Assert-Recovery ($queue.Items.Count -eq 1 -and $queue.Items[0].MaxCvss -eq 9.0 -and $queue.Items[0].Note -eq 'reviewed 9.8') 'the checkpoint caught up from the recovered run must detect the reversal'
-    Assert-Recovery (-not (Test-Path -LiteralPath $journalPath)) 'completed recovery must clear the journal'
+    Assert-Recovery ((Test-Path -LiteralPath $journalPath) -and $null -eq (Repair-CWPendingCommit -Directory $crashDir)) 'a finished commit keeps its journal and needs nothing more'
     Assert-Recovery ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -eq $archiveHash) 'recovery must preserve immutable archive bytes'
     $recoveredReport=Read-RecoveryJson (Join-Path $interruptedRun 'status.json')
     Assert-Recovery (@($recoveredReport.Sources | Where-Object {$_.Source -eq 'Outage' -and $_.Status -eq 'Failed' -and $_.Error -eq 'Source B outage detail'}).Count -eq 1) 'recovered run must retain source-specific outage details'
@@ -130,16 +132,19 @@ try {
     $context.Items=@()
     Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers $sources -NowUtc $now.AddHours(12) | Out-Null
     $context.Items=@($item)
+    # Another process holds state.json, so it cannot be replaced: the run is saved and
+    # the checkpoints catch up from the history next time.
+    $replacer=${function:Write-CWAtomicText}
     try {
         function Write-CWAtomicText {param([string]$Path,[AllowEmptyString()][string]$Text,[switch]$Bom)
-            if ((Split-Path -Leaf $Path) -eq 'state.json') {throw [IO.IOException]::new('Simulated checkpoint failure on return')}
-            & $writer -Path $Path -Text $Text -Bom:$Bom
+            if ((Split-Path -Leaf $Path) -eq 'state.json') {throw [IO.IOException]::new('Simulated held state.json on return')}
+            & $replacer -Path $Path -Text $Text -Bom:$Bom
         }
-        try {Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers $sources -NowUtc $now.AddHours(24) | Out-Null} catch {}
-    } finally {Set-Item Function:Write-CWAtomicText -Value $writer}
-    Assert-Recovery (Test-Path -LiteralPath (Join-Path $returnDir 'pending-commit.json')) 'the checkpoint failure must leave the committed run with its journal'
+        $returned=Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers $sources -NowUtc $now.AddHours(24)
+    } finally {Set-Item Function:Write-CWAtomicText -Value $replacer}
+    Assert-Recovery ($returned.ExitCode -eq 0 -and @($returned.ProjectionNotes | Where-Object { $_ -like 'state.json could not be updated*Simulated held state.json*' }).Count -eq 1 -and
+        [IO.File]::Exists((Join-Path (Join-Path (Join-Path $returnDir 'runs') $returned.RunId) 'status.json'))) 'a state.json that cannot be replaced is a note; the run is saved and finished'
     Set-CWReview -Directory $returnDir -Id 'CVE-2026-40001' -Status '確認済み' | Out-Null
-    Assert-Recovery (-not (Test-Path -LiteralPath (Join-Path $returnDir 'pending-commit.json'))) 'a review command must complete a stopped commit before recording the decision'
     Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers $sources -NowUtc $now.AddHours(36) | Out-Null
     Assert-Recovery ((Read-RecoveryJson (Join-Path $returnDir 'review-queue.json')).Items.Count -eq 0) 'recovery must not reopen the same return transition twice'
     $context.Items=@()

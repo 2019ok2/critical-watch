@@ -676,10 +676,9 @@ function Get-CWTeamsDeliveryFolder {
 
 function Add-CWTeamsStart {
     # Saved once, by the first collection that starts with a Teams webhook set, before its
-    # own run. The caller holds .collector.lock.
+    # own run. The caller holds .collector.lock and has created the history.
     param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][hashtable]$History)
     if ($History.TeamsStartSeq -gt 0) { return }
-    Add-CWHistoryCreated -Directory $Directory -History $History
     [void](Add-CWHistoryEntry -Directory $Directory -History $History -Type 'TeamsStart')
 }
 
@@ -932,13 +931,11 @@ function Invoke-CWNotification {
     try {
         try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { throw 'Another collector or review command is using this output directory.' }
-        # Only the next collection completes a stopped commit. Until then nothing is
-        # delivered; the run it holds is owed once it is published.
-        if (Test-Path -LiteralPath (Join-Path $directoryPath 'pending-commit.json') -ErrorAction Stop) {
-            $failure = [IO.IOException]::new('Teams notification deferred because pending-commit.json exists. The next collection must finish the interrupted commit before delivery.')
-            $failure.Data['CriticalWatchPendingCommit'] = $true
-            throw $failure
-        }
+        # A collection that stopped while saving since this run is finished first, so
+        # its run is owed and sent with this delivery.
+        $repairNotes = New-Object 'Collections.Generic.List[string]'
+        $finished = Repair-CWPendingCommit -Directory $directoryPath -Notes $repairNotes
+        if ($finished) { $repairNotes.Insert(0, ('A collection stopped while saving run ' + $finished + '; its save was finished before this delivery.')) }
         $history = Read-CWHistory -Directory $directoryPath
         $currentRunId = [string]$Report.RunId
         if ($history.TeamsStartSeq -eq 0) { throw 'Teams delivery has not started in this output directory. A collection that starts with the Teams webhook set starts it.' }
@@ -958,7 +955,7 @@ function Invoke-CWNotification {
             Items = $items.Count; Shown = 0; PendingRuns = $pending.Count
             FailedSources = @($changes.NextFailed); RecoveredSources = @($changes.Recovered)
             TransientFailures = @($changes.Transient | ForEach-Object { $_.Source }); Error = $null
-            DeliveryNotes = @($ledger.Notes)
+            DeliveryNotes = @(@($repairNotes.ToArray()) + @($ledger.Notes))
         }
         if ($items.Count -gt 0 -or ($notifyFailures -and $changes.Changed)) {
             # With source failures turned off, neither the decision nor the card mentions them.

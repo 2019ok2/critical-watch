@@ -94,34 +94,33 @@ try {
     $env:CW_TEST_KEV_CATALOG = $catalog
     $env:CW_TEST_COMMIT_FAULT = $null
 
-    # Stops after the journal is written, at a locked status.json, and after the
-    # journal is removed (before Teams), with and without Teams.
+    # Stops after the journal is written, at a run report that cannot be saved, and after
+    # the commit finished (before Teams), with and without Teams.
     foreach ($teams in @('Unconfigured', 'Configured')) {
         $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = if ($teams -eq 'Configured') { 'https://teams.example.invalid/workflows/fixture' } else { $null }
-        foreach ($case in @(@{ Name = 'JournalWritten'; Exit = 71 }, @{ Name = 'StatusWrite'; Exit = 1 }, @{ Name = 'JournalRemoved'; Exit = 72 })) {
+        foreach ($case in @(@{ Name = 'JournalWritten'; Exit = 71 }, @{ Name = 'StatusWrite'; Exit = 1 }, @{ Name = 'StatusWritten'; Exit = 72 })) {
             $scenario = $teams + '-' + $case.Name
             $directory = Join-Path $temporary $scenario
             $child = Complete-FixtureProcess (Start-FixtureCollector $directory $case.Name)
             Assert-Commit ($child.Code -eq $case.Exit) ("$scenario - unexpected child exit " + $child.Code + ': ' + $child.Log)
-            $journalPath = Join-Path $directory 'pending-commit.json'
-            $journal = [IO.File]::Exists($journalPath)
-            Assert-Commit ($journal -eq ($case.Name -ne 'JournalRemoved')) "$scenario - incorrect journal state after the stop."
-            if ($journal) {
-                $savedJournal = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($journalPath))
-                Assert-Commit ($savedJournal.SchemaVersion -eq 3 -and $savedJournal.NoticesText -is [string]) "$scenario - the journal carries the run's decision."
-            }
-            # The journal names the run until its folder is saved, right after the journal.
+            # The journal is written first and kept whatever happens next.
+            $journals = @(Get-ChildItem -LiteralPath (Join-Path $directory 'journal') -File)
+            Assert-Commit ($journals.Count -eq 1 -and $journals[0].Name -cmatch '^[0-9]{8}\.json$') "$scenario - one journal is saved and kept."
+            $journalPath = $journals[0].FullName
+            $savedJournal = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($journalPath))
+            Assert-Commit ($savedJournal.SchemaVersion -eq 1 -and $savedJournal.NoticesText -is [string]) "$scenario - the journal carries the run's decision."
+            $runId = [string]$savedJournal.RunId
+            # The run folder is saved right after the journal.
             $runs = Join-Path $directory 'runs'
             $original = @(if ([IO.Directory]::Exists($runs)) { Get-ChildItem -LiteralPath $runs -Directory })
-            Assert-Commit ($original.Count -eq [int]($case.Name -ne 'JournalWritten')) "$scenario - the run folder is saved after the journal."
-            $runId = if ($journal) { [string]$savedJournal.RunId } else { $original[0].Name }
-            Assert-Commit ($original.Count -eq 0 -or $original[0].Name -ceq $runId) "$scenario - the original run must be identifiable."
+            Assert-Commit ($original.Count -eq [int]($case.Name -ne 'JournalWritten') -and ($original.Count -eq 0 -or $original[0].Name -ceq $runId)) "$scenario - the run folder is saved after the journal."
             $runFolder = Join-Path $runs $runId
-            $operation = @(Get-ChildItem -LiteralPath (Join-Path $directory 'operations') -File -Filter '*.json')
-            Assert-Commit ($operation.Count -eq 1) "$scenario - the original attempt must be recorded."
-            $first = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($operation[0].FullName))
+            Assert-Commit ([IO.File]::Exists((Join-Path $runFolder 'status.json')) -eq ($case.Name -eq 'StatusWritten')) "$scenario - the run's status.json marks a finished commit."
+            $attempts = @((Read-CWOperationRecords $directory).Records)
+            Assert-Commit ($attempts.Count -eq 1) "$scenario - the original attempt must be recorded."
+            $first = $attempts[0]
             if ($case.Name -eq 'StatusWrite') {
-                Assert-Commit ($first.Phase -eq 'Finished' -and $first.ExitCode -eq 1 -and $first.ErrorStage -eq 'Collect' -and $first.ErrorCode -eq 'IOException') "$scenario - the caught file sharing failure remains observable."
+                Assert-Commit ($first.Phase -eq 'Finished' -and $first.ExitCode -eq 1 -and $first.ErrorStage -eq 'Collect' -and $first.ErrorCode -eq 'IOException') "$scenario - the caught file failure remains observable."
             }
             else { Assert-Commit ($first.Phase -eq 'Started') "$scenario - a hard exit leaves the original attempt unfinished." }
 
@@ -132,15 +131,16 @@ try {
             $shown = @(Get-FixtureWindowsNotices $directory '2026-12-03T00:30:00Z')
             Assert-Commit ($shown.Count -eq [int]$decided) "$scenario - only a saved decision is shown before recovery."
             Invoke-FixtureCollection $directory 1
-            Assert-Commit (-not [IO.File]::Exists($journalPath)) "$scenario - the next collection completes the commit."
+            Assert-Commit ((Read-CWHistory -Directory $directory).RunIds.ContainsKey($runId) -and [IO.File]::Exists((Join-Path $runFolder 'status.json')) -and
+                [IO.File]::Exists($journalPath)) "$scenario - the next collection finishes the commit and keeps the journal."
             $archive = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $runFolder 'candidates.json')))
             Assert-Commit ($archive.Items.Count -eq 1 -and $archive.Items[0].RecordId -eq 'CVE-2026-91005') "$scenario - recovery keeps the CVE in the original run."
             $shown += @(Get-FixtureWindowsNotices $directory '2026-12-03T01:30:00Z')
             Assert-OriginalWindowsNotice $shown $runId $scenario
             Invoke-FixtureCollection $directory 2
             Assert-Commit (@(Get-FixtureWindowsNotices $directory '2026-12-03T02:30:00Z').Count -eq 0) "$scenario - later collections and checks do not repeat the notice."
-            $again = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($operation[0].FullName))
-            Assert-Commit ($again.Phase -eq $first.Phase -and $again.ExitCode -eq $first.ExitCode) "$scenario - recovery keeps the failure history."
+            $again = @((Read-CWOperationRecords $directory).Records | Where-Object { $_.AttemptId -eq $first.AttemptId })
+            Assert-Commit ($again.Count -eq 1 -and $again[0].Phase -eq $first.Phase -and $again[0].ExitCode -eq $first.ExitCode) "$scenario - recovery keeps the failure history."
             $expectedPosts = if ($teams -eq 'Configured') { 1 } else { 0 }
             Assert-Commit ((Get-FixtureTeamsPosts $directory) -eq $expectedPosts) ("$scenario - Teams posts the CVE $expectedPosts time(s); posted " + (Get-FixtureTeamsPosts $directory))
         }
