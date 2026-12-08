@@ -51,8 +51,8 @@ try {
     $options = @{OutputDirectory=$temp; Sources=@('CISAKEV'); NotifyConfigPath=(Join-Path $root 'config/notify.json')}
     $log = & $collector @options -NowUtc $start *>&1
     $exitCode = $LASTEXITCODE
-    $journal = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($journalPath))
-    Assert-Journal ($journal.Payload.Items.Count -eq 1 -and $journal.Payload.Items[0].RecordId -ceq 'CVE-2026-91005') 'A new watched KEV is waiting in the journal.'
+    $journal = ConvertFrom-CWJsonText (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($journalPath))).JsonText
+    Assert-Journal ($journal.Items.Count -eq 1 -and $journal.Items[0].RecordId -ceq 'CVE-2026-91005') 'A new watched KEV is waiting in the journal.'
     Assert-Journal ($exitCode -eq 2 -and ($log | Out-String) -like '*pending-commit.json*' -and $race.Posts.Count -eq 0 -and
         [IO.File]::ReadAllText($ledgerPath) -ceq $race.BeforeLedger) 'The original entry point must report the pending journal, skip delivery and leave the entire Teams ledger untouched.'
     $opFile = Get-ChildItem -LiteralPath (Join-Path $temp 'operations') -File -Filter '*.json'

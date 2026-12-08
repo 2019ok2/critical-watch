@@ -108,11 +108,15 @@ try {
             Assert-Commit ($journal -eq ($case.Name -ne 'JournalRemoved')) "$scenario - incorrect journal state after the stop."
             if ($journal) {
                 $savedJournal = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($journalPath))
-                Assert-Commit ($savedJournal.SchemaVersion -eq 2 -and $savedJournal.NoticesText -is [string]) "$scenario - the journal carries the run's decision."
+                Assert-Commit ($savedJournal.SchemaVersion -eq 3 -and $savedJournal.NoticesText -is [string]) "$scenario - the journal carries the run's decision."
             }
-            $original = @(Get-ChildItem -LiteralPath (Join-Path $directory 'runs') -Directory)
-            Assert-Commit ($original.Count -eq 1) "$scenario - the original run must be identifiable."
-            $runId = $original[0].Name
+            # The journal names the run until its folder is saved, right after the journal.
+            $runs = Join-Path $directory 'runs'
+            $original = @(if ([IO.Directory]::Exists($runs)) { Get-ChildItem -LiteralPath $runs -Directory })
+            Assert-Commit ($original.Count -eq [int]($case.Name -ne 'JournalWritten')) "$scenario - the run folder is saved after the journal."
+            $runId = if ($journal) { [string]$savedJournal.RunId } else { $original[0].Name }
+            Assert-Commit ($original.Count -eq 0 -or $original[0].Name -ceq $runId) "$scenario - the original run must be identifiable."
+            $runFolder = Join-Path $runs $runId
             $operation = @(Get-ChildItem -LiteralPath (Join-Path $directory 'operations') -File -Filter '*.json')
             Assert-Commit ($operation.Count -eq 1) "$scenario - the original attempt must be recorded."
             $first = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($operation[0].FullName))
@@ -123,13 +127,13 @@ try {
 
             # Windows shows a decision as soon as it is saved, without waiting for the
             # collector; a run that has only its journal is still being saved.
-            $decided = [IO.File]::Exists((Join-Path $original[0].FullName 'notices.json'))
+            $decided = [IO.File]::Exists((Join-Path $runFolder 'notices.json'))
             Assert-Commit ($decided -eq ($case.Name -ne 'JournalWritten')) "$scenario - the decision is written right after the journal."
             $shown = @(Get-FixtureWindowsNotices $directory '2026-12-03T00:30:00Z')
             Assert-Commit ($shown.Count -eq [int]$decided) "$scenario - only a saved decision is shown before recovery."
             Invoke-FixtureCollection $directory 1
             Assert-Commit (-not [IO.File]::Exists($journalPath)) "$scenario - the next collection completes the commit."
-            $archive = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $original[0].FullName 'candidates.json')))
+            $archive = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $runFolder 'candidates.json')))
             Assert-Commit ($archive.Items.Count -eq 1 -and $archive.Items[0].RecordId -eq 'CVE-2026-91005') "$scenario - recovery keeps the CVE in the original run."
             $shown += @(Get-FixtureWindowsNotices $directory '2026-12-03T01:30:00Z')
             Assert-OriginalWindowsNotice $shown $runId $scenario

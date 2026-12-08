@@ -1,4 +1,5 @@
-﻿. (Join-Path $PSScriptRoot 'Review.ps1')
+﻿. (Join-Path $PSScriptRoot 'History.ps1')
+. (Join-Path $PSScriptRoot 'Review.ps1')
 . (Join-Path $PSScriptRoot 'Http.ps1')
 # Every commit saves the run's notification decision (New-CWRunNotices).
 . (Join-Path $PSScriptRoot 'Notify.ps1')
@@ -115,8 +116,10 @@ function Assert-CWStoredEvidence {
 function Assert-CWCheckpointState {
     param($State, [string]$File='state.json')
 
-    if ($State -isnot [Collections.IDictionary] -or $State['SchemaVersion'] -ne 2 -or $State['Sources'] -isnot [Collections.IDictionary]) {
-        throw "Unsupported or invalid $File. Preserve the file and use a new output directory if restarting."
+    if ($State -isnot [Collections.IDictionary] -or $State['SchemaVersion'] -ne 3 -or $State['Sources'] -isnot [Collections.IDictionary] -or
+        ($State['LedgerSeq'] -isnot [int] -and $State['LedgerSeq'] -isnot [long]) -or $State.LedgerSeq -lt 0 -or
+        ($State.LedgerSeq -gt 0 -and [string]$State['LedgerHash'] -cnotmatch '^[a-f0-9]{64}$')) {
+        throw "Unsupported or invalid $File."
     }
     foreach ($source in $State.Sources.Values) {
         if ($source -isnot [Collections.IDictionary] -or $source['Seen'] -isnot [Collections.IDictionary] -or -not $source['BootstrapSinceUtc'] -or -not $source.Contains('LastSuccessUtc')) {
@@ -133,6 +136,105 @@ function Assert-CWCheckpointState {
             Assert-CWStoredEvidence $seen['Record'] 'ContentFingerprintData' $File
         }
     }
+}
+
+function Assert-CWRunObservations {
+    # runs/<id>/observations.json: what one collection observed, per source. A source that
+    # succeeded carries its checkpoint after the run and every record whose content or
+    # presence changed, including records kept only as the comparison baseline. One that
+    # failed carries nothing but its start, when the run started it.
+    param($Observations, [string]$RunId, [string]$File = 'observations.json')
+    $fail = { throw ('Invalid ' + $File + ' for ' + $RunId + '. Preserve the file for recovery.') }
+    if ($Observations -isnot [Collections.IDictionary] -or $Observations['SchemaVersion'] -ne 1 -or [string]$Observations['RunId'] -cne $RunId -or
+        -not $Observations['ObservedAt'] -or $Observations['Sources'] -isnot [Collections.IDictionary]) { & $fail }
+    foreach ($entry in $Observations.Sources.Values) {
+        if ($entry -isnot [Collections.IDictionary] -or $entry['Status'] -notin @('Success','Failed') -or
+            ($entry.Contains('BootstrapSinceUtc') -and -not $entry['BootstrapSinceUtc'])) { & $fail }
+        if ($entry.Status -ne 'Success') { continue }
+        if (-not $entry.Contains('LastSuccessUtc') -or $entry['Seen'] -isnot [Collections.IDictionary]) { & $fail }
+        if (($entry['WarningHash'] -or $entry['WarningRunId']) -and
+            ([string]$entry['WarningHash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or [string]$entry['WarningRunId'] -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$')) { & $fail }
+        foreach ($seen in $entry.Seen.Values) {
+            if ($seen -isnot [Collections.IDictionary] -or [string]$seen['Hash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $seen['Present'] -isnot [bool]) { & $fail }
+            Assert-CWStoredEvidence $seen['Record'] 'ContentFingerprintData' $File
+        }
+    }
+}
+
+function Update-CWCheckpointState {
+    # Applies one run's observations to the checkpoint projection, exactly as the
+    # collector changed its state when it saved that run.
+    param([Parameter(Mandatory=$true)][hashtable]$State, [Parameter(Mandatory=$true)][Collections.IDictionary]$Observations)
+    foreach ($name in @($Observations.Sources.Keys)) {
+        $source = [string]$name
+        $entry = $Observations.Sources[$name]
+        if ($entry.Contains('BootstrapSinceUtc')) {
+            if ($State.Sources.ContainsKey($source)) { throw ('Run ' + $Observations.RunId + ' starts ' + $source + ' a second time. Preserve the history for recovery.') }
+            $State.Sources[$source] = @{Seen=@{};LastSuccessUtc=$null;BootstrapSinceUtc=[string]$entry.BootstrapSinceUtc}
+        }
+        elseif (-not $State.Sources.ContainsKey($source)) { throw ('Run ' + $Observations.RunId + ' continues ' + $source + ', which no earlier run started. Preserve the history for recovery.') }
+        if ($entry.Status -ne 'Success') { continue }
+        $target = $State.Sources[$source]
+        $target.LastSuccessUtc = $entry['LastSuccessUtc']
+        if ($entry['WarningHash']) { $target.WarningHash = [string]$entry.WarningHash; $target.WarningRunId = [string]$entry.WarningRunId }
+        else { $target.Remove('WarningHash'); $target.Remove('WarningRunId') }
+        foreach ($id in @($entry.Seen.Keys)) { $target.Seen[[string]$id] = $entry.Seen[$id] }
+    }
+}
+
+function Get-CWCheckpointProjection {
+    # state.json is a projection of the history: it names the last history entry it
+    # includes. It is caught up from the observations of later commits, and rebuilt from
+    # the whole history when it is missing or unreadable; Notes says so. One that
+    # includes entries the history no longer has shows that facts were lost, and stops.
+    param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$History, [Collections.Generic.List[string]]$Notes)
+    $path = Join-Path $Directory 'state.json'
+    $state = $null
+    if ([IO.File]::Exists($path)) {
+        try {
+            $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
+            Assert-CWCheckpointState $state
+        }
+        catch {
+            $state = $null
+            if ($null -ne $Notes) { $Notes.Add('state.json could not be read and was rebuilt from the history (' + $_.Exception.Message + ')') }
+        }
+    }
+    elseif ($History.LastSeq -gt 0 -and $null -ne $Notes) { $Notes.Add('state.json was missing and was rebuilt from the history.') }
+    if ($null -ne $state) {
+        $seq = [int]$state.LedgerSeq
+        if ($seq -gt $History.LastSeq) {
+            throw ('state.json includes history entry ' + $seq + ', but the history ends at entry ' + $History.LastSeq + '. Later history was lost; restore the history folder from backup.')
+        }
+        if ($seq -gt 0 -and $History.Entries[$seq - 1].Hash -cne [string]$state.LedgerHash) {
+            throw ('History entry ' + $seq + ' is not the one state.json was built from. The history was replaced; restore it from backup.')
+        }
+    }
+    else { $state = @{SchemaVersion=3;LedgerSeq=0;LedgerHash=$null;Sources=@{}} }
+    foreach ($item in $History.Entries) {
+        if ($item.Seq -le $state.LedgerSeq) { continue }
+        if ($item.Entry.Type -eq 'Commit') {
+            $runId = [string]$item.Entry.RunId
+            $observations = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $item.Entry -Name 'observations.json'))
+            Assert-CWRunObservations $observations $runId
+            Update-CWCheckpointState -State $state -Observations $observations
+        }
+        $state.LedgerSeq = $item.Seq
+        $state.LedgerHash = $item.Hash
+    }
+    Assert-CWCheckpointState $state
+    return $state
+}
+
+function Add-CWRunCommit {
+    # Publishes a run: a Commit entry names its files by length and hash. The first commit
+    # of an output directory starts the history with the directory's own id.
+    param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$History, [Parameter(Mandatory=$true)][string]$RunId)
+    if ($History.LastSeq -eq 0) { [void](Add-CWHistoryEntry -Directory $Directory -History $History -Type 'Created' -Data ([ordered]@{StoreId=[guid]::NewGuid().ToString('N')})) }
+    $runDirectory = Join-Path (Join-Path $Directory 'runs') $RunId
+    $files = [ordered]@{}
+    foreach ($name in Get-CWRunFileNames) { $files[$name] = Get-CWFileFact (Join-Path $runDirectory $name) }
+    return (Add-CWHistoryEntry -Directory $Directory -History $History -Type 'Commit' -Data ([ordered]@{RunId=$RunId;Files=$files}))
 }
 
 function ConvertTo-CWCandidate {
@@ -237,20 +339,21 @@ function Invoke-CriticalWatch {
         try { $lock = [IO.File]::Open((Join-Path $directory '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
         catch { throw 'Another collector is using this output directory, or the directory is not writable.' }
         $recoveredCommit=Repair-CWPendingCommit -Directory $directory
+        # The history holds the saved facts; the checkpoints are its projection.
+        $history=Read-CWHistory -Directory $directory
+        Assert-CWHistoryComplete -Directory $directory -History $history
+        $projectionNotes=New-Object 'Collections.Generic.List[string]'
         $statePath = Join-Path $directory 'state.json'
-        $state = @{SchemaVersion=2;Sources=@{}}
-        if (Test-Path -LiteralPath $statePath) {
-            $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $statePath))
-            Assert-CWCheckpointState $state
-        }
-        elseif ((Test-Path -LiteralPath (Join-Path $directory 'review-state.json')) -or (Test-Path -LiteralPath (Join-Path $directory 'status.json'))) {
-            throw 'Missing state.json in an existing collection. Restore the source checkpoints from backup before collecting.'
-        }
+        $state=Get-CWCheckpointProjection -Directory $directory -History $history -Notes $projectionNotes
         $reviewState=Read-CWReviewState -Directory $directory
-        Import-CWReviewRuns -Directory $directory -State $reviewState
+        Import-CWReviewRuns -Directory $directory -History $history -State $reviewState
         $runId = (Get-CWRunIdPrefix $NowUtc) + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
+        # The run folder is created when the run is saved, so a run that stops before
+        # leaves nothing behind.
         $runDirectory = Join-Path (Join-Path $directory 'runs') $runId
-        [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
+        # What this run observed per source; the checkpoints are rebuilt from these.
+        $observationSources=[ordered]@{}
+        $createdSources=@{}
         $candidates = New-Object 'Collections.Generic.List[object]'
         # Review records the sources returned again unchanged: the run file carries them so
         # the review list can show when each record was last actually returned.
@@ -262,7 +365,11 @@ function Invoke-CriticalWatch {
             if (-not $state.Sources.ContainsKey($source)) {
                 # Save the initial lower bound even when the first request fails.
                 $state.Sources[$source] = @{Seen=@{};LastSuccessUtc=$null;BootstrapSinceUtc=$cutoff.ToString('o')}
+                $createdSources[$source] = $cutoff.ToString('o')
             }
+            $observation=[ordered]@{Status='Failed'}
+            if ($createdSources.ContainsKey($source)) { $observation.BootstrapSinceUtc=$createdSources[$source] }
+            $observationSources[$source]=$observation
             $sourceState = ConvertTo-CWHashtable $state.Sources[$source]
             $isFirst = -not $sourceState.LastSuccessUtc
             $since = [DateTimeOffset]::Parse($sourceState.BootstrapSinceUtc)
@@ -320,9 +427,7 @@ function Invoke-CriticalWatch {
                         # Keep undated candidates; never guess that an undated record is old.
                         if ($dates.Count -gt 0 -and @($dates | Where-Object { $_ -ge $emissionCutoff }).Count -eq 0) { $emit = $false }
                     }
-                    $firstSeen = $NowUtc.ToString('o')
-                    if ($known) { $firstSeen = $sourceState.Seen[$id].FirstSeenUtc }
-                    $sourceState.Seen[$id] = @{Hash=$fingerprint;FirstSeenUtc=$firstSeen;LastSeenUtc=$NowUtc.ToString('o');Present=$true;Record=(ConvertTo-CWHashtable $item)}
+                    $sourceState.Seen[$id] = @{Hash=$fingerprint;Present=$true;Record=(ConvertTo-CWHashtable $item)}
                     if (-not $emit -and $reviewState.Records.ContainsKey($reviewKey)) { $sourceObserved.Add($reviewKey) }
                     if ($emit) {
                         $previous=$null
@@ -395,10 +500,26 @@ function Invoke-CriticalWatch {
                 if ($null -ne $checkpointThrough -and ($isFirst -or $checkpointThrough -gt $lastSuccess)) {
                     $sourceState.LastSuccessUtc = $checkpointThrough.ToString('o')
                 }
-                $state.Sources[$source] = $sourceState
+                # Only records whose content or presence changed are observations to keep;
+                # one returned again unchanged leaves the checkpoint as it was.
+                $previousSeen=$state.Sources[$source].Seen
+                $changedSeen=[ordered]@{}
+                foreach ($seenId in @($sourceState.Seen.Keys | Sort-Object)) {
+                    $now=$sourceState.Seen[$seenId]
+                    $before=$previousSeen[$seenId]
+                    if ($null -eq $before -or [string]$before.Hash -cne [string]$now.Hash -or [bool]$before.Present -ne [bool]$now.Present) { $changedSeen[[string]$seenId]=$now }
+                }
                 foreach ($event in $sourceEvents) { $candidates.Add($event) }
                 foreach ($key in $sourceObserved) { $observedRecords.Add($key) }
                 $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Success';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');LastSuccessUtc=$sourceState.LastSuccessUtc;MatchingRecords=$unique.Count;NewOrUpdated=$sourceEvents.Count;Warnings=$warnings;WarningRunId=$sourceState['WarningRunId'];CoverageNotes=$notes;Error=$null})
+                # The observation and the checkpoint change together, last: the projection
+                # rebuilt from the observations is the state saved here.
+                $observation.Status='Success'
+                $observation.LastSuccessUtc=$sourceState.LastSuccessUtc
+                $observation.WarningHash=$sourceState['WarningHash']
+                $observation.WarningRunId=$sourceState['WarningRunId']
+                $observation.Seen=$changedSeen
+                $state.Sources[$source] = $sourceState
             }
             catch {
                 $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Failed';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');LastSuccessUtc=$state.Sources[$source].LastSuccessUtc;MatchingRecords=$null;NewOrUpdated=0;Warnings=@();WarningRunId=$null;CoverageNotes=@();Error=$_.Exception.Message;ErrorType=$_.Exception.GetType().FullName;ErrorId=$_.FullyQualifiedErrorId;ErrorScript=[IO.Path]::GetFileName([string]$_.InvocationInfo.ScriptName);ErrorLine=$_.InvocationInfo.ScriptLineNumber})
@@ -410,10 +531,11 @@ function Invoke-CriticalWatch {
         elseif ($failures -gt 0) { $runStatus='Partial' }
         $exitCode = 0
         if ($failures -gt 0) { $exitCode=2 }
-        $report = [pscustomobject][ordered]@{SchemaVersion=2;RunId=$runId;StartedAt=$NowUtc.ToString('o');FinishedAt=[DateTimeOffset]::UtcNow.ToString('o');Status=$runStatus;CollectionStatus=$runStatus;ExitCode=$exitCode;CandidateCount=$candidates.Count;RecoveredPendingCommit=[bool]$recoveredCommit;ReviewTotalCount=0;ReviewPendingCount=0;ReviewRequiredChanges=@($candidates | Where-Object {$_.NeedsReview}).Count;Sources=@($statuses.ToArray());RunDirectory=$runDirectory;LatestRefreshErrors=@()}
+        $report = [pscustomobject][ordered]@{SchemaVersion=2;RunId=$runId;StartedAt=$NowUtc.ToString('o');FinishedAt=[DateTimeOffset]::UtcNow.ToString('o');Status=$runStatus;CollectionStatus=$runStatus;ExitCode=$exitCode;CandidateCount=$candidates.Count;RecoveredPendingCommit=[bool]$recoveredCommit;ProjectionNotes=@($projectionNotes.ToArray());ReviewTotalCount=0;ReviewPendingCount=0;ReviewRequiredChanges=@($candidates | Where-Object {$_.NeedsReview}).Count;Sources=@($statuses.ToArray());RunDirectory=$runDirectory;LatestRefreshErrors=@()}
         $payload = [ordered]@{SchemaVersion=2;EvidenceVersion=2;RunId=$runId;ObservedAt=$NowUtc.ToString('o');Status=$runStatus;Items=@($candidates.ToArray());ObservedRecords=@($observedRecords.ToArray())}
         $json = ConvertTo-Json -InputObject $payload -Depth 100
         $csv = Get-CWCsvText -Items $candidates.ToArray()
+        $observationsText = ConvertTo-Json -InputObject ([ordered]@{SchemaVersion=1;RunId=$runId;ObservedAt=$NowUtc.ToString('o');Sources=$observationSources}) -Depth 100
         $stateText = ConvertTo-Json -InputObject $state -Depth 100
         # The notification decision is made once, from exactly what this commit saves.
         # A failure stops the collection before any checkpoint moves, so the next run
@@ -421,17 +543,24 @@ function Invoke-CriticalWatch {
         $notices = New-CWRunNotices -RunId $runId -StartedAt $NowUtc -Config $NoticeConfig -PayloadText $json -StateText $stateText
         $noticesText = ConvertTo-Json -InputObject $notices -Depth 10
         Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $noticesText)) $runId
-        # Prepare an atomic recovery journal before publishing evidence or checkpoints.
-        $pending=@{SchemaVersion=2;RunId=$runId;State=$state;Payload=$payload;JsonText=$json;CsvText=$csv;NoticesText=$noticesText;Report=$report}
+        Assert-CWRunObservations (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $observationsText)) $runId
+        # The journal holds everything this commit saves, so a stopped commit is completed
+        # with the same content.
+        $pending=@{SchemaVersion=3;RunId=$runId;ObservationsText=$observationsText;JsonText=$json;CsvText=$csv;NoticesText=$noticesText;Report=$report}
         Write-CWAtomicText (Join-Path $directory 'pending-commit.json') (ConvertTo-Json -InputObject $pending -Depth 100)
-        # Immutable run output is available before advancing checkpoints.
+        [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
+        Write-CWAtomicText (Join-Path $runDirectory 'observations.json') $observationsText
         Write-CWAtomicText (Join-Path $runDirectory 'candidates.json') $json
         Write-CWAtomicText (Join-Path $runDirectory 'candidates.csv') $csv -Bom
         Write-CWAtomicText (Join-Path $runDirectory 'notices.json') $noticesText
-        # Review evidence is committed before checkpoints; repeated history replay is idempotent.
-        Import-CWReviewRuns -Directory $directory -State $reviewState
+        # The Commit entry publishes the run. The review ledger and the checkpoints written
+        # after it catch up from the history when this stops before them.
+        $commit=Add-CWRunCommit -Directory $directory -History $history -RunId $runId
+        Import-CWReviewRuns -Directory $directory -History $history -State $reviewState
         Write-CWAtomicText (Join-Path $directory 'review-state.json') (ConvertTo-Json -InputObject $reviewState -Depth 100)
-        Write-CWAtomicText $statePath $stateText
+        $state.LedgerSeq=$commit.Seq
+        $state.LedgerHash=$commit.Hash
+        Write-CWAtomicText $statePath (ConvertTo-Json -InputObject $state -Depth 100)
         $refreshErrors = New-Object 'Collections.Generic.List[string]'
         $reviewViews=Write-CWReviewViews -Directory $directory -State $reviewState
         $report.ReviewTotalCount=$reviewViews.Total

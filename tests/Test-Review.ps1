@@ -99,21 +99,21 @@ try {
     Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers ([ordered]@{ALAS=$failure}) -NowUtc $now.AddHours(96) | Out-Null
     Assert-Review ((Read-ReviewJson $temp 'review-queue.json').Items.Count -eq 3) 'pending work must survive source failure and days without review'
 
-    # Output in an unsupported format is refused and left untouched, never converted.
+    # Output saved without a history is refused and left untouched, never converted.
     $legacy=Join-Path $temp 'legacy'
     [IO.Directory]::CreateDirectory($legacy) | Out-Null
     $legacyText=ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;Sources=@{Old=@{Seen=@{};LastSuccessUtc=$now.ToString('o')}}}
     Write-CWAtomicText (Join-Path $legacy 'state.json') $legacyText
     $refused=$false
-    try { Invoke-CriticalWatch -OutputDirectory $legacy -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*state.json*' }
+    try { Invoke-CriticalWatch -OutputDirectory $legacy -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*(state.json)*no history folder*' }
     Assert-Review ($refused -and [IO.File]::ReadAllText((Join-Path $legacy 'state.json')) -ceq $legacyText -and -not (Test-Path -LiteralPath (Join-Path $legacy 'runs'))) 'an unsupported state.json must be refused without changes'
     $legacyRuns=Join-Path $temp 'legacy-runs'
     $legacyRun=Join-Path $legacyRuns 'runs/20261203T000000000Z-old'
     [IO.Directory]::CreateDirectory($legacyRun) | Out-Null
     Write-CWAtomicText (Join-Path $legacyRun 'candidates.json') (ConvertTo-Json -Depth 100 -InputObject @{SchemaVersion=1;RunId='20261203T000000000Z-old';Items=@()})
     $refused=$false
-    try { Invoke-CriticalWatch -OutputDirectory $legacyRuns -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*unsupported archived run*' }
-    Assert-Review ($refused -and -not (Test-Path -LiteralPath (Join-Path $legacyRuns 'review-state.json'))) 'unsupported run history must be refused, not imported'
+    try { Invoke-CriticalWatch -OutputDirectory $legacyRuns -SourceFetchers ([ordered]@{Old=$failure}) -NowUtc $now.AddHours(12) | Out-Null } catch { $refused=$_.Exception.Message -like '*(runs)*no history folder*' }
+    Assert-Review ($refused -and -not (Test-Path -LiteralPath (Join-Path $legacyRuns 'review-state.json')) -and -not (Test-Path -LiteralPath (Join-Path $legacyRuns 'history'))) 'runs saved without a history must be refused, not imported'
 
     # A returning snapshot entry is new evidence even when its text is identical.
     $returnDir=Join-Path $temp 'returning'
@@ -169,14 +169,10 @@ try {
     try { Set-CWReview $kevDir $kev.RecordId '確認済み' | Out-Null } catch { $refused=$_.Exception.Message -like '*review-state.json*' }
     Assert-Review ($refused -and (Get-FileHash $statePath).Hash -eq $saved) 'An incompatible KEV record must not be augmented with current evidence or updated by a review command.'
 
-    $archiveDir=Join-Path $temp 'archive-evidence'
-    $archiveRun=Join-Path $archiveDir 'runs/R01'
-    [void][IO.Directory]::CreateDirectory($archiveRun)
     $archive=@{SchemaVersion=2;RunId='R01';ObservedAt=$now.ToString('o');Status='Success';Items=@();ObservedRecords=@()}
-    Write-CWAtomicText (Join-Path $archiveRun 'candidates.json') (ConvertTo-Json $archive)
     $refused=$false
-    try { Import-CWReviewRuns $archiveDir (Read-CWReviewState $archiveDir) } catch { $refused=$_.Exception.Message -like '*unsupported archived run*' }
-    Assert-Review $refused 'A schema 2 archive without EvidenceVersion must be refused.'
+    try { Assert-CWRunPayload $archive 'R01' } catch { $refused=$_.Exception.Message -like '*unsupported archived run*' }
+    Assert-Review $refused 'A run without EvidenceVersion must be refused.'
     $badKevDir=Join-Path $temp 'malformed-kev-source'
     $kev.ContentFingerprintData.Remove('ShortDescription')
     $invalid=Invoke-CriticalWatch $badKevDir $kevSources -NowUtc $now

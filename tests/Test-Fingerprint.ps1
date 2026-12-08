@@ -65,16 +65,17 @@ try {
         & $engines[$index] -NoProfile -NonInteractive -File $PSCommandPath -Directory $shared -Step $index
         Assert-Fingerprint ($LASTEXITCODE -eq 0) ("Fingerprint fixture failed at step $index in "+$engines[$index])
     }
+    # state.json is rebuilt from the history, so a fingerprint it cannot support is never compared.
     $statePath=Join-Path $shared 'state.json'
     $state=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($statePath)))
+    $saved=$state.Sources.RedHat.Seen['CVE-2026-12345'].Hash
     $state.Sources.RedHat.Seen['CVE-2026-12345'].Hash='a'*64
     Write-CWAtomicText $statePath (ConvertTo-Json $state -Depth 100)
-    $savedHash=(Get-FileHash $statePath).Hash
-    $refused=$false
-    try { Invoke-CriticalWatch $shared ([ordered]@{RedHat={ throw 'must not fetch' }}) -NowUtc ([DateTimeOffset]'2026-12-04T00:00:00Z') | Out-Null }
-    catch { $refused=$_.Exception.Message -like '*state.json*' }
-    Assert-Fingerprint ($refused -and (Get-FileHash $statePath).Hash -eq $savedHash) 'An unversioned stored fingerprint must stop collection without altering checkpoints.'
-    Write-Host 'PASS: engine-independent fingerprints, preserved decisions, real changes and unsupported fingerprint rejection'
+    $rebuilt=Invoke-CriticalWatch $shared ([ordered]@{RedHat={ throw 'fixture failure' }}) -NowUtc ([DateTimeOffset]'2026-12-04T00:00:00Z')
+    $state=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($statePath)))
+    Assert-Fingerprint (@($rebuilt.ProjectionNotes | Where-Object { $_ -like 'state.json could not be read*' }).Count -eq 1 -and
+        $state.Sources.RedHat.Seen['CVE-2026-12345'].Hash -ceq $saved) 'An unversioned fingerprint in state.json must be replaced by the one the history saved.'
+    Write-Host 'PASS: engine-independent fingerprints, preserved decisions, real changes and rebuilt checkpoints'
 } finally {
     if (Test-Path -LiteralPath $trial) { Remove-Item -LiteralPath $trial -Recurse -Force }
 }

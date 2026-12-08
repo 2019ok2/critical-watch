@@ -239,11 +239,12 @@ try {
     try { Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $fetchers -NowUtc $now.AddHours(60) | Out-Null } catch { $blocked = $true } finally { $lock.Dispose() }
     Assert-True $blocked 'concurrent invocation must not corrupt state'
 
+    # state.json is the projection of the history: a damaged one is rebuilt from it, so
+    # deduplication survives, and the run reports the rebuild.
     [IO.File]::WriteAllText((Join-Path $temp 'state.json'), '{broken json', [Text.UTF8Encoding]::new($false))
-    $blocked = $false
-    try { Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $fetchers -NowUtc $now.AddHours(72) | Out-Null } catch { $blocked = $true }
-    Assert-True $blocked 'corrupt state must not silently reset deduplication'
-    Write-Host 'PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, invalid NVD and Red Hat responses, partial failure, locking, corrupt-state handling'
+    $rebuilt = Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $fetchers -NowUtc $now.AddHours(72)
+    Assert-True ($rebuilt.ExitCode -eq 0 -and $rebuilt.CandidateCount -eq 0 -and @($rebuilt.ProjectionNotes | Where-Object { $_ -like 'state.json could not be read*' }).Count -eq 1) 'a damaged state.json must be rebuilt from the history without resetting deduplication, and reported'
+    Write-Host 'PASS: core bootstrap, old-CVE update, deduplication, CSV safety, failure checkpoint, invalid NVD and Red Hat responses, partial failure, locking, damaged state.json rebuilt from the history'
 }
 finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

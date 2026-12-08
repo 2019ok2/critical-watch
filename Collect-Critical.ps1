@@ -95,6 +95,7 @@ try {
     Write-Host ('Saved run: ' + $report.RunDirectory)
     foreach ($sourceResult in $report.Sources) { foreach ($warning in $sourceResult.Warnings) { Write-Warning ($sourceResult.Source + ': ' + $warning) } }
     foreach ($refreshError in $report.LatestRefreshErrors) { Write-Warning $refreshError }
+    foreach ($note in $report.ProjectionNotes) { Write-Warning $note }
     $exitCode = [int]$report.ExitCode
     if ($NoNotify) { $operation.TeamsStatus = 'Skipped' }
     else {

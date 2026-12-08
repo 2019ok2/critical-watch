@@ -59,7 +59,7 @@ try {
     Assert-Recovery ($null -eq $old.MaxCvss -and -not $old.HasCveLevelCritical -and $old.Products -notcontains 'Different product') 'old CVE must not receive unrelated current rating or product'
     Assert-Recovery ($old.Evidence[0].CvssScores[0].Score -eq 8.8 -and -not $old.Evidence[0].CurrentAssociation) 'old CVE must retain its own last associated evidence'
 
-    # Simulate a real interruption between review and checkpoint writes, then a human review.
+    # Simulate a real interruption while the run files are saved, before the history publishes the run.
     $crashDir=Join-Path $temp 'crash'
     $item=New-RecoveryItem;$context.Items=@($item)
     Invoke-CriticalWatch -OutputDirectory $crashDir -SourceFetchers $sources -NowUtc $now | Out-Null
@@ -68,56 +68,58 @@ try {
     $failed=$false
     try {
         function Write-CWAtomicText {param([string]$Path,[AllowEmptyString()][string]$Text,[switch]$Bom)
-            if ((Split-Path -Leaf $Path) -eq 'state.json') {throw [IO.IOException]::new('Simulated failed checkpoint write')}
+            if ((Split-Path -Leaf $Path) -eq 'candidates.csv') {throw [IO.IOException]::new('Simulated failed run file write')}
             & $writer -Path $Path -Text $Text -Bom:$Bom
         }
         $partialSources=[ordered]@{Fixture=$fetch;Outage={param($Since,$Until,$TrackedRecordIds) throw 'Source B outage detail'}}
         try {Invoke-CriticalWatch -OutputDirectory $crashDir -SourceFetchers $partialSources -NowUtc $now.AddHours(12) | Out-Null} catch {$failed=$true}
     } finally {Set-Item Function:Write-CWAtomicText -Value $writer}
-    Assert-Recovery $failed 'fault injection must actually interrupt checkpoint persistence'
-    Assert-Recovery (Test-Path -LiteralPath (Join-Path $crashDir 'pending-commit.json')) 'interrupted checkpoint must have a recoverable journal'
-    $interrupted=Read-RecoveryJson (Join-Path $crashDir 'pending-commit.json')
-    $interruptedRun=Join-Path (Join-Path $crashDir 'runs') $interrupted.RunId
-    $archiveHash=(Get-FileHash -LiteralPath (Join-Path $interruptedRun 'candidates.json') -Algorithm SHA256).Hash
-    $archivePath=Join-Path $interruptedRun 'candidates.json'
-    $intactArchive=[IO.File]::ReadAllText($archivePath)
-    $checkpointHash=(Get-FileHash -LiteralPath (Join-Path $crashDir 'state.json')).Hash
+    Assert-Recovery $failed 'fault injection must actually interrupt the run files'
     $journalPath=Join-Path $crashDir 'pending-commit.json'
+    Assert-Recovery (Test-Path -LiteralPath $journalPath) 'an interrupted commit must have a recoverable journal'
+    $interrupted=Read-RecoveryJson $journalPath
+    $interruptedRun=Join-Path (Join-Path $crashDir 'runs') $interrupted.RunId
+    $published={ (Read-CWHistory -Directory $crashDir).RunIds.ContainsKey($interrupted.RunId) }
+    Assert-Recovery (-not (& $published)) 'a run whose files were not all saved must not be published'
+    $archivePath=Join-Path $interruptedRun 'candidates.json'
+    $archiveHash=(Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash
+    $intactArchive=[IO.File]::ReadAllText($archivePath)
     $journalText=[IO.File]::ReadAllText($journalPath)
-    foreach ($field in @('JsonText','CsvText','Report')) {
+    foreach ($field in @('ObservationsText','JsonText','CsvText','NoticesText','Report')) {
         $oldJournal=ConvertTo-CWHashtable (ConvertFrom-CWJsonText $journalText)
         $oldJournal.Remove($field)
         Write-CWAtomicText $journalPath (ConvertTo-Json $oldJournal -Depth 100)
         $refused=$false
         try { Repair-CWPendingCommit $crashDir | Out-Null } catch { $refused=$_.Exception.Message -like '*pending-commit.json*' }
-        Assert-Recovery ($refused -and [IO.File]::Exists($journalPath) -and (Get-FileHash (Join-Path $crashDir 'state.json')).Hash -eq $checkpointHash) "Missing journal field $field must stop recovery before publishing checkpoints."
+        Assert-Recovery ($refused -and [IO.File]::Exists($journalPath) -and -not (& $published) -and -not [IO.File]::Exists((Join-Path $interruptedRun 'candidates.csv'))) "Missing journal field $field must stop recovery before the run is published."
     }
     Write-CWAtomicText $journalPath $journalText
     Write-CWAtomicText $archivePath ($intactArchive.Replace('9.8','8.7'))
     $conflictDetected=$false
     try { Repair-CWPendingCommit -Directory $crashDir | Out-Null } catch { $conflictDetected=$true }
-    Assert-Recovery ($conflictDetected -and (Test-Path -LiteralPath (Join-Path $crashDir 'pending-commit.json'))) 'Conflicting existing evidence must stop recovery and preserve the journal.'
-    Assert-Recovery ((Get-FileHash -LiteralPath (Join-Path $crashDir 'state.json')).Hash -eq $checkpointHash) 'Conflicting evidence must not advance the source checkpoints.'
+    Assert-Recovery ($conflictDetected -and (Test-Path -LiteralPath $journalPath) -and -not (& $published)) 'Conflicting existing evidence must stop recovery, preserve the journal and publish nothing.'
     Write-CWAtomicText $archivePath $intactArchive
     $statusPath=Join-Path $interruptedRun 'status.json'
     [IO.File]::WriteAllText($statusPath,'{"RunId":"different","Status":"Success","Sources":[]}')
     $conflictDetected=$false
     try { Repair-CWPendingCommit -Directory $crashDir | Out-Null } catch { $conflictDetected=$true }
-    Assert-Recovery ($conflictDetected -and (Test-Path -LiteralPath (Join-Path $crashDir 'pending-commit.json'))) 'A conflicting status report must not survive recovery as the authoritative record.'
+    Assert-Recovery ($conflictDetected -and (Test-Path -LiteralPath $journalPath) -and -not (& $published)) 'A conflicting status report must not survive recovery as the authoritative record.'
     [IO.File]::Delete($statusPath)
-    Set-CWReview -Directory $crashDir -Id 'CVE-2026-40001' -Status '確認済み' -Note 'reviewed 9.8' | Out-Null
     $otherEngine = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'pwsh' } else { 'powershell.exe' }
     $otherHost = Get-Command $otherEngine -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($otherHost) {
         & $otherHost.Source -NoProfile -NonInteractive -File $PSCommandPath -RecoverDirectory $crashDir
         Assert-Recovery ($LASTEXITCODE -eq 0) 'Recovery must retain the exact JSON and CSV originally produced by the other engine.'
     }
+    # A review command completes a stopped commit first, so the decision follows the run.
+    Set-CWReview -Directory $crashDir -Id 'CVE-2026-40001' -Status '確認済み' -Note 'reviewed 9.8' | Out-Null
+    Assert-Recovery ((& $published) -and [IO.File]::ReadAllText((Join-Path $interruptedRun 'candidates.csv')) -ceq $interrupted.CsvText) 'The recovered run is published with the CSV its collector produced.'
     $item.CvssScores[0].Score=9.0
     Invoke-CriticalWatch -OutputDirectory $crashDir -SourceFetchers $sources -NowUtc $now.AddHours(24) | Out-Null
     $queue=Read-RecoveryJson (Join-Path $crashDir 'review-queue.json')
-    Assert-Recovery ($queue.Items.Count -eq 1 -and $queue.Items[0].MaxCvss -eq 9.0 -and $queue.Items[0].Note -eq 'reviewed 9.8') 'checkpoint recovery must detect reversal from the reviewed durable evidence'
-    Assert-Recovery (-not (Test-Path -LiteralPath (Join-Path $crashDir 'pending-commit.json'))) 'completed recovery must clear the journal'
-    Assert-Recovery ((Get-FileHash -LiteralPath (Join-Path $interruptedRun 'candidates.json') -Algorithm SHA256).Hash -eq $archiveHash) 'recovery must preserve immutable archive bytes'
+    Assert-Recovery ($queue.Items.Count -eq 1 -and $queue.Items[0].MaxCvss -eq 9.0 -and $queue.Items[0].Note -eq 'reviewed 9.8') 'the checkpoint caught up from the recovered run must detect the reversal'
+    Assert-Recovery (-not (Test-Path -LiteralPath $journalPath)) 'completed recovery must clear the journal'
+    Assert-Recovery ((Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash -eq $archiveHash) 'recovery must preserve immutable archive bytes'
     $recoveredReport=Read-RecoveryJson (Join-Path $interruptedRun 'status.json')
     Assert-Recovery (@($recoveredReport.Sources | Where-Object {$_.Source -eq 'Outage' -and $_.Status -eq 'Failed' -and $_.Error -eq 'Source B outage detail'}).Count -eq 1) 'recovered run must retain source-specific outage details'
 
@@ -135,7 +137,9 @@ try {
         }
         try {Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers $sources -NowUtc $now.AddHours(24) | Out-Null} catch {}
     } finally {Set-Item Function:Write-CWAtomicText -Value $writer}
+    Assert-Recovery (Test-Path -LiteralPath (Join-Path $returnDir 'pending-commit.json')) 'the checkpoint failure must leave the committed run with its journal'
     Set-CWReview -Directory $returnDir -Id 'CVE-2026-40001' -Status '確認済み' | Out-Null
+    Assert-Recovery (-not (Test-Path -LiteralPath (Join-Path $returnDir 'pending-commit.json'))) 'a review command must complete a stopped commit before recording the decision'
     Invoke-CriticalWatch -OutputDirectory $returnDir -SourceFetchers $sources -NowUtc $now.AddHours(36) | Out-Null
     Assert-Recovery ((Read-RecoveryJson (Join-Path $returnDir 'review-queue.json')).Items.Count -eq 0) 'recovery must not reopen the same return transition twice'
     $context.Items=@()
@@ -151,17 +155,16 @@ try {
     $context.Items=@()
     $removed=Invoke-CriticalWatch -OutputDirectory $baselineDir -SourceFetchers $sources -NowUtc $now.AddHours(12)
     Assert-Recovery ($removed.CandidateCount -eq 0) 'absence alone must not admit an old baseline-excluded item'
-    foreach ($name in @('state.json','review-state.json')) {
-        $ledger=Join-Path $temp $name
-        $backup=$ledger+'.held'
-        [IO.File]::Move($ledger,$backup)
-        try {
-            $stopped=$false
-            try { Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddDays(4) | Out-Null } catch { $stopped=$_.Exception.Message -like ('*'+$name+'*') }
-            Assert-Recovery ($stopped -and -not [IO.File]::Exists($ledger)) ('A missing '+$name+' in a previously committed directory must stop collection before rebuilding from scratch.')
-        }
-        finally { if (-not [IO.File]::Exists($ledger)) { [IO.File]::Move($backup,$ledger) } }
+    # The human decisions in review-state.json are kept nowhere else: a missing one stops collection.
+    $ledger=Join-Path $temp 'review-state.json'
+    $backup=$ledger+'.held'
+    [IO.File]::Move($ledger,$backup)
+    try {
+        $stopped=$false
+        try { Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddDays(4) | Out-Null } catch { $stopped=$_.Exception.Message -like '*review-state.json*' }
+        Assert-Recovery ($stopped -and -not [IO.File]::Exists($ledger)) 'A missing review-state.json in a previously committed directory must stop collection before rebuilding from scratch.'
     }
+    finally { if (-not [IO.File]::Exists($ledger)) { [IO.File]::Move($backup,$ledger) } }
     Write-Host 'PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery'
 }
 finally { if (Test-Path -LiteralPath $temp) {Remove-Item -LiteralPath $temp -Recurse -Force} }

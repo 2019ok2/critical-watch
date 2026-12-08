@@ -31,14 +31,14 @@ function Write-NotifyCheckpoint {
     param([string]$Directory, [object[]]$Events)
     [void][IO.Directory]::CreateDirectory($Directory)
     $path = Join-Path $Directory 'state.json'
-    $state = @{SchemaVersion=2; Sources=@{}}
+    $state = @{SchemaVersion=3; LedgerSeq=0; LedgerHash=$null; Sources=@{}}
     if ([IO.File]::Exists($path)) { $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path))) }
     foreach ($event in $Events) {
         if (-not $state.Sources.ContainsKey($event.Source)) { $state.Sources[$event.Source] = @{BootstrapSinceUtc=$event.ObservedAt; LastSuccessUtc=$event.ObservedAt; Seen=@{}} }
         $stored = ConvertTo-CWHashtable $event
         $stored.ContentFingerprintData = @{}
         if ($event.Source -eq 'CISAKEV') { $stored.ContentFingerprintData = @{ ShortDescription=$null; KnownRansomwareCampaignUse=$null } }
-        $state.Sources[$event.Source].Seen[$event.RecordId] = @{ Present=($event.ChangeType -ne 'NoLongerListed'); Record=$stored; Hash=(Get-CWValueHash $stored); LastSeenUtc=$event.ObservedAt }
+        $state.Sources[$event.Source].Seen[$event.RecordId] = @{ Present=($event.ChangeType -ne 'NoLongerListed'); Record=$stored; Hash=(Get-CWValueHash $stored) }
     }
     Write-CWAtomicText $path (ConvertTo-Json $state -Depth 20)
 }

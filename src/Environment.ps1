@@ -363,7 +363,7 @@ function Get-CWLastCollection {
     $statusPath = [IO.Path]::Combine($Path, 'status.json')
     try {
         if (-not (Test-Path -LiteralPath $statusPath -ErrorAction Stop)) {
-            if (Test-Path -LiteralPath (Join-Path $Path 'state.json') -ErrorAction Stop) { throw 'The last collection report is missing.' }
+            if (Test-Path -LiteralPath (Join-Path $Path 'history') -ErrorAction Stop) { throw 'The last collection report is missing.' }
             return [pscustomobject]@{ Status = 'Unavailable'; Path = $statusPath }
         }
         $status = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($statusPath))

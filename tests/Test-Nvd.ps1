@@ -320,12 +320,15 @@ try {
     Assert-NvdTest ($replayInput.url -match 'lastModStartDate=2026-12-02T23:00:00.000Z' -and $replayed.ExitCode -eq 0 -and $replayed.CandidateCount -eq 1) 'The next healthy run must replay the failed interval and publish the missed qualifying record once.'
 
     # A retained bootstrap has no previously covered interval. Even the first quiet success must keep that distinction.
-    $bootstrapDirectory = [IO.Directory]::CreateDirectory((Join-Path $replayDirectory 'bootstrap')).FullName
-    $bootstrap = @{ SchemaVersion=2; Sources=@{ NVD=@{BootstrapSinceUtc=$baselineTime.ToString('o');LastSuccessUtc=$null;Seen=@{}} } }
-    Write-CWAtomicText (Join-Path $bootstrapDirectory 'state.json') (ConvertTo-Json $bootstrap -Depth 8)
+    # The first request fails while the clock is a day ahead, so the source keeps only its start; once the clock
+    # is corrected, its first search is a short one.
+    $bootstrapDirectory = Join-Path $replayDirectory 'bootstrap'
     $bootstrapArgs = $replayArgs.Clone()
     $bootstrapArgs.OutputDirectory = $bootstrapDirectory
     $replayInput.page = $emptyPage
+    $started = Invoke-CriticalWatch @bootstrapArgs -NowUtc $baselineTime.AddDays(1)
+    $pending = Get-Content -Raw -LiteralPath (Join-Path $bootstrapDirectory 'state.json') | ConvertFrom-Json
+    Assert-NvdTest ($started.ExitCode -eq 2 -and $null -eq $pending.Sources.NVD.LastSuccessUtc -and [DateTimeOffset]$pending.Sources.NVD.BootstrapSinceUtc -eq $baselineTime) 'A first request that fails must keep the start of the source.'
     $firstQuiet = Invoke-CriticalWatch @bootstrapArgs -NowUtc $baselineTime.AddHours(1)
     $pending = Get-Content -Raw -LiteralPath (Join-Path $bootstrapDirectory 'state.json') | ConvertFrom-Json
     Assert-NvdTest ($firstQuiet.ExitCode -eq 0 -and $null -eq $firstQuiet.Sources[0].LastSuccessUtc -and $null -eq $pending.Sources.NVD.LastSuccessUtc -and [DateTimeOffset]$pending.Sources.NVD.BootstrapSinceUtc -eq $baselineTime) 'A first short quiet search must preserve the unprocessed bootstrap position.'

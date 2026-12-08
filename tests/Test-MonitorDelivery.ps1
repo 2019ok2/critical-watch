@@ -400,7 +400,7 @@ try {
     $launcherSrc = Join-Path $launcher 'src'
     [void][IO.Directory]::CreateDirectory($launcherSrc)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../Watch-CriticalBatch.ps1') -Destination $launcher
-    foreach ($name in @('Core.ps1', 'Http.ps1', 'Review.ps1', 'Notify.ps1', 'BatchMonitor.ps1', 'Operations.ps1')) {
+    foreach ($name in @('Core.ps1', 'History.ps1', 'Http.ps1', 'Review.ps1', 'Notify.ps1', 'BatchMonitor.ps1', 'Operations.ps1')) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('../src/' + $name)) -Destination $launcherSrc
     }
     [IO.File]::WriteAllText((Join-Path $launcherSrc 'Environment.ps1'), '')
