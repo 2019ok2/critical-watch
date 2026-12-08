@@ -12,3 +12,6 @@ _archive/
 
 # Local notification settings; replaces config/notify.json and survives git pull
 config/notify.local.json
+
+# Each person's editor settings; not part of Critical Watch
+.vscode/

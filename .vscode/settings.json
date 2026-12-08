@@ -1,6 +1,0 @@
-{
-    "files.associations": {
-        "skill_offsets": "shellscript",
-        "*.skill_offsets": "shellscript"
-    }
-}

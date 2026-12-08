@@ -148,7 +148,7 @@ function Test-CWMonitorShortcutForeign {
 function New-CWMonitorSetupOperations {
     return @{
         GetCollectorTask = { param($TaskPath) Get-CWScheduledTaskSnapshot -TaskPath $TaskPath }
-        TestOutputRead = { param($OutputDirectory) (Read-CWOperationRecords -OutputDirectory $OutputDirectory).Status }
+        TestOutputRead = { param($OutputDirectory) Get-CWMonitorFolderAccess -OutputDirectory $OutputDirectory }
         ReadConfig = { param($Path) if (Test-Path -LiteralPath $Path -PathType Leaf) { Read-CWMonitorConfig -Directory (Split-Path -Parent $Path) } }
         WriteConfig = { param($Path, $Text) [void][IO.Directory]::CreateDirectory((Split-Path -Parent $Path)); Write-CWAtomicText $Path $Text }
         RemoveConfig = { param($Path) [IO.File]::Delete($Path) }
@@ -164,6 +164,24 @@ function New-CWMonitorSetupOperations {
         RegisterMonitorTask = { param($Plan) Register-CWMonitorTask -Plan $Plan }
         UnregisterMonitorTask = { param($Name) Unregister-CWMonitorTask -Name $Name }
     }
+}
+
+function Get-CWMonitorFolderAccess {
+    # Whether this account can list the two output folders the monitor reads: operations
+    # (each collector attempt) and runs (each run's saved notification decision and its
+    # changes). Ok, Missing (no collection has created it yet), AccessDenied or Error.
+    param([Parameter(Mandatory = $true)][string]$OutputDirectory)
+    $access = [ordered]@{}
+    foreach ($name in @('operations', 'runs')) {
+        try { [void][IO.Directory]::GetFileSystemEntries((Join-Path $OutputDirectory $name)); $access[$name] = 'Ok' }
+        catch {
+            $failure = $_.Exception.GetBaseException()
+            if ($failure -is [IO.DirectoryNotFoundException]) { $access[$name] = 'Missing' }
+            elseif ($failure -is [UnauthorizedAccessException]) { $access[$name] = 'AccessDenied' }
+            else { $access[$name] = 'Error' }
+        }
+    }
+    return $access
 }
 
 function Get-CWMonitorRegistrationNotes {
@@ -187,12 +205,21 @@ function Get-CWMonitorRegistrationNotes {
         'AccessDenied' { $notes.Add('このアカウントでは収集タスク ' + $taskPath + ' を読み取れません。監視は「監視不能」と表示します。タスクの読み取りを、このユーザーだけに許可するよう管理者に依頼してください。') }
         default { $notes.Add('収集タスク ' + $taskPath + ' を照会できませんでした。') }
     }
-    $read = [string](& $Operations.TestOutputRead ([string]$Plan.Config.OutputDirectory))
-    if ($read -eq 'AccessDenied') {
-        $folder = Join-Path ([string]$Plan.Config.OutputDirectory) 'operations'
-        $notes.Add('このアカウントでは実行記録のフォルダーを読み取れません。全体のアクセス権は広げず、このフォルダーだけにこのユーザーの読み取りを許可してください：icacls "' + $folder + '" /grant "' + [string]$Plan.Config.ReceiverName + ':(OI)(CI)RX"')
+    $access = & $Operations.TestOutputRead ([string]$Plan.Config.OutputDirectory)
+    $purposes = [ordered]@{ operations = '実行記録のフォルダー（operations）'; runs = '各回の通知内容と変更一覧のフォルダー（runs）' }
+    $missing = New-Object 'Collections.Generic.List[string]'
+    foreach ($name in @($purposes.Keys)) {
+        $folder = Join-Path ([string]$Plan.Config.OutputDirectory) $name
+        switch ([string]$access[$name]) {
+            'Ok' { }
+            'Missing' { $missing.Add($name) }
+            'AccessDenied' { $notes.Add('このアカウントでは' + $purposes[$name] + 'を読み取れません。出力先全体のアクセス権は広げず、このフォルダーだけにこのユーザーの読み取りを許可してください：icacls "' + $folder + '" /grant "' + [string]$Plan.Config.ReceiverName + ':(OI)(CI)RX"') }
+            default { $notes.Add($purposes[$name] + 'を確認できませんでした。') }
+        }
     }
-    elseif ($read -ne 'Ok') { $notes.Add('実行記録のフォルダーを確認できませんでした。') }
+    if ($missing.Count -gt 0) {
+        $notes.Add('出力先に ' + ($missing -join '、') + ' フォルダーがまだないため、このアカウントで読み取れるかを確認できません。この出力先で一度収集した後、同じ指定で登録し直すと確認できます。')
+    }
     return @($notes.ToArray())
 }
 

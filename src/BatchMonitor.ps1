@@ -1026,7 +1026,13 @@ function Get-CWMonitorOpenedText {
         'TaskDisabled' { return ('収集タスク ' + $Transition.Target + ' が無効です。有効にするまで定期収集は行われません。') }
         'TaskMismatch' { return '収集タスクの設定が監視の設定と一致しないため、定期実行を判定できません。Register-CriticalTask.ps1 で登録し直してください。' }
         'MonitorUnavailable' {
-            if ([string]$Transition.Target -eq 'Notices') { return ($at + ' から、保存された脆弱性の通知内容（runs\<実行ID>\notices.json）を読み取れないため、その回の Windows 通知を届けられません。読み取れるようになると届けます。') }
+            # Registration with the same arguments and -WhatIf prints the read grant for this user.
+            $grantHint = 'Register-CriticalBatchMonitor.ps1 を登録時と同じ指定と -WhatIf で実行すると、読み取りを許可するコマンドを表示します。'
+            if ([string]$Transition.Target -eq 'Notices') {
+                if ([string]$detail['Status'] -eq 'AccessDenied') { return ($at + ' から、runs フォルダーを読み取る権限がないため、脆弱性の Windows 通知を届けられません。' + $grantHint) }
+                return ($at + ' から、保存された脆弱性の通知内容（runs\<実行ID>\notices.json）を読み取れないため、その回の Windows 通知を届けられません。読み取れるようになると届けます。')
+            }
+            if ([string]$Transition.Target -eq 'OutputAccess') { return ($at + ' から、operations フォルダーを読み取る権限がないため、障害の有無を判定できません。' + $grantHint) }
             return ($at + ' から障害の有無を判定できません。')
         }
         default { return $at }

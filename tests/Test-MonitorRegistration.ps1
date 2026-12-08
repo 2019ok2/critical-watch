@@ -25,7 +25,7 @@ function New-FakeWorld {
     # task is part of the world only to show that nothing here changes it.
     $script:calls = New-Object 'Collections.Generic.List[string]'
     $script:world = @{
-        Configs = @{}; Apps = @{}; Shortcuts = @{}; Tasks = @{}; FailOn = $null; OutputRead = 'Ok'
+        Configs = @{}; Apps = @{}; Shortcuts = @{}; Tasks = @{}; FailOn = $null; OutputRead = @{ operations = 'Ok'; runs = 'Ok' }
         Collector = @{ Status = 'Missing' }
     }
     return @{
@@ -149,12 +149,38 @@ try {
     #    widening permissions.
     $operations = New-FakeWorld
     $script:world.Collector = @{ Status = 'AccessDenied' }
-    $script:world.OutputRead = 'AccessDenied'
+    $script:world.OutputRead = @{ operations = 'AccessDenied'; runs = 'AccessDenied' }
     $registered = Invoke-CWMonitorRegistration -Plan $plan -Operations $operations -Confirm:$false
     $grant = 'icacls "C:\Critical Watch\data\operations" /grant "PC1\operator:(OI)(CI)RX"'
     Assert-Registration ($registered.Status -eq 'Registered' -and @($registered.Notes | Where-Object { $_.Contains($grant) }).Count -eq 1) 'Unreadable records give a read grant for the operations folder and this user only.'
+    $grant = 'icacls "C:\Critical Watch\data\runs" /grant "PC1\operator:(OI)(CI)RX"'
+    Assert-Registration (@($registered.Notes | Where-Object { $_.Contains($grant) }).Count -eq 1) 'The vulnerability notifications are read from runs, so an unreadable runs folder gets its own read grant.'
+    Assert-Registration (@($registered.Notes | Where-Object { $_ -like '*icacls "C:\Critical Watch\data"*' }).Count -eq 0) 'The whole output folder is never offered to another account.'
     Assert-Registration (@($registered.Notes | Where-Object { $_ -like '*読み取れません*監視不能*' }).Count -eq 1) 'An unreadable collector task is explained as the monitor being unable to judge.'
     Assert-Registration (@($script:calls | Where-Object { $_ -notin (@($operations.Keys)) }).Count -eq 0) 'Only the listed operations run; none changes permissions.'
+    $script:world.Collector = @{ Status = 'Missing' }
+    $script:world.OutputRead = @{ operations = 'Ok'; runs = 'AccessDenied' }
+    $notes = @(Get-CWMonitorRegistrationNotes $plan $operations | Where-Object { $_ -like '*icacls*' })
+    Assert-Registration ($notes.Count -eq 1 -and $notes[0].Contains('（runs）')) 'Readable run records alone do not hide an unreadable runs folder.'
+    $script:world.OutputRead = @{ operations = 'Missing'; runs = 'Missing' }
+    $notes = @(Get-CWMonitorRegistrationNotes $plan $operations | Where-Object { $_ -like '*まだない*' })
+    Assert-Registration ($notes.Count -eq 1 -and $notes[0].Contains('operations、runs') -and $notes[0].Contains('登録し直す')) 'Before the first collection, registration says it could not check access and how to check it later.'
+
+    # The real check lists the two folders: one that a collection has not created yet is
+    # Missing, never Ok.
+    $output = Join-Path $temporary 'access output'
+    [void][IO.Directory]::CreateDirectory((Join-Path $output 'operations'))
+    $access = Get-CWMonitorFolderAccess -OutputDirectory $output
+    Assert-Registration ($access.operations -eq 'Ok' -and $access.runs -eq 'Missing' -and @($access.Keys).Count -eq 2) 'The access check reports each folder the monitor reads.'
+
+    # When access is lost later, the notification says what to run for the grant.
+    $transition = @{ Kind = 'MonitorUnavailable'; Target = 'Notices'; EventUtc = '2026-12-05T09:00:00Z'; Detail = @{ Status = 'AccessDenied'; Runs = 0 } }
+    $text = Get-CWMonitorOpenedText $transition
+    Assert-Registration ($text.Contains('runs フォルダーを読み取る権限がない') -and $text.Contains('-WhatIf')) ('An unreadable runs folder is explained with the way to get the grant. Got ' + $text)
+    $transition.Detail = @{ Status = 'Ok'; Runs = 1 }
+    Assert-Registration ((Get-CWMonitorOpenedText $transition).Contains('notices.json')) 'A damaged notices file is still explained as damaged, not as a permission problem.'
+    $transition = @{ Kind = 'MonitorUnavailable'; Target = 'OutputAccess'; EventUtc = '2026-12-05T09:00:00Z'; Detail = @{ OutputDirectory = 'C:\Critical Watch\data' } }
+    Assert-Registration ((Get-CWMonitorOpenedText $transition).Contains('operations フォルダーを読み取る権限がない')) 'Unreadable run records are explained with the folder and the way to get the grant.'
 
     # Registration explains the scheduled-slot limit only when relevant.
     & {
