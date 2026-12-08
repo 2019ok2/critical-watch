@@ -63,13 +63,10 @@ try {
         $_.Exception.Data['CriticalWatchErrorCode'] = 'InvalidNotifyConfig'
         throw
     }
-    # With a webhook set, Teams covers runs from the first one that starts with it. That
-    # is saved before collecting, so this run is still sent when its own notification
-    # fails first or a run started later notifies first.
-    if (Test-CWTeamsWebhookConfigured) {
-        # A later initialization could classify this run as pre-notification history.
-        [void](Initialize-CWNotifyStart -Directory $OutputDirectory -StartRunId (Get-CWRunIdPrefix $NowUtc))
-    }
+    # Teams is owed every run from the first collection that starts with a webhook set:
+    # the collection saves that start in the history before its own run, so the run is
+    # sent later even when its own notification fails or is skipped.
+    $teamsConfigured = Test-CWTeamsWebhookConfigured
     Remove-CWOldOperations -Directory $OutputDirectory
     $clientState=@{NvdApiKey=$env:NVD_API_KEY;LastNvdRequestUtc=$null;TimeoutSeconds=$RequestTimeoutSeconds}
     # Keep callbacks in this script's scope so they can resolve the dot-sourced
@@ -86,7 +83,7 @@ try {
             'CISAKEV' { $fetchers.CISAKEV={ Get-CisaKevCandidates -FetchJson $fetchJson } }
         }
     }
-    $report=Invoke-CriticalWatch -OutputDirectory $OutputDirectory -SourceFetchers $fetchers -NowUtc $NowUtc -InitialLookbackDays $InitialLookbackDays -OverlapHours $OverlapHours -NoticeConfig $notifyConfig
+    $report=Invoke-CriticalWatch -OutputDirectory $OutputDirectory -SourceFetchers $fetchers -NowUtc $NowUtc -InitialLookbackDays $InitialLookbackDays -OverlapHours $OverlapHours -NoticeConfig $notifyConfig -StartTeams:$teamsConfigured
     Set-CWOperationCollection -Record $operation -Report $report
     $report.Sources | Select-Object Source,Status,MatchingRecords,NewOrUpdated,Error | Format-Table -Wrap -AutoSize | Out-Host
     Write-Host ('Result: {0}; new/updated candidates: {1}' -f $report.Status,$report.CandidateCount)
@@ -98,11 +95,17 @@ try {
     foreach ($note in $report.ProjectionNotes) { Write-Warning $note }
     $exitCode = [int]$report.ExitCode
     if ($NoNotify) { $operation.TeamsStatus = 'Skipped' }
+    elseif (-not $teamsConfigured) {
+        $operation.TeamsStatus = 'NotConfigured'
+        Write-Host 'Teams notification: not configured (run Set-CriticalTeamsWebhook.ps1 to enable)'
+    }
     else {
         # The collection is already saved; a notification problem never rolls it back.
         try {
             $notification = Invoke-CWConfiguredNotification -Directory $OutputDirectory -Report $report -Config $notifyConfig
             Set-CWOperationNotification -Record $operation -Notification $notification
+            # A delivery record that cannot be read proves nothing; its runs are sent again.
+            foreach ($note in @($notification.DeliveryNotes)) { Write-Warning $note }
             switch ($notification.Status) {
                 'NotConfigured' { Write-Host 'Teams notification: not configured (run Set-CriticalTeamsWebhook.ps1 to enable)' }
                 'NothingToSend' { Write-Host 'Teams notification: nothing new for the watched products' }

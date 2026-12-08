@@ -13,14 +13,19 @@ $temp = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('
 $beforeWebhook = $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL
 try {
     $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = 'https://fixture.invalid/workflows/test'
-    $ledgerPath = Join-Path $temp 'notify-state.json'
+    # The Teams delivery records, by name and content.
+    $deliveryFolder = Join-Path (Join-Path $temp 'delivery') 'teams'
+    function Get-DeliveryState {
+        if (-not [IO.Directory]::Exists($deliveryFolder)) { return '(none)' }
+        return (@([IO.Directory]::GetFiles($deliveryFolder) | Sort-Object | ForEach-Object { [IO.Path]::GetFileName($_) + ':' + (Get-CWBytesHash ([IO.File]::ReadAllBytes($_))) }) -join ';')
+    }
     $journalPath = Join-Path $temp 'pending-commit.json'
     $new = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $root 'tests/fixtures/entrypoint/cisa-kev.json'))))
     $old = $new.vulnerabilities[0].Clone()
     $old.cveID = 'CVE-2026-91004'; $old.dateAdded = '2026-01-01'
     $initial = $new.Clone(); $initial.vulnerabilities = @($old)
     $new.vulnerabilities = @($old, $new.vulnerabilities[0]); $new.count = 2
-    $race = @{ Inject=$true; Body=(ConvertTo-Json $initial -Depth 10); BeforeLedger=''; Posts=(New-Object 'Collections.Generic.List[string]') }
+    $race = @{ Inject=$true; Body=(ConvertTo-Json $initial -Depth 10); BeforeDelivery=''; Posts=(New-Object 'Collections.Generic.List[string]') }
     $start = [DateTimeOffset]'2026-12-02T12:00:00Z'
     function Invoke-WebRequest {
         [CmdletBinding()] param([uri]$Uri,$Headers,$UserAgent,[switch]$UseBasicParsing,$TimeoutSec,$MaximumRedirection,$Method,$Body,$ContentType)
@@ -36,7 +41,7 @@ try {
     function Out-Host {
         if (-not $race.Inject) { return }
         $race.Inject = $false
-        $race.BeforeLedger = [IO.File]::ReadAllText($ledgerPath)
+        $race.BeforeDelivery = Get-DeliveryState
         $race.Body = ConvertTo-Json $new -Depth 10
         $writer = (Get-Command Write-CWAtomicText).ScriptBlock
         function Write-CWAtomicText($Path,$Text,[switch]$Bom) {
@@ -54,7 +59,7 @@ try {
     $journal = ConvertFrom-CWJsonText (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($journalPath))).JsonText
     Assert-Journal ($journal.Items.Count -eq 1 -and $journal.Items[0].RecordId -ceq 'CVE-2026-91005') 'A new watched KEV is waiting in the journal.'
     Assert-Journal ($exitCode -eq 2 -and ($log | Out-String) -like '*pending-commit.json*' -and $race.Posts.Count -eq 0 -and
-        [IO.File]::ReadAllText($ledgerPath) -ceq $race.BeforeLedger) 'The original entry point must report the pending journal, skip delivery and leave the entire Teams ledger untouched.'
+        (Get-DeliveryState) -ceq $race.BeforeDelivery) 'The original entry point must report the pending journal, skip delivery and add no delivery record.'
     $opFile = Get-ChildItem -LiteralPath (Join-Path $temp 'operations') -File -Filter '*.json'
     $op = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($opFile.FullName)))
     Assert-Journal ($op.Origin -eq 'Manual' -and $op.TeamsStatus -eq 'Failed' -and $op.ErrorStage -eq 'NotifyState' -and $op.ErrorCode -eq 'PendingCollectionCommit' -and
@@ -65,7 +70,7 @@ try {
     $held = $false
     try { [void](Invoke-CWNotification $temp $priorReport (Get-CWNotifyDefaultConfig) { param($json) $race.Posts.Add($json) }) }
     catch { $held = $_.Exception.Message -like '*pending-commit.json*' }
-    Assert-Journal ($held -and $race.Posts.Count -eq 0 -and [IO.File]::ReadAllText($ledgerPath) -ceq $race.BeforeLedger) 'The final delivery lock also defers an interrupted commit.'
+    Assert-Journal ($held -and $race.Posts.Count -eq 0 -and (Get-DeliveryState) -ceq $race.BeforeDelivery) 'The final delivery lock also defers an interrupted commit.'
     $log = & $collector @options -NowUtc $start.AddHours(2) *>&1
     $report = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $temp 'status.json')))
     Assert-Journal ($LASTEXITCODE -eq 0 -and $report.RecoveredPendingCommit -and $report.CandidateCount -eq 0 -and

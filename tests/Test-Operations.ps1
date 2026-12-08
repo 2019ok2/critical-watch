@@ -101,14 +101,17 @@ try {
 
     $case = $results['RecordFailure']
     Assert-Operations ($results['ManualRecordFailure'].ExitCode -eq 2) 'Manual collection must report failure to save the record used by the Windows monitor.'
-    $markerFailure=$results['StartMarkerFailure']
-    Assert-Operations ($markerFailure.ExitCode -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $markerFailure.OutputDirectory 'state.json'))) 'When the configured Teams baseline cannot be persisted, do not create unreachable notification history or advance checkpoints.'
+    $startFailure=$results['TeamsStartFailure']
+    $startOutput=$startFailure.OutputDirectory
+    Assert-Operations ($startFailure.ExitCode -eq 1 -and -not (Test-Path -LiteralPath (Join-Path $startOutput 'state.json')) -and -not (Test-Path -LiteralPath (Join-Path $startOutput 'runs')) -and
+        -not (Test-Path -LiteralPath (Join-Path $startOutput 'pending-commit.json'))) 'When the start of Teams delivery cannot be saved, the collection stops before collecting and saves no run Teams would not owe.'
     $empty = $results['EmptyInvalidConfig']
     $emptyOp = @(Read-OperationRecords $empty.OutputDirectory | Where-Object { $_.ErrorCode -eq 'InvalidNotifyConfig' })
     Assert-Operations ($empty.ExitCode -eq 1 -and $emptyOp.Count -eq 1 -and @(Get-ChildItem -LiteralPath (Join-Path $empty.OutputDirectory 'runs') -Directory).Count -eq 1) 'An invalid config aborts even with Teams skipped, adding no run after the earlier one.'
-    $held=$results['UnreadableHistory']
+    $held=$results['DamagedRunFile']
     $failedHistory=@(Read-OperationRecords $held.OutputDirectory | Where-Object { $_.TeamsStatus -eq 'Failed' })
-    Assert-Operations ($held.ExitCode -eq 2 -and $failedHistory.Count -eq 1 -and $failedHistory[0].ErrorStage -eq 'NotifyState' -and $null -eq $failedHistory[0].PendingItems) 'Unreadable source history must be reported as notification state failure with unknown pending count.'
+    Assert-Operations ($held.ExitCode -eq 2 -and $failedHistory.Count -eq 1 -and $failedHistory[0].ErrorStage -eq 'NotifyState' -and $failedHistory[0].ErrorCode -eq 'NotifyStateUnavailable' -and
+        $null -eq $failedHistory[0].PendingItems -and $held.TeamsPosts -eq 0) 'A saved run file that differs from its Commit entry stops delivery as a notification state failure with an unknown pending count.'
     $status = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $case.OutputDirectory 'status.json') | ConvertFrom-Json
     Assert-Operations ($status.Status -eq 'Success' -and $case.ExitCode -eq 2) 'A scheduled run that cannot write its operations record still saves the collection and exits with 2.'
     Assert-Operations (@($case.Warnings | Where-Object { $_ -like '*operations record*' }).Count -ge 1) 'A record failure must be reported as a warning.'

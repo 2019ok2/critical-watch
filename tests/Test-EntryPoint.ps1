@@ -90,9 +90,12 @@ try {
             Assert-EntryPoint ($posts[0].Contains($watched)) ('The Teams message must include the watched item ' + $watched)
         }
         Assert-EntryPoint (-not $posts[0].Contains('CVE-2026-91001')) 'An NVD candidate without watched products must not be posted.'
-        $notifyState = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'notify-state.json') | ConvertFrom-Json
-        Assert-EntryPoint ($notifyState.LastResult.Status -eq 'Sent' -and $notifyState.LastResult.Items -eq 4) 'notify-state.json must record the sent message.'
-        Assert-EntryPoint ((Get-Content -Raw -LiteralPath (Join-Path $invocation.OutputDirectory 'notify-state.json')) -notmatch 'fixture-signature') 'The webhook URL must not be written to the output directory.'
+        $records = @(Get-ChildItem -LiteralPath (Join-Path (Join-Path $invocation.OutputDirectory 'delivery') 'teams') -File)
+        $record = $null
+        if ($records.Count -eq 1) { $record = Get-Content -Encoding UTF8 -Raw -LiteralPath $records[0].FullName | ConvertFrom-Json }
+        Assert-EntryPoint ($null -ne $record -and $record.Status -eq 'Sent' -and $record.Items -eq 4 -and (@($record.Runs) -join ',') -ceq $report.RunId) 'One delivery record must name the sent run and its four items.'
+        $leaks = @(Get-ChildItem -LiteralPath $invocation.OutputDirectory -Recurse -File | Where-Object { [IO.File]::ReadAllText($_.FullName).Contains('fixture-signature') })
+        Assert-EntryPoint ($leaks.Count -eq 0) ('The webhook URL must not be written to the output directory: ' + (@($leaks | ForEach-Object { $_.Name }) -join ', '))
     }
     Assert-EntryPoint ($childExitCode -eq 0) ('The fixture wrapper must exit successfully. Output=' + $childOutput)
     Write-Host 'PASS: collector and review commands use relative, FileSystem and default paths, with five adapters and isolated calls'

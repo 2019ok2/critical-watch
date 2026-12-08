@@ -296,27 +296,20 @@ finally { if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Re
 & {
     function Get-ScheduledTask { [CmdletBinding()] param($TaskName,$TaskPath) }
     $diagnosticDir=[IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('cw-diagnostic-'+[guid]::NewGuid().ToString('N')))).FullName
-    $notificationPath=Join-Path $diagnosticDir 'notify-state.json'
     $lastReportPath=Join-Path $diagnosticDir 'status.json'
     try {
-        [IO.File]::WriteAllText($notificationPath,'{"SchemaVersion":1,"HandledRuns":null,"LastResult":null}')
+        # A damaged history leaves the runs Teams owes unknown; the check names the entry.
+        $historyDir=[IO.Directory]::CreateDirectory((Join-Path $diagnosticDir 'history')).FullName
+        [IO.File]::WriteAllText((Join-Path $historyDir '00000001.json'),'{"SchemaVersion":1}')
         $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
-        Assert-Environment ($probe.ExitCode -eq 1 -and -not $probe.Notification.RequirementMet) 'A damaged notification ledger must fail the environment check.'
-        [IO.File]::Delete($notificationPath)
-        $markerPath = Join-Path $diagnosticDir 'notify-start.json'
-        [IO.File]::WriteAllText($markerPath,'{"SchemaVersion":1,"Phase":"Active","StartRunId":"R01","CreatedAtUtc":"2026-12-04T00:00:00Z"}')
-        $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
-        Assert-Environment ($probe.ExitCode -eq 1 -and $probe.Notification.StateError -like '*Missing notify-state.json*' -and -not [IO.File]::Exists($notificationPath)) 'Diagnostics must identify active ledger loss without resetting notifications.'
-        [IO.File]::Delete($markerPath)
+        Assert-Environment ($probe.ExitCode -eq 1 -and -not $probe.Notification.RequirementMet -and $probe.Notification.StateError -like 'History entry 00000001 is unreadable*') 'A damaged history must fail the environment check and name the entry.'
+        [IO.Directory]::Delete($historyDir,$true)
         [IO.File]::WriteAllText($lastReportPath,'{"RunId":"older","Status":"Success","ExitCode":0,"Sources":[]}')
         $probe=& (Join-Path $PSScriptRoot '../Test-CriticalEnvironment.ps1') -OutputDirectory $diagnosticDir -SkipNetwork | ConvertFrom-Json
         Assert-Environment ($probe.ExitCode -eq 1 -and $probe.LastCollection.Status -eq 'Unreadable') 'An unreadable previous collection report must fail the environment check.'
     }
     finally {
-        [IO.File]::Delete((Join-Path $diagnosticDir 'notify-start.json'))
-        [IO.File]::Delete($lastReportPath)
-        [IO.File]::Delete($notificationPath)
-        [IO.Directory]::Delete($diagnosticDir)
+        if ([IO.Directory]::Exists($diagnosticDir)) { [IO.Directory]::Delete($diagnosticDir,$true) }
     }
 }
 Write-Host 'PASS: environment assessment, stored collection errors, response diagnostics, and platform guards'

@@ -108,10 +108,12 @@ if ($taskError) {
 $assessment | Add-Member -NotePropertyMembers ([ordered]@{ TaskName = $TaskName; TaskPath = '\'; LastTaskInfo = $lastTaskInfo; InspectionError = $taskError })
 
 # Teams notification facts for this account. The webhook URL itself is never reported.
+# Delivery facts come from the output directory: whether Teams delivery has started, the
+# runs still owed, the latest delivery record and the records that prove nothing.
 $notification = [ordered]@{
     Status = 'NotConfigured'; WebhookOrigin = $null; WebhookHost = $null; WebhookError = $null
     ConfigPath = $NotifyConfigPath; ConfigStatus = 'Default'; ConfigError = $null; Scope = $null; Targets = @()
-    LastResult = $null; StateError = $null; RequirementMet = $true
+    DeliveryStarted = $false; PendingRuns = $null; LastDelivery = $null; DeliveryNotes = @(); StateError = $null; RequirementMet = $true
 }
 try {
     $config = Read-CWNotifyConfig -Path $NotifyConfigPath
@@ -131,16 +133,16 @@ try {
 catch { $notification.Status = 'Unusable'; $notification.WebhookError = $_.Exception.Message }
 if ($resolvedOutput) {
     try {
-        $notifyState = Read-CWNotifyState -Directory $resolvedOutput
-        if ($null -ne $notifyState) { $notification.LastResult = $notifyState['LastResult'] }
-    }
-    catch {
-        $reason = $_.Exception.Message
-        if ($reason -like 'Missing notify-state.json*' -or $reason -like 'notify-start.json does not match*' -or $reason -like 'Notification setup is incomplete*') {
-            $notification.StateError = $reason
+        $ledger = Get-CWTeamsLedger -Directory $resolvedOutput -History (Read-CWHistory -Directory $resolvedOutput)
+        $notification.DeliveryStarted = $ledger.Started
+        $notification.DeliveryNotes = @($ledger.Notes)
+        if ($ledger.Started) { $notification.PendingRuns = @($ledger.Pending).Count }
+        if ($null -ne $ledger.Latest) {
+            $latest = $ledger.Latest
+            $notification.LastDelivery = [ordered]@{ Record = $latest.Seq; At = $latest.At; Status = $latest.Status; Runs = @($latest.Runs).Count; Items = $latest.Items; Shown = $latest.Shown }
         }
-        else { $notification.StateError = 'Cannot verify notification history. Check notify-start.json, notify-state.json and the saved operation records.' }
     }
+    catch { $notification.StateError = $_.Exception.Message }
 }
 if ($notification.StateError -or $notification.Status -eq 'Unusable' -or $notification.ConfigStatus -eq 'Invalid' -or ($RequireNotification -and $notification.Status -ne 'Configured')) {
     $notification.RequirementMet = $false

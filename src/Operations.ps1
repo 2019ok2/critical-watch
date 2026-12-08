@@ -116,13 +116,6 @@ function Set-CWOperationNotification {
     if ($setting) { $Record.TeamsSettingId = $setting.Value }
     switch ($Record.TeamsStatus) {
         'Failed' {
-            if ($Notification.PSObject.Properties['ErrorStage'] -and $Notification.ErrorStage -eq 'NotifyState') {
-                $Record.PendingItems = $null
-                $Record.ErrorStage = 'NotifyState'
-                $Record.ErrorCode = 'NotifyStateUnavailable'
-                $Record.TeamsErrorCode = $Record.ErrorCode
-                break
-            }
             $Record.PendingItems = [int]$Notification.Items
             $Record.ErrorStage = 'TeamsSend'
             $Record.ErrorCode = Get-CWTeamsErrorCode ([string]$Notification.Error)

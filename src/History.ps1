@@ -3,7 +3,7 @@
 # entry before it, so a missing, reordered or replaced entry is found whenever the
 # history is read, and stops the caller. state.json and review-state.json are
 # projections of this history and the run files it names: they can be deleted and are
-# rebuilt from it.
+# rebuilt from it. Teams delivery owes every run committed after its TeamsStart entry.
 
 function Get-CWBytesHash {
     param([byte[]]$Bytes)
@@ -26,7 +26,8 @@ function Get-CWRunFileNames {
 }
 
 function Assert-CWHistoryEntry {
-    param($Entry, [int]$Seq, $PreviousHash, [Collections.IDictionary]$RunIds)
+    # Known is the history read up to this entry.
+    param($Entry, [int]$Seq, $PreviousHash, [Parameter(Mandatory = $true)][Collections.IDictionary]$Known)
     $label = 'History entry ' + $Seq.ToString('D8')
     if ($Entry -isnot [Collections.IDictionary] -or $Entry['SchemaVersion'] -ne 1 -or $Entry['Seq'] -ne $Seq) {
         throw ($label + ' is unreadable or unsupported. Preserve the history folder and restore it from backup.')
@@ -47,7 +48,7 @@ function Assert-CWHistoryEntry {
         'Commit' {
             $runId = [string]$Entry['RunId']
             if ($runId -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$') { throw ($label + ' names no valid run.') }
-            if ($null -ne $RunIds -and $RunIds.Contains($runId)) { throw ($label + ' saves run ' + $runId + ' a second time.') }
+            if ($Known.RunIds.Contains($runId)) { throw ($label + ' saves run ' + $runId + ' a second time.') }
             $files = $Entry['Files']
             if ($files -isnot [Collections.IDictionary]) { throw ($label + ' names no run files.') }
             foreach ($name in Get-CWRunFileNames) {
@@ -65,6 +66,11 @@ function Assert-CWHistoryEntry {
                 throw ($label + ' is not a valid review decision.')
             }
         }
+        'TeamsStart' {
+            # Teams delivery owes the runs committed after this entry. The first collection
+            # with a Teams webhook set saves it once, before its own run.
+            if ($Known['TeamsStartSeq'] -gt 0) { throw ($label + ' starts Teams delivery a second time.') }
+        }
         default { throw ($label + ' has an unsupported type: ' + $type) }
     }
 }
@@ -74,7 +80,7 @@ function Read-CWHistory {
     # entry's number and the hash of the entry before it. Nothing is repaired or
     # shortened here; a damaged history stops the caller.
     param([Parameter(Mandatory = $true)][string]$Directory)
-    $result = @{ Entries = @(); LastSeq = 0; LastHash = $null; RunIds = @{}; StoreId = $null }
+    $result = @{ Entries = @(); LastSeq = 0; LastHash = $null; RunIds = @{}; StoreId = $null; TeamsStartSeq = 0 }
     $folder = Join-Path $Directory 'history'
     if (-not [IO.Directory]::Exists($folder)) { return $result }
     # A *.tmp file is an entry that was never published: its append stopped before the move.
@@ -92,10 +98,11 @@ function Read-CWHistory {
         $bytes = [IO.File]::ReadAllBytes((Join-Path $folder $name))
         $entry = $null
         try { $entry = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ($strict.GetString($bytes))) } catch { $entry = $null }
-        Assert-CWHistoryEntry -Entry $entry -Seq $expected -PreviousHash $previousHash -RunIds $result.RunIds
+        Assert-CWHistoryEntry -Entry $entry -Seq $expected -PreviousHash $previousHash -Known $result
         $hash = Get-CWBytesHash $bytes
         if ($entry.Type -eq 'Created') { $result.StoreId = [string]$entry.StoreId }
         if ($entry.Type -eq 'Commit') { $result.RunIds[[string]$entry.RunId] = $expected }
+        if ($entry.Type -eq 'TeamsStart') { $result.TeamsStartSeq = $expected }
         $entries.Add(@{ Seq = $expected; Hash = $hash; Entry = $entry })
         $previousHash = $hash
         $expected++
@@ -106,11 +113,24 @@ function Read-CWHistory {
     return $result
 }
 
+function Write-CWNewFile {
+    # Saves a fact under a name that must be new: the bytes are written and flushed under
+    # a temporary name, then moved to the name with a move that fails when it exists, so
+    # a saved fact is never replaced. A stop part way leaves only a *.tmp file.
+    param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][byte[]]$Bytes)
+    $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) }
+        finally { $stream.Dispose() }
+        [IO.File]::Move($temporary, $Path)
+    }
+    finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+}
+
 function Add-CWHistoryEntry {
     # Appends the next entry. Callers hold .collector.lock and pass the history they read
-    # under it. The file is written and flushed under a temporary name, then moved to
-    # its number with a move that fails when the name exists, so no entry is ever
-    # replaced. The history object is updated to include the new entry.
+    # under it. The history object is updated to include the new entry.
     param(
         [Parameter(Mandatory = $true)][string]$Directory,
         [Parameter(Mandatory = $true)][hashtable]$History,
@@ -123,26 +143,25 @@ function Add-CWHistoryEntry {
     foreach ($key in $Data.Keys) { $record[[string]$key] = $Data[$key] }
     $text = ConvertTo-Json -InputObject $record -Depth 20
     $entry = ConvertTo-CWHashtable (ConvertFrom-CWJsonText $text)
-    Assert-CWHistoryEntry -Entry $entry -Seq $seq -PreviousHash $History.LastHash -RunIds $History.RunIds
+    Assert-CWHistoryEntry -Entry $entry -Seq $seq -PreviousHash $History.LastHash -Known $History
     $bytes = (New-Object Text.UTF8Encoding($false)).GetBytes($text)
     $folder = Join-Path $Directory 'history'
     [void][IO.Directory]::CreateDirectory($folder)
-    $path = Join-Path $folder ($seq.ToString('D8') + '.json')
-    $temporary = $path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
-    try {
-        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
-        finally { $stream.Dispose() }
-        [IO.File]::Move($temporary, $path)
-    }
-    finally { if ([IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) } }
+    Write-CWNewFile -Path (Join-Path $folder ($seq.ToString('D8') + '.json')) -Bytes $bytes
     $hash = Get-CWBytesHash $bytes
     if ($Type -eq 'Created') { $History.StoreId = [string]$entry.StoreId }
     if ($Type -eq 'Commit') { $History.RunIds[[string]$entry.RunId] = $seq }
+    if ($Type -eq 'TeamsStart') { $History.TeamsStartSeq = $seq }
     $History.Entries = @($History.Entries) + @(@{ Seq = $seq; Hash = $hash; Entry = $entry })
     $History.LastSeq = $seq
     $History.LastHash = $hash
     return @{ Seq = $seq; Hash = $hash }
+}
+
+function Add-CWHistoryCreated {
+    # The first entry of a history carries the output directory's own id.
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][hashtable]$History)
+    if ($History.LastSeq -eq 0) { [void](Add-CWHistoryEntry -Directory $Directory -History $History -Type 'Created' -Data ([ordered]@{ StoreId = [guid]::NewGuid().ToString('N') })) }
 }
 
 function Assert-CWHistoryComplete {
@@ -200,7 +219,7 @@ function Read-CWHistoryProjection {
             if ($null -ne $Notes) { $Notes.Add($Name + ' could not be read and was rebuilt from the history (' + $_.Exception.Message + ')') }
         }
     }
-    elseif ($History.LastSeq -gt 0 -and $null -ne $Notes) { $Notes.Add($Name + ' was missing and was rebuilt from the history.') }
+    elseif ($History.RunIds.Count -gt 0 -and $null -ne $Notes) { $Notes.Add($Name + ' was missing and was rebuilt from the history.') }
     if ($null -ne $projection) {
         $seq = [int]$projection.LedgerSeq
         if ($seq -gt $History.LastSeq) {

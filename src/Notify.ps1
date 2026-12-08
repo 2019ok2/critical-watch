@@ -1,7 +1,8 @@
 ﻿# Notification decisions and Teams delivery. A collection decides what to notify
 # while it commits (New-CWRunNotices -> runs/<id>/notices.json). Teams and the
-# Windows monitor then deliver those saved decisions; Teams keeps its own
-# notify-state.json. Nothing here changes collection checkpoints or review decisions.
+# Windows monitor then deliver those saved decisions; Teams adds a record of each
+# delivery under delivery\teams. Nothing here changes collection checkpoints or review
+# decisions.
 
 function Get-CWNotifyField {
     param($Object, [string]$Name)
@@ -388,15 +389,12 @@ function New-CWRunNotices {
 }
 
 function Read-CWRunNotices {
-    # The saved decision of one run. Every saved run has one; a missing or damaged file
-    # is reported, never decided again from today's data.
-    param([string]$Directory, [string]$RunId)
-    $path = Join-Path (Join-Path (Join-Path $Directory 'runs') $RunId) 'notices.json'
-    if (-not [IO.File]::Exists($path)) {
-        throw ('Missing runs/' + $RunId + '/notices.json. Restore it from backup; this run decided its notifications when it was saved.')
-    }
-    $notices = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
-    Assert-CWRunNotices $notices $RunId
+    # The saved decision of one committed run, checked against the hash its Commit entry
+    # names. A missing or changed file stops delivery; it is never decided again from
+    # today's data.
+    param([string]$Directory, [Collections.IDictionary]$Commit)
+    $notices = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $Commit -Name 'notices.json'))
+    Assert-CWRunNotices $notices ([string]$Commit.RunId)
     return $notices
 }
 
@@ -507,12 +505,11 @@ function Get-CWNotifyErrorText {
 function New-CWTeamsMessage {
     # FailedSources: Source, Error, New (not yet told to Teams), Since and SinceRunId.
     # TransientFailures: failures that began and ended among the unsent runs.
-    # SourceHeldRunId: a saved run whose source results cannot be read yet.
     # PendingRuns: how many runs' saved decisions the items come from.
     param(
         [object[]]$Items, $Report, $Config,
         [object[]]$FailedSources, [string[]]$RecoveredSources, [object[]]$TransientFailures,
-        [string]$SourceHeldRunId, [object[]]$WarningGroups, [int]$PendingRuns = 1
+        [object[]]$WarningGroups, [int]$PendingRuns = 1
     )
     $Items = @($Items | Where-Object { $null -ne $_ })
     $FailedSources = @($FailedSources | Where-Object { $null -ne $_ })
@@ -552,7 +549,7 @@ function New-CWTeamsMessage {
         }
         $body.Add((New-CWTeamsText -Text ('収集 ' + (Format-CWLocalTime $Report.StartedAt) + '　監視対象：' + $targetText + '　収集結果：' + $statusText) -Subtle))
         if ($Items.Count -gt 0 -and $PendingRuns -gt 1) {
-            $body.Add((New-CWTeamsText -Text ('送信できなかった回を含む ' + $PendingRuns + '回分の収集です。各項目は、その回の収集時点で判定した内容です。') -Subtle))
+            $body.Add((New-CWTeamsText -Text ('送信済みと確認できない回を含む ' + $PendingRuns + '回分の収集です。各項目は、その回の収集時点で判定した内容です。') -Subtle))
         }
 
         for ($index = 0; $index -lt $shown; $index++) {
@@ -646,9 +643,6 @@ function New-CWTeamsMessage {
         if ($FailedSources.Count -or $transientGroups.Count -or $RecoveredSources.Count) {
             $body.Add((New-CWTeamsText -Text '再取得では復旧時点の状態を確認します。NVD は未確認の更新期間を検索し、Oracle は RSS に残る文書、ほかの取得元は公開中の一覧を読みます。停止中だけの Critical 評価や掲載は確認できない場合があります。' -Subtle))
         }
-        if ($SourceHeldRunId) {
-            $body.Add((New-CWTeamsText -Text ('実行 ' + $SourceHeldRunId + ' の結果（data\runs\' + $SourceHeldRunId + '\status.json）を読み取れないため、この回以降の取得元の警告・失敗・復旧は保留中です。読み取れるようになった後の通知で送ります。') -Subtle -Separator))
-        }
         $footer = '自社環境への影響は未判定です。確認状態は Set-CriticalReview.ps1 で記録します（一覧：data\review-queue.csv）。'
         if ($null -ne $Report.CandidateCount) {
             $footer = '今回の収集で9.0以上／Criticalの新規・更新は全製品で ' + $Report.CandidateCount + '件（監視対象外を含む）。' + $footer
@@ -669,266 +663,144 @@ function New-CWTeamsMessage {
     }
 }
 
-function Read-CWNotifyLedgerFile {
-    param([string]$Directory)
-    $path = Join-Path $Directory 'notify-state.json'
-    if (-not (Test-Path -LiteralPath $path -ErrorAction Stop)) { return $null }
-    $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
+# Teams delivery. The history's TeamsStart entry marks where it begins: every run
+# committed after it is owed to Teams. Each attempt that Teams accepted, or that found
+# nothing to send, adds a record under delivery\teams, and records are never changed.
+# The runs still owed are the ones no readable record names, so a lost or unreadable
+# record makes its runs owed again: a duplicate rather than a miss.
+
+function Get-CWTeamsDeliveryFolder {
+    param([Parameter(Mandatory = $true)][string]$Directory)
+    return (Join-Path (Join-Path $Directory 'delivery') 'teams')
+}
+
+function Add-CWTeamsStart {
+    # Saved once, by the first collection that starts with a Teams webhook set, before its
+    # own run. The caller holds .collector.lock.
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][hashtable]$History)
+    if ($History.TeamsStartSeq -gt 0) { return }
+    Add-CWHistoryCreated -Directory $Directory -History $History
+    [void](Add-CWHistoryEntry -Directory $Directory -History $History -Type 'TeamsStart')
+}
+
+function Assert-CWTeamsDelivery {
+    # delivery\teams\<n>.json: one attempt that Teams accepted (Sent) or that had nothing
+    # to send (NothingToSend). Runs are the runs whose saved decisions it covered, and
+    # HistorySeq and HistoryHash the last history entry it read. SourceFailures (failures
+    # observed), ToldFailures (failures Teams was told of) and WarningRuns (the warning
+    # episode each source was last told of) are where source notifications stood after it.
+    param($Record, [int]$Seq)
+    $runPattern = '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$'
+    $fail = { param($What) throw ('Invalid delivery record: ' + $What + '.') }
+    if ($Record -isnot [Collections.IDictionary] -or $Record['SchemaVersion'] -ne 1 -or $Seq -lt 1 -or $Record['Seq'] -ne $Seq) { & $fail 'unsupported version or number' }
+    if ($Record['Status'] -notin @('Sent', 'NothingToSend')) { & $fail 'status' }
     $instant = [DateTimeOffset]::MinValue
-    if ($state -isnot [Collections.IDictionary] -or $state['SchemaVersion'] -ne 1 -or
-        -not [DateTimeOffset]::TryParse([string]$state['CreatedAtUtc'], [ref]$instant) -or
-        $state['StartRunId'] -isnot [string] -or $state['StartRunId'] -notmatch '^[A-Za-z0-9_-]+$' -or
-        $state['PendingRunIds'] -isnot [array] -or $state['LastFailedSources'] -isnot [array] -or
-        $state['HandledRuns'] -isnot [Collections.IDictionary] -or $state['SourceRuns'] -isnot [Collections.IDictionary] -or
-        $state['SourceFailures'] -isnot [Collections.IDictionary] -or -not $state.ContainsKey('LastResult')) {
-        throw 'Invalid or unsupported notify-state.json. Preserve the directory; restore a current backup or use a new output directory.'
+    if (-not [DateTimeOffset]::TryParse([string]$Record['At'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$instant)) { & $fail 'time' }
+    if ($null -ne $Record['SettingId'] -and [string]$Record['SettingId'] -cnotmatch '^sha256:[a-f0-9]{16}$') { & $fail 'Teams setting' }
+    if (($Record['HistorySeq'] -isnot [int] -and $Record['HistorySeq'] -isnot [long]) -or $Record.HistorySeq -lt 1 -or [string]$Record['HistoryHash'] -cnotmatch '^[a-f0-9]{64}$') { & $fail 'history position' }
+    if ($Record['Runs'] -isnot [array] -or $Record.Runs.Count -eq 0) { & $fail 'runs' }
+    foreach ($id in $Record.Runs) { if ($id -isnot [string] -or $id -cnotmatch $runPattern) { & $fail 'run id' } }
+    foreach ($name in @('Items', 'Shown')) {
+        if (($Record[$name] -isnot [int] -and $Record[$name] -isnot [long]) -or $Record[$name] -lt 0) { & $fail $name }
     }
-    $last = $state.LastResult
-    if ($null -ne $last) {
-        if ($last -isnot [Collections.IDictionary] -or $last['Status'] -notin @('Sent','NothingToSend','Failed') -or
-            $last['RunId'] -notmatch '^[A-Za-z0-9_-]+$' -or -not [DateTimeOffset]::TryParse([string]$last['AttemptedAtUtc'], [ref]$instant) -or
-            $last['FailedSources'] -isnot [array] -or $last['RecoveredSources'] -isnot [array] -or $last['TransientFailures'] -isnot [array] -or
-            -not $last.ContainsKey('SourceHeldRunId') -or -not $last.ContainsKey('Error')) { throw 'Invalid LastResult in notify-state.json.' }
-        foreach ($name in @('Items','Shown','PendingRuns')) {
-            $value = $last[$name]
-            if (($value -isnot [int] -and $value -isnot [long]) -or $value -lt 0) { throw ('Invalid LastResult.' + $name + ' in notify-state.json.') }
-        }
-        if ($last.Shown -gt $last.Items) { throw 'Invalid LastResult.Shown in notify-state.json.' }
+    if ($Record.Shown -gt $Record.Items -or ($Record.Status -eq 'NothingToSend' -and $Record.Items -gt 0)) { & $fail 'item counts' }
+    if ($Record['SourceFailures'] -isnot [Collections.IDictionary]) { & $fail 'source failures' }
+    foreach ($failure in $Record.SourceFailures.Values) {
+        if ($failure -isnot [Collections.IDictionary] -or [string]$failure['SinceRunId'] -cnotmatch $runPattern -or
+            -not [DateTimeOffset]::TryParse([string]$failure['Since'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$instant) -or
+            -not $failure.Contains('Error') -or ($null -ne $failure.Error -and $failure.Error -isnot [string])) { & $fail 'source failure' }
     }
-    foreach ($id in (@($state.HandledRuns.Keys) + @($state.SourceRuns.Keys) + $state.PendingRunIds)) {
-        if ($id -isnot [string] -or $id -notmatch '^[A-Za-z0-9_-]+$') { throw 'Invalid run ID in notify-state.json.' }
-    }
-    foreach ($source in $state.LastFailedSources) {
-        if ($source -isnot [string] -or [string]::IsNullOrWhiteSpace($source)) { throw 'Invalid source name in notify-state.json.' }
-    }
-    foreach ($handled in $state.HandledRuns.Values) {
-        if ($handled -isnot [Collections.IDictionary] -or $handled['Mode'] -notin @('Baseline','Sent','NothingToSend') -or
-            -not [DateTimeOffset]::TryParse([string]$handled['HandledAtUtc'], [ref]$instant)) {
-            throw 'Invalid handled run in notify-state.json.'
-        }
-    }
-    foreach ($record in $state.SourceFailures.Values) {
-        if ($record -isnot [Collections.IDictionary] -or $record['SinceRunId'] -notmatch '^[A-Za-z0-9_-]+$' -or
-            -not [DateTimeOffset]::TryParse([string]$record['Since'], [ref]$instant) -or -not $record.ContainsKey('Error')) {
-            throw 'Invalid stored source failure in notify-state.json.'
-        }
-    }
-    foreach ($readTime in $state.SourceRuns.Values) {
-        if (-not [DateTimeOffset]::TryParse([string]$readTime, [ref]$instant)) { throw 'Invalid source position in notify-state.json.' }
-    }
-    if ($state.ContainsKey('WarningRuns')) {
-        if ($state.WarningRuns -isnot [Collections.IDictionary]) { throw 'Invalid WarningRuns in notify-state.json.' }
-        foreach ($name in $state.WarningRuns.Keys) {
-            if ([string]::IsNullOrWhiteSpace($name) -or $state.WarningRuns[$name] -isnot [string] -or $state.WarningRuns[$name] -notmatch '^[A-Za-z0-9_-]{1,255}\z') {
-                throw 'Invalid WarningRuns source or episode in notify-state.json.'
-            }
-        }
-    }
-    return $state
+    if ($Record['ToldFailures'] -isnot [array]) { & $fail 'told failures' }
+    foreach ($name in $Record.ToldFailures) { if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name)) { & $fail 'told failure' } }
+    if ($Record['WarningRuns'] -isnot [Collections.IDictionary]) { & $fail 'warning runs' }
+    foreach ($origin in $Record.WarningRuns.Values) { if ($origin -isnot [string] -or $origin -cnotmatch $runPattern) { & $fail 'warning run' } }
 }
 
-function New-CWNotifyState {
-    # StartRunId is the first run notifications cover: earlier runs are history, and
-    # every run from it on is sent, however its own notification attempt ended.
-    # HandledRuns are the runs whose CVEs are done; SourceRuns the runs whose source
-    # results are read, which can lag behind while a saved result cannot be read.
-    # SourceFailures are the failures observed; LastFailedSources the ones told to Teams.
-    param([string]$StartRunId, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
-    return @{
-        SchemaVersion = 1; CreatedAtUtc = $NowUtc.ToString('o'); StartRunId = $StartRunId; HandledRuns = @{}; SourceRuns = @{}
-        SourceFailures = @{}; LastFailedSources = @(); PendingRunIds = @(); LastResult = $null
+function Read-CWTeamsDeliveries {
+    # The readable delivery records, in the order they were added. A record that cannot be
+    # read, or that names a run Teams did not owe, is left as it is and proves nothing;
+    # Notes says so. One written after history entries that this history does not have
+    # shows that the history was lost or replaced, and stops.
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][hashtable]$History, [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.List[string]]$Notes)
+    $records = New-Object 'Collections.Generic.List[object]'
+    $folder = Get-CWTeamsDeliveryFolder $Directory
+    if (-not [IO.Directory]::Exists($folder)) { return ,$records.ToArray() }
+    # A *.tmp file is a record that was never published: its write stopped before the move.
+    $names = [string[]]@([IO.Directory]::GetFiles($folder) | ForEach-Object { [IO.Path]::GetFileName($_) } |
+        Where-Object { -not $_.EndsWith('.tmp', [StringComparison]::OrdinalIgnoreCase) })
+    [Array]::Sort($names, [StringComparer]::Ordinal)
+    $strict = New-Object Text.UTF8Encoding($false, $true)
+    foreach ($name in $names) {
+        $label = 'delivery/teams/' + $name
+        if ($name -cnotmatch '^[0-9]{8}\.json$') { $Notes.Add($label + ' is not a delivery record. It was left as it is.'); continue }
+        try {
+            $record = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ($strict.GetString([IO.File]::ReadAllBytes((Join-Path $folder $name)))))
+            Assert-CWTeamsDelivery $record ([int]$name.Substring(0, 8))
+        }
+        catch {
+            $Notes.Add($label + ' cannot be read and proves no delivery: runs that no other record names are sent. The file was left as it is (' + $_.Exception.Message + ')')
+            continue
+        }
+        if ($record.HistorySeq -gt $History.LastSeq) {
+            throw ($label + ' was written after history entry ' + $record.HistorySeq + ', but the history ends at entry ' + $History.LastSeq + '. Later history was lost; restore the history folder from backup.')
+        }
+        if ($History.Entries[$record.HistorySeq - 1].Hash -cne [string]$record.HistoryHash) {
+            throw ('History entry ' + $record.HistorySeq + ' is not the one ' + $label + ' was written after. The history was replaced; restore it from backup.')
+        }
+        $unowed = @($record.Runs | Where-Object { $History.TeamsStartSeq -eq 0 -or -not $History.RunIds.ContainsKey($_) -or
+            $History.RunIds[$_] -le $History.TeamsStartSeq -or $History.RunIds[$_] -gt $record.HistorySeq })
+        if ($unowed.Count -gt 0) {
+            $Notes.Add($label + ' names run ' + $unowed[0] + ', which Teams did not owe at that point of the history, and proves no delivery: runs that no other record names are sent. The file was left as it is.')
+            continue
+        }
+        $records.Add($record)
     }
+    return ,$records.ToArray()
 }
 
-function Test-CWRecordedTeamsUse {
-    # With both notification files missing, the operations records still tell whether
-    # Teams was used here, so a lost ledger is not taken for a first setup. A standalone
-    # collector-error post does not prove delivery of any collection, so require a
-    # committed run ID.
-    param([string]$Directory)
-    $operations = Join-Path $Directory 'operations'
-    if (-not (Test-Path -LiteralPath $operations -ErrorAction Stop)) { return $false }
-    if (-not (Test-Path -LiteralPath $operations -PathType Container -ErrorAction Stop)) {
-        # A new installation can still collect when its operation recording
-        # fails. Existing collection artifacts make the missing history ambiguous.
-        foreach ($file in @('runs','state.json','status.json','pending-commit.json')) {
-            if (Test-Path -LiteralPath (Join-Path $Directory $file) -ErrorAction Stop) { throw 'Cannot inspect the operations directory for prior Teams use.' }
+function Get-CWTeamsLedger {
+    # What Teams owes, from the history and the delivery records. Pending: the runs
+    # committed after TeamsStart that no readable record names, oldest first. SourceRuns:
+    # the runs after the latest readable record (Latest), whose source results Teams has
+    # not been told of; Latest says where source notifications stood before them.
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][hashtable]$History)
+    $notes = New-Object 'Collections.Generic.List[string]'
+    $records = Read-CWTeamsDeliveries -Directory $Directory -History $History -Notes $notes
+    $delivered = @{}
+    foreach ($record in $records) { foreach ($id in $record.Runs) { $delivered[[string]$id] = $true } }
+    $latest = $null
+    $sourceFrom = $History.TeamsStartSeq
+    if ($records.Count -gt 0) { $latest = $records[$records.Count - 1]; $sourceFrom = [int]$latest.HistorySeq }
+    $pending = New-Object 'Collections.Generic.List[object]'
+    $sourceRuns = New-Object 'Collections.Generic.List[object]'
+    if ($History.TeamsStartSeq -gt 0) {
+        foreach ($item in $History.Entries) {
+            if ($item.Seq -le $History.TeamsStartSeq -or $item.Entry.Type -ne 'Commit') { continue }
+            if (-not $delivered.ContainsKey([string]$item.Entry.RunId)) { $pending.Add($item) }
+            if ($item.Seq -gt $sourceFrom) { $sourceRuns.Add($item) }
         }
-        return $false
     }
-    foreach ($file in (Get-ChildItem -LiteralPath $operations -File -Filter '*.json' -ErrorAction Stop)) {
-        try { $record = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($file.FullName)) }
-        catch { throw ('Cannot determine prior Teams use from ' + $file.FullName + '. Restore the operation record before initializing notifications.') }
-        if ((Get-CWNotifyField $record 'SchemaVersion') -ne 1 -or (Get-CWNotifyField $record 'Phase') -notin @('Started','Finished')) {
-            throw ('Cannot determine prior Teams use from ' + $file.FullName + '. Restore the operation record before initializing notifications.')
-        }
-        if ($record.Phase -eq 'Started') { continue }
-        $status = Get-CWNotifyField $record 'TeamsStatus'
-        if ([string]::IsNullOrWhiteSpace([string](Get-CWNotifyField $record 'RunId'))) {
-            if ($null -eq (Get-CWNotifyField $record 'CollectionStatus') -and (Get-CWNotifyField $record 'OutputStatus') -eq 'NotReached' -and
-                $status -in @('Skipped','NotConfigured','NotReached','Sent','Failed')) { continue }
-            throw ('Missing RunId for a finished operation reporting a collection or output result in ' + $file.FullName + '. Restore the operation record before initializing notifications.')
-        }
-        if ($status -in @('Sent','NothingToSend','Failed') -or (Get-CWNotifyField $record 'TeamsSettingId')) { return $true }
-        if ($status -notin @('Skipped','NotConfigured','NotReached')) { throw ('Invalid Teams status in ' + $file.FullName) }
-    }
-    return $false
+    return @{ Started = ($History.TeamsStartSeq -gt 0); Pending = $pending.ToArray(); SourceRuns = $sourceRuns.ToArray(); Latest = $latest; Records = $records.Count; Notes = $notes.ToArray() }
 }
 
-function Read-CWNotifyStartMarker {
-    param([string]$Directory)
-    $markerPath = Join-Path $Directory 'notify-start.json'
-    if (Test-Path -LiteralPath $markerPath -ErrorAction Stop) {
-        $marker = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($markerPath)))
-        $instant = [DateTimeOffset]::MinValue
-        if ($marker -isnot [Collections.IDictionary] -or $marker['SchemaVersion'] -ne 1 -or
-            $marker['Phase'] -notin @('Initializing','Active','Resetting') -or $marker['StartRunId'] -isnot [string] -or
-            $marker.StartRunId -notmatch '^[A-Za-z0-9_-]+$' -or -not [DateTimeOffset]::TryParse([string]$marker['CreatedAtUtc'], [ref]$instant)) {
-            throw 'Invalid notify-start.json. Restore the notification start marker from backup.'
-        }
-        if ($marker.Phase -eq 'Resetting') {
-            if ($marker.StartRunId -cne (Get-CWRunIdPrefix $instant.AddMilliseconds(1)) -or $marker['BaselineRunIds'] -isnot [array]) {
-                throw 'Invalid recovery boundary in notify-start.json. Restore the notification start marker from backup.'
-            }
-            foreach ($id in $marker.BaselineRunIds) {
-                if ($id -isnot [string] -or $id -notmatch '^[A-Za-z0-9_-]{1,255}\z' -or [string]::CompareOrdinal($id,$marker.StartRunId) -lt 0) {
-                    throw 'Invalid archived recovery run in notify-start.json. Restore the notification start marker from backup.'
-                }
-            }
-        }
-        return $marker
+function Add-CWTeamsDelivery {
+    # Adds the next delivery record. The caller holds .collector.lock. A number is never
+    # used twice: a record that cannot be read keeps its number and its file.
+    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][Collections.IDictionary]$Record)
+    $folder = Get-CWTeamsDeliveryFolder $Directory
+    [void][IO.Directory]::CreateDirectory($folder)
+    $last = 0
+    foreach ($path in [IO.Directory]::GetFiles($folder)) {
+        $name = [IO.Path]::GetFileName($path)
+        if ($name -cmatch '^[0-9]{8}\.json$') { $last = [Math]::Max($last, [int]$name.Substring(0, 8)) }
     }
-}
-
-function Get-CWNotifyLedger {
-    # Initialization callers hold .collector.lock. The marker persists even if
-    # the changing ledger is lost. No delivery occurs in the Initializing phase.
-    param([string]$Directory, [switch]$Initialize, [string]$StartRunId, [DateTimeOffset]$NowUtc, [switch]$ForDelivery)
-    # A concurrent collection may have published its archive before its source
-    # checkpoints. Delivery holds the collector lock here. Only collection can
-    # repair the journal, so leave both notification positions untouched.
-    if ($ForDelivery -and (Test-Path -LiteralPath (Join-Path $Directory 'pending-commit.json') -ErrorAction Stop)) {
-        $failure = [IO.IOException]::new('Teams notification deferred because pending-commit.json exists. The next collection must finish the interrupted commit before delivery.')
-        $failure.Data['CriticalWatchPendingCommit'] = $true
-        throw $failure
-    }
-    $markerPath = Join-Path $Directory 'notify-start.json'
-    $marker = Read-CWNotifyStartMarker $Directory
-    if ($null -ne $marker -and $marker.Phase -eq 'Resetting') {
-        throw 'Notification setup is incomplete after an explicit reset. Rerun Reset-CriticalTeamsNotification.ps1 with this output directory to finish the saved recovery.'
-    }
-    $state = Read-CWNotifyLedgerFile $Directory
-    $created = $null -eq $state
-    # The start marker is always written before the ledger, so a ledger without it
-    # means the marker was lost.
-    if ($null -eq $marker -and -not $created) {
-        throw 'Missing notify-start.json for an existing notify-state.json. Restore both files from the same backup.'
-    }
-    if ($null -ne $marker -and $null -ne $state -and ($marker.StartRunId -cne $state.StartRunId -or
-        [DateTimeOffset]$marker.CreatedAtUtc -ne [DateTimeOffset]$state.CreatedAtUtc)) {
-        throw 'notify-start.json does not match notify-state.json. Restore both files from the same output directory.'
-    }
-    if ($null -ne $marker -and $marker.Phase -eq 'Active') {
-        if ($created) { throw 'Missing notify-state.json for an active notification ledger. Restore it from backup, or use Reset-CriticalTeamsNotification.ps1 to abandon old unsent notifications.' }
-        return @{State=$state; Created=$false}
-    }
-    if ($created -and (Test-CWRecordedTeamsUse $Directory)) {
-        throw 'Missing notify-state.json despite recorded Teams use. Restore it from backup, or use Reset-CriticalTeamsNotification.ps1 to abandon old unsent notifications.'
-    }
-    if ($null -ne $marker -and -not $created -and ($state.HandledRuns.Count -gt 0 -or $state.SourceRuns.Count -gt 0 -or
-        $state.PendingRunIds.Count -gt 0 -or $null -ne $state.LastResult -or $state.SourceFailures.Count -gt 0 -or $state.LastFailedSources.Count -gt 0 -or
-        ($state.ContainsKey('WarningRuns') -and $state.WarningRuns.Count -gt 0))) {
-        throw 'notify-start.json is still initializing but notify-state.json already records activity. Restore the matching notification files.'
-    }
-    if (-not $Initialize) {
-        if ($null -ne $marker) { throw 'Notification setup is incomplete in notify-start.json. Retry collection with the configured Teams webhook.' }
-        return @{State=$state; Created=$false}
-    }
-    if ($null -eq $marker) {
-        if ($StartRunId -notmatch '^[A-Za-z0-9_-]+$') { throw 'Cannot initialize notifications without a valid start run ID.' }
-        $marker = @{SchemaVersion=1; Phase='Initializing'; StartRunId=$StartRunId; CreatedAtUtc=$NowUtc.ToString('o')}
-        Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
-    }
-    if ($created) {
-        $state = New-CWNotifyState -StartRunId $marker.StartRunId -NowUtc ([DateTimeOffset]$marker.CreatedAtUtc)
-        Write-CWAtomicText (Join-Path $Directory 'notify-state.json') (ConvertTo-Json $state -Depth 20)
-    }
-    $marker.Phase = 'Active'
-    Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
-    return @{State=$state; Created=$created}
-}
-
-function Read-CWNotifyState {
-    param([string]$Directory)
-    return (Get-CWNotifyLedger -Directory $Directory).State
-}
-
-function Get-CWLostNotifyMarker {
-    # Read-only eligibility check, repeated under the collector lock after confirmation.
-    param([string]$Directory)
-    if (-not (Test-Path -LiteralPath $Directory -PathType Container -ErrorAction Stop)) { throw 'The collection output directory does not exist.' }
-    $marker = Read-CWNotifyStartMarker $Directory
-    if ($null -ne $marker -and $marker.Phase -eq 'Resetting') { return $marker }
-    if (Test-Path -LiteralPath (Join-Path $Directory 'notify-state.json') -ErrorAction Stop) {
-        throw 'notify-state.json exists. This command only recovers a missing ledger. The existing file has been preserved.'
-    }
-    if (($null -eq $marker -or $marker.Phase -ne 'Active') -and -not (Test-CWRecordedTeamsUse $Directory)) {
-        throw 'No evidence of a lost active Teams notification ledger in this output directory.'
-    }
-    return $marker
-}
-
-function Reset-CWLostNotifyLedger {
-    param([string]$Directory, [AllowNull()][Collections.IDictionary]$ExpectedMarker)
-    $lock = $null
-    try {
-        try { $lock = [IO.File]::Open((Join-Path $Directory '.collector.lock'), 'OpenOrCreate', 'ReadWrite', 'None') }
-        catch { throw 'Cannot lock this output directory for Teams recovery. Check that it is writable and another collector or review command is not using it.' }
-        $marker = Get-CWLostNotifyMarker $Directory
-        if ((Get-CWValueHash $marker) -cne (Get-CWValueHash $ExpectedMarker)) {
-            throw 'The Teams start marker changed during confirmation. Inspect the current notification history and retry.'
-        }
-        $markerPath = Join-Path $Directory 'notify-start.json'
-        if ($null -eq $marker -or $marker.Phase -ne 'Resetting') {
-            $now = [DateTimeOffset]::UtcNow
-            # Run IDs have millisecond precision. An already started collection
-            # in the same millisecond belongs to the old delivery history.
-            $boundary = Get-CWRunIdPrefix $now.AddMilliseconds(1)
-            $oldStart = Get-CWNotifyField $marker 'StartRunId'
-            $runs = Join-Path $Directory 'runs'
-            $baseline = @(if (Test-Path -LiteralPath $runs -ErrorAction Stop) {
-                if (-not (Test-Path -LiteralPath $runs -PathType Container -ErrorAction Stop)) { throw 'Cannot inspect archived runs for Teams recovery.' }
-                foreach ($folder in (Get-ChildItem -LiteralPath $runs -Directory -Force -ErrorAction Stop)) {
-                    # Explicit historical/future collection times are supported.
-                    # Already reserved future IDs must also be excluded, without
-                    # pushing the boundary forward for genuinely new collections.
-                    if ([string]::CompareOrdinal($folder.Name,$boundary) -ge 0) {
-                        if ($folder.Name -notmatch '^[A-Za-z0-9_-]{1,255}\z') { throw ('Invalid run directory for Teams recovery: ' + $folder.Name) }
-                        $folder.Name
-                    }
-                }
-            })
-            $marker = @{SchemaVersion=1; Phase='Resetting'; StartRunId=$boundary; CreatedAtUtc=$now.ToString('o'); PreviousStartRunId=$oldStart; BaselineRunIds=$baseline}
-            Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
-        }
-        $expected = New-CWNotifyState $marker.StartRunId ([DateTimeOffset]$marker.CreatedAtUtc)
-        foreach ($id in $marker.BaselineRunIds) {
-            $expected.HandledRuns[$id] = @{HandledAtUtc=$expected.CreatedAtUtc; Mode='Baseline'}
-            $expected.SourceRuns[$id] = $expected.CreatedAtUtc
-        }
-        $existing = Read-CWNotifyLedgerFile $Directory
-        if ($null -eq $existing) {
-            Write-CWAtomicText (Join-Path $Directory 'notify-state.json') (ConvertTo-Json $expected -Depth 20)
-        }
-        elseif ((Get-CWValueHash $existing) -cne (Get-CWValueHash $expected)) {
-            throw 'The existing notify-state.json differs from the recorded reset. Both files have been preserved.'
-        }
-        $marker.Phase = 'Active'
-        $marker.Remove('BaselineRunIds')
-        Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
-        return $marker.StartRunId
-    }
-    finally { if ($null -ne $lock) { $lock.Dispose() } }
+    $seq = $last + 1
+    $data = [ordered]@{ SchemaVersion = 1; Seq = $seq }
+    foreach ($key in $Record.Keys) { $data[[string]$key] = $Record[$key] }
+    $text = ConvertTo-Json -InputObject $data -Depth 10
+    Assert-CWTeamsDelivery (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $text)) $seq
+    Write-CWNewFile -Path (Join-Path $folder ($seq.ToString('D8') + '.json')) -Bytes ((New-Object Text.UTF8Encoding($false)).GetBytes($text))
+    return $seq
 }
 
 function Test-CWTeamsWebhookConfigured {
@@ -940,72 +812,6 @@ function Test-CWTeamsWebhookConfigured {
     catch { return $true }
 }
 
-function Initialize-CWNotifyStart {
-    # Saves, once, where notifications begin, before anything that can fail first: an
-    # unreadable webhook or config, or another run that reaches Teams first. Runs from
-    # StartRunId on then stay pending until they are sent.
-    param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)][string]$StartRunId, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow, [switch]$ForDelivery)
-    $directoryPath = [IO.Path]::GetFullPath($Directory)
-    [void][IO.Directory]::CreateDirectory($directoryPath)
-    $lock = $null
-    try {
-        try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
-        catch { throw 'Another collector or review command is using this output directory.' }
-        return (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId $StartRunId -NowUtc $NowUtc -ForDelivery:$ForDelivery).Created
-    }
-    finally { if ($null -ne $lock) { $lock.Dispose() } }
-}
-
-function Get-CWRunSourceResults {
-    # The per-source results of one run, from its saved status.json; the current run's
-    # report is already in memory. A missing or invalid committed status keeps
-    # the source cursor here until its complete ordered results are available.
-    param([string]$Directory, [string]$RunId, $Report)
-    $unread = @{ Status = 'Unread'; StartedAt = $null; Sources = @() }
-    if ([string]$Report.RunId -eq $RunId) { $saved = $Report }
-    else {
-        $path = Join-Path (Join-Path (Join-Path $Directory 'runs') $RunId) 'status.json'
-        try { $saved = ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)) }
-        catch { return $unread }
-    }
-    if ($null -eq $saved -or $saved -is [array] -or (Get-CWNotifyField $saved 'RunId') -cne $RunId) { return $unread }
-    if ($saved -is [Collections.IDictionary]) { $sources = $saved['Sources'] }
-    else {
-        $sourcesProperty = $saved.PSObject.Properties['Sources']
-        if ($null -eq $sourcesProperty) { return $unread }
-        $sources = $sourcesProperty.Value
-    }
-    $startedAt = Get-CWNotifyField $saved 'StartedAt'
-    $instant = [DateTimeOffset]::MinValue
-    if ($sources -isnot [array] -or $sources.Count -eq 0 -or -not [DateTimeOffset]::TryParse([string]$startedAt, [ref]$instant)) { return $unread }
-    $seen = @{}
-    foreach ($entry in $sources) {
-        $name = Get-CWNotifyField $entry 'Source'
-        if ($name -isnot [string] -or [string]::IsNullOrWhiteSpace($name) -or $seen.ContainsKey($name) -or
-            (Get-CWNotifyField $entry 'Status') -notin @('Success','Failed')) { return $unread }
-        $seen[$name] = $true
-        # Every source result carries its warnings, the run that began them and its
-        # coverage notes; a result without them is not read as having none.
-        foreach ($field in @('Warnings','WarningRunId','CoverageNotes')) {
-            $present = if ($entry -is [Collections.IDictionary]) { $entry.Contains($field) } else { $null -ne $entry.PSObject.Properties[$field] }
-            if (-not $present) { return $unread }
-        }
-        # Read directly: a function return would turn an empty array into $null.
-        if ($entry -is [Collections.IDictionary]) { $sourceWarnings = $entry['Warnings'] } else { $sourceWarnings = $entry.Warnings }
-        $origin = Get-CWNotifyField $entry 'WarningRunId'
-        if ($sourceWarnings -isnot [array]) { return $unread }
-        if ($sourceWarnings.Count -eq 0) {
-            if ($null -ne $origin) { return $unread }
-        } else {
-            if ($origin -isnot [string] -or $origin -notmatch '^[A-Za-z0-9_-]{1,255}\z') { return $unread }
-            foreach ($warningText in $sourceWarnings) {
-                if ($warningText -isnot [string] -or [string]::IsNullOrWhiteSpace($warningText)) { return $unread }
-            }
-        }
-    }
-    return @{ Status = 'Ok'; StartedAt = $startedAt; Sources = $sources }
-}
-
 function ConvertTo-CWNotifyTimeText {
     param($Value)
     if ($Value -is [DateTimeOffset] -or $Value -is [DateTime]) { return $Value.ToString('o') }
@@ -1014,14 +820,12 @@ function ConvertTo-CWNotifyTimeText {
 }
 
 function Get-CWSourceChanges {
-    # Replays the source results of the runs not read yet, oldest first. It starts from
-    # the failures observed (Observed: Since, SinceRunId, Error) and the ones told to Teams
-    # (Told); they differ while failures are not notified. A source a run left out keeps
-    # its state. A failure that began and ended before Teams heard of it is reported once,
-    # with both times. A saved run whose results cannot be read stops the replay: it and
-    # every later run are read again next time, so its failures are neither lost nor
-    # mistaken for none.
-    param([string]$Directory, [string[]]$RunIds, $Report, [string[]]$Told, [Collections.IDictionary]$Observed, [Collections.IDictionary]$WarningRuns)
+    # Replays, in history order, the source results that each run saved in its committed
+    # observations.json. It starts from the failures observed (Observed: Since, SinceRunId,
+    # Error) and the ones told to Teams (Told); they differ while failures are not
+    # notified. A source a run left out keeps its state. A failure that began and ended
+    # before Teams heard of it is reported once, with both times.
+    param([string]$Directory, [object[]]$Commits, [string[]]$Told, [Collections.IDictionary]$Observed, [Collections.IDictionary]$WarningRuns)
     $toldNames = @($Told | Where-Object { $_ } | ForEach-Object { [string]$_ })
     $tracks = @{}
     $warningPositions = @{}
@@ -1034,7 +838,7 @@ function Get-CWSourceChanges {
             $track = & $newTrack
             $track.Failed = $true
             $track.Notified = $toldNames -contains [string]$name
-            if ($saved -is [Collections.IDictionary]) { $track.Since = $saved['Since']; $track.SinceRunId = $saved['SinceRunId']; $track.Error = $saved['Error'] }
+            $track.Since = $saved['Since']; $track.SinceRunId = $saved['SinceRunId']; $track.Error = $saved['Error']
             $tracks[[string]$name] = $track
         }
     }
@@ -1046,44 +850,45 @@ function Get-CWSourceChanges {
         $tracks[$name] = $track
     }
     $transient = New-Object 'Collections.Generic.List[object]'
-    $applied = New-Object 'Collections.Generic.List[string]'
-    $heldRunId = $null
-    foreach ($runId in @($RunIds)) {
-        $run = Get-CWRunSourceResults -Directory $Directory -RunId $runId -Report $Report
-        if ($run.Status -eq 'Unread') { $heldRunId = $runId; break }
-        $applied.Add($runId)
-        foreach ($entry in @($run.Sources)) {
-            $name = [string](Get-CWNotifyField $entry 'Source')
-            if (-not $name) { continue }
-            $origin = Get-CWNotifyField $entry 'WarningRunId'
+    foreach ($commit in @($Commits)) {
+        $runId = [string]$commit.Entry.RunId
+        $observations = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $commit.Entry -Name 'observations.json'))
+        Assert-CWRunObservations $observations $runId
+        $startedAt = [string]$observations.ObservedAt
+        $sourceNames = [string[]]@($observations.Sources.Keys)
+        [Array]::Sort($sourceNames, [StringComparer]::Ordinal)
+        foreach ($name in $sourceNames) {
+            $entry = $observations.Sources[$name]
+            $origin = $entry['WarningRunId']
             if ($origin -and $warningPositions[$name] -cne $origin) {
                 if (-not $warnings.Contains($name)) {
                     $warnings[$name] = [pscustomobject]@{ Source=$name; Count=0; FirstRunId=$origin; LastRunId=$origin; Texts=@() }
                 }
                 $warnings[$name].Count++
                 $warnings[$name].LastRunId = $origin
-                $warnings[$name].Texts = $entry.Warnings
+                $warnings[$name].Texts = @($entry.Warnings)
                 $warningPositions[$name] = $origin
             }
             if (-not $tracks.ContainsKey($name)) { $tracks[$name] = & $newTrack }
             $track = $tracks[$name]
-            switch ([string](Get-CWNotifyField $entry 'Status')) {
+            switch ([string]$entry.Status) {
                 'Failed' {
-                    if (-not $track.Failed) { $track.Failed = $true; $track.Notified = $false; $track.Since = $run.StartedAt; $track.SinceRunId = $runId }
+                    if (-not $track.Failed) { $track.Failed = $true; $track.Notified = $false; $track.Since = $startedAt; $track.SinceRunId = $runId }
                     $track.Seen = $true
-                    $track.Error = [string](Get-CWNotifyField $entry 'Error')
+                    $track.Error = [string]$entry.Error
                 }
                 'Success' {
                     if ($track.Failed) {
                         if ($track.Notified) { $track.Recovered = $true }
-                        else { $transient.Add([pscustomobject]@{ Source = $name; FailedAt = $track.Since; RecoveredAt = $run.StartedAt; Error = $track.Error }) }
+                        else { $transient.Add([pscustomobject]@{ Source = $name; FailedAt = $track.Since; RecoveredAt = $startedAt; Error = $track.Error }) }
                         $track.Failed = $false; $track.Notified = $false; $track.Seen = $false; $track.Since = $null; $track.SinceRunId = $null; $track.Error = $null
                     }
                 }
             }
         }
     }
-    $names = @($tracks.Keys | Sort-Object)
+    $names = [string[]]@($tracks.Keys)
+    [Array]::Sort($names, [StringComparer]::Ordinal)
     # Failures already told and not seen again in these runs stay failed but are not repeated.
     $failed = @(foreach ($name in $names) {
         $track = $tracks[$name]
@@ -1103,19 +908,23 @@ function Get-CWSourceChanges {
     return [pscustomobject]@{
         Failed = $failed; NewFailures = $newFailures; Recovered = $recovered; Transient = @($transient.ToArray())
         NextFailed = @($names | Where-Object { $tracks[$_].Failed }); Observed = $observedNext
-        AppliedRuns = @($applied.ToArray()); HeldRunId = $heldRunId
         WarningGroups = @($warnings.Values); WarningRuns = $warningPositions
         Changed = ($newFailures.Count -gt 0 -or $recovered.Count -gt 0 -or $transient.Count -gt 0 -or $warnings.Count -gt 0)
     }
 }
 
 function Invoke-CWNotification {
+    # Sends Teams the saved decisions of the runs it owes and the source changes since the
+    # last delivery, then adds a delivery record. Nothing is recorded when the post fails,
+    # so those runs stay owed and are sent with the next attempt.
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true)][string]$Directory,
         [Parameter(Mandatory = $true)]$Report,
         [Parameter(Mandatory = $true)]$Config,
         [Parameter(Mandatory = $true)][scriptblock]$Send,
+        # The webhook setting the post goes to (Get-CWTeamsSettingId), kept in the record.
+        [string]$SettingId,
         [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow
     )
     $directoryPath = [IO.Path]::GetFullPath($Directory)
@@ -1123,62 +932,42 @@ function Invoke-CWNotification {
     try {
         try { $lock = [IO.File]::Open((Join-Path $directoryPath '.collector.lock'), [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None) }
         catch { throw 'Another collector or review command is using this output directory.' }
-        $state = (Get-CWNotifyLedger -Directory $directoryPath -Initialize -StartRunId ([string]$Report.RunId) -NowUtc $NowUtc -ForDelivery).State
-        $runsPath = Join-Path $directoryPath 'runs'
+        # Only the next collection completes a stopped commit. Until then nothing is
+        # delivered; the run it holds is owed once it is published.
+        if (Test-Path -LiteralPath (Join-Path $directoryPath 'pending-commit.json') -ErrorAction Stop) {
+            $failure = [IO.IOException]::new('Teams notification deferred because pending-commit.json exists. The next collection must finish the interrupted commit before delivery.')
+            $failure.Data['CriticalWatchPendingCommit'] = $true
+            throw $failure
+        }
+        $history = Read-CWHistory -Directory $directoryPath
         $currentRunId = [string]$Report.RunId
-        $runIds = @(foreach ($folder in (Get-ChildItem -LiteralPath $runsPath -Directory -ErrorAction Stop)) {
-            if ($folder.Name -eq $currentRunId -or $state.HandledRuns.ContainsKey($folder.Name) -or $state.SourceRuns.ContainsKey($folder.Name)) {
-                $folder.Name
-            }
-            else {
-                # Core reserves a directory before collecting. An interrupted run
-                # can leave it empty. Any published archive makes this run eligible.
-                $artifacts = Get-ChildItem -LiteralPath $folder.FullName -Force -ErrorAction Stop |
-                    Where-Object { $_.Name -in @('candidates.json','candidates.csv','notices.json','status.json') } | Select-Object -First 1
-                if ($artifacts) { $folder.Name }
-            }
-        })
-        if ($runIds -notcontains $currentRunId) { throw ('Missing current run archive: ' + $currentRunId) }
-        # A directory that disappears while one of its cursors lags still needs
-        # attention. Include positions left pending by a previous delivery error.
-        $awaitingSource = @($state.HandledRuns.Keys | Where-Object { -not $state.SourceRuns.ContainsKey($_) })
-        $awaitingItems = @($state.SourceRuns.Keys | Where-Object { -not $state.HandledRuns.ContainsKey($_) })
-        $runIds = @(@($runIds) + $awaitingSource + $awaitingItems + @($state['PendingRunIds'] | Where-Object { $_ }) | Sort-Object -Unique)
-        foreach ($runId in $runIds) {
-            if ([string]::CompareOrdinal($runId, $state.StartRunId) -ge 0) { continue }
-            if (-not $state.HandledRuns.ContainsKey($runId)) { $state.HandledRuns[$runId] = @{ HandledAtUtc = $NowUtc.ToString('o'); Mode = 'Baseline' } }
-            if (-not $state.SourceRuns.ContainsKey($runId)) { $state.SourceRuns[$runId] = $NowUtc.ToString('o') }
-        }
-        $pending = @($runIds | Where-Object { -not $state.HandledRuns.ContainsKey($_) })
-        $sourcePending = @($runIds | Where-Object { -not $state.SourceRuns.ContainsKey($_) })
-        try {
-            # Each run's decision was saved with it (notices.json); Teams only delivers it.
-            $batches = @(foreach ($runId in @($pending | Sort-Object)) { ,@((Read-CWRunNotices -Directory $directoryPath -RunId $runId).Items) })
-            $items = @(Merge-CWNoticeItems $batches)
-        }
-        catch {
-            # Remember the discovered runs even if the failing file/directory is
-            # subsequently removed. A later retry must see all pending archives.
-            $state['PendingRunIds'] = $pending
-            Write-CWAtomicText (Join-Path $directoryPath 'notify-state.json') (ConvertTo-Json -InputObject $state -Depth 20)
-            throw
-        }
-
-        $told = @($state.LastFailedSources | Where-Object { $_ } | ForEach-Object { [string]$_ } | Sort-Object -Unique)
-        $changes = Get-CWSourceChanges -Directory $directoryPath -RunIds $sourcePending -Report $Report -Told $told -Observed $state.SourceFailures -WarningRuns $state['WarningRuns']
+        if ($history.TeamsStartSeq -eq 0) { throw 'Teams delivery has not started in this output directory. A collection that starts with the Teams webhook set starts it.' }
+        if (-not $history.RunIds.ContainsKey($currentRunId)) { throw ('Run ' + $currentRunId + ' is not in the history of this output directory.') }
+        $ledger = Get-CWTeamsLedger -Directory $directoryPath -History $history
+        $pending = @($ledger.Pending)
+        # Each run's decision was saved with it (notices.json); Teams only delivers it.
+        $batches = @(foreach ($commit in $pending) { ,@((Read-CWRunNotices -Directory $directoryPath -Commit $commit.Entry).Items) })
+        $items = @(Merge-CWNoticeItems $batches)
+        $told = @(); $observed = @{}; $warningRuns = @{}
+        if ($null -ne $ledger.Latest) { $told = @($ledger.Latest.ToldFailures); $observed = $ledger.Latest.SourceFailures; $warningRuns = $ledger.Latest.WarningRuns }
+        $changes = Get-CWSourceChanges -Directory $directoryPath -Commits $ledger.SourceRuns -Told $told -Observed $observed -WarningRuns $warningRuns
         $notifyFailures = [bool]$Config.NotifySourceFailures
 
         $result = [ordered]@{
-            AttemptedAtUtc = $NowUtc.ToString('o'); RunId = [string]$Report.RunId; Status = 'NothingToSend'
+            AttemptedAtUtc = $NowUtc.ToString('o'); RunId = $currentRunId; Status = 'NothingToSend'
             Items = $items.Count; Shown = 0; PendingRuns = $pending.Count
             FailedSources = @($changes.NextFailed); RecoveredSources = @($changes.Recovered)
-            TransientFailures = @($changes.Transient | ForEach-Object { $_.Source }); SourceHeldRunId = $changes.HeldRunId; Error = $null
+            TransientFailures = @($changes.Transient | ForEach-Object { $_.Source }); Error = $null
+            DeliveryNotes = @($ledger.Notes)
         }
         if ($items.Count -gt 0 -or ($notifyFailures -and $changes.Changed)) {
             # With source failures turned off, neither the decision nor the card mentions them.
-            $cardFailed = @(); $cardRecovered = @(); $cardTransient = @(); $cardWarnings = @(); $cardHeld = $null
-            if ($notifyFailures) { $cardFailed = @($changes.Failed); $cardRecovered = @($changes.Recovered); $cardTransient = @($changes.Transient); $cardHeld = $changes.HeldRunId; $cardWarnings = @($changes.WarningGroups) }
-            $message = New-CWTeamsMessage -Items $items -Report $Report -Config $Config -FailedSources $cardFailed -RecoveredSources $cardRecovered -TransientFailures $cardTransient -SourceHeldRunId $cardHeld -WarningGroups $cardWarnings -PendingRuns $pending.Count
+            $cardFailed = @(); $cardRecovered = @(); $cardTransient = @(); $cardWarnings = @()
+            if ($notifyFailures) { $cardFailed = @($changes.Failed); $cardRecovered = @($changes.Recovered); $cardTransient = @($changes.Transient); $cardWarnings = @($changes.WarningGroups) }
+            $message = New-CWTeamsMessage -Items $items -Report $Report -Config $Config -FailedSources $cardFailed -RecoveredSources $cardRecovered -TransientFailures $cardTransient -WarningGroups $cardWarnings -PendingRuns $pending.Count
+            # The record folder must exist before the post, so a post is not repeated
+            # because its record cannot be written.
+            [void][IO.Directory]::CreateDirectory((Get-CWTeamsDeliveryFolder $directoryPath))
             try {
                 & $Send $message.Json
                 $result.Status = 'Sent'
@@ -1189,24 +978,20 @@ function Invoke-CWNotification {
                 $result.Error = $_.Exception.Message
             }
         }
-        if ($result.Status -ne 'Failed') {
-            $state['PendingRunIds'] = @()
-            foreach ($runId in $pending) { $state.HandledRuns[$runId] = @{ HandledAtUtc = $NowUtc.ToString('o'); Mode = $result.Status } }
-            foreach ($runId in @($changes.AppliedRuns)) { $state.SourceRuns[$runId] = $NowUtc.ToString('o') }
-            $state.SourceFailures = $changes.Observed
+        if ($result.Status -ne 'Failed' -and $pending.Count -gt 0) {
             # What Teams was told changes only while failures are told, so turning them back
             # on reports a failure that began meanwhile, and the recovery of one told before.
-            if ($notifyFailures) { $state.LastFailedSources = @($changes.NextFailed) }
-            if ($notifyFailures -and $result.Status -eq 'Sent' -and $changes.WarningGroups.Count -gt 0) { $state['WarningRuns'] = $changes.WarningRuns }
-            if ($changes.HeldRunId) {
-                $result.Status = 'Failed'
-                $result.ErrorStage = 'NotifyState'
-                $result.Error = 'Cannot read valid source results from runs/' + $changes.HeldRunId + '/status.json. Repair the archive to resume source notifications.'
-            }
+            if ($notifyFailures) { $told = @($changes.NextFailed) }
+            if ($notifyFailures -and $result.Status -eq 'Sent' -and $changes.WarningGroups.Count -gt 0) { $warningRuns = $changes.WarningRuns }
+            $setting = $null
+            if ($SettingId) { $setting = $SettingId }
+            [void](Add-CWTeamsDelivery -Directory $directoryPath -Record ([ordered]@{
+                At = $NowUtc.ToUniversalTime().ToString('o'); Status = $result.Status; SettingId = $setting
+                HistorySeq = $history.LastSeq; HistoryHash = $history.LastHash
+                Runs = @($pending | ForEach-Object { [string]$_.Entry.RunId }); Items = $result.Items; Shown = $result.Shown
+                SourceFailures = $changes.Observed; ToldFailures = $told; WarningRuns = $warningRuns
+            }))
         }
-        else { $state['PendingRunIds'] = $pending }
-        $state.LastResult = $result
-        Write-CWAtomicText (Join-Path $directoryPath 'notify-state.json') (ConvertTo-Json -InputObject $state -Depth 20)
         return [pscustomobject]$result
     }
     finally { if ($null -ne $lock) { $lock.Dispose() } }
@@ -1275,7 +1060,8 @@ function Send-CWTeamsMessage {
 }
 
 function Invoke-CWConfiguredNotification {
-    # Config is the notification config the collection validated before it started.
+    # Config is the notification config the collection validated before it started. The
+    # collection started with a webhook set, so Teams delivery owes its run.
     param([Parameter(Mandatory = $true)][string]$Directory, [Parameter(Mandatory = $true)]$Report, [Parameter(Mandatory = $true)]$Config)
     # An exception carries the stage it came from, so the operations record can say
     # which step failed without storing the message.
@@ -1283,26 +1069,18 @@ function Invoke-CWConfiguredNotification {
     $settingId = $null
     $webhookUnreadable = $false
     try {
-        if (-not (Test-CWTeamsWebhookConfigured)) { return [pscustomobject]@{ Status = 'NotConfigured'; Items = 0; Shown = 0; Error = $null; SettingId = $null } }
-        # The webhook is read once, first, so any failure below is recorded against its
-        # setting. One that cannot be read is reported after the next step.
+        # The webhook is read once, first, so any failure below is recorded against its setting.
         $webhook = $null
-        $readFailure = $null
         try { $webhook = Get-CWTeamsWebhook }
-        catch { $readFailure = $_; $webhookUnreadable = $true }
-        if ($null -ne $webhook) { $settingId = Get-CWTeamsSettingId -WebhookUrl $webhook.Url }
-        # Where notifications begin is saved before anything is reported, so this run stays
-        # pending whatever fails next.
-        $stage = 'NotifyState'
-        [void](Initialize-CWNotifyStart -Directory $Directory -StartRunId ([string]$Report.RunId) -ForDelivery)
-        $stage = 'WebhookRead'
-        if ($null -ne $readFailure) { throw $readFailure }
-        if ($null -eq $webhook) { return [pscustomobject]@{ Status = 'NotConfigured'; Items = 0; Shown = 0; Error = $null; SettingId = $null } }
+        catch { $webhookUnreadable = $true; throw }
+        # Removed while the collection ran: the runs stay owed until a webhook is set again.
+        if ($null -eq $webhook) { return [pscustomobject]@{ Status = 'NotConfigured'; Items = 0; Shown = 0; Error = $null; DeliveryNotes = @(); SettingId = $null } }
+        $settingId = Get-CWTeamsSettingId -WebhookUrl $webhook.Url
         $webhookUrl = $webhook.Url
         [void](Test-CWTeamsWebhookUrl -Url $webhookUrl)
         $stage = 'NotifyState'
         $send = { param($Json) [void](Send-CWTeamsMessage -WebhookUrl $webhookUrl -Json $Json) }
-        $result = Invoke-CWNotification -Directory $Directory -Report $Report -Config $Config -Send $send
+        $result = Invoke-CWNotification -Directory $Directory -Report $Report -Config $Config -Send $send -SettingId $settingId
     }
     catch {
         $_.Exception.Data['CriticalWatchStage'] = $stage

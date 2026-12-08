@@ -140,9 +140,10 @@ function Assert-CWCheckpointState {
 
 function Assert-CWRunObservations {
     # runs/<id>/observations.json: what one collection observed, per source. A source that
-    # succeeded carries its checkpoint after the run and every record whose content or
-    # presence changed, including records kept only as the comparison baseline. One that
-    # failed carries nothing but its start, when the run started it.
+    # succeeded carries its checkpoint after the run, its warnings and every record whose
+    # content or presence changed, including records kept only as the comparison baseline.
+    # One that failed carries its error, and its start when the run started it. Teams
+    # reads the failures, recoveries and warnings of the runs it owes from here.
     param($Observations, [string]$RunId, [string]$File = 'observations.json')
     $fail = { throw ('Invalid ' + $File + ' for ' + $RunId + '. Preserve the file for recovery.') }
     if ($Observations -isnot [Collections.IDictionary] -or $Observations['SchemaVersion'] -ne 1 -or [string]$Observations['RunId'] -cne $RunId -or
@@ -150,10 +151,16 @@ function Assert-CWRunObservations {
     foreach ($entry in $Observations.Sources.Values) {
         if ($entry -isnot [Collections.IDictionary] -or $entry['Status'] -notin @('Success','Failed') -or
             ($entry.Contains('BootstrapSinceUtc') -and -not $entry['BootstrapSinceUtc'])) { & $fail }
-        if ($entry.Status -ne 'Success') { continue }
-        if (-not $entry.Contains('LastSuccessUtc') -or $entry['Seen'] -isnot [Collections.IDictionary]) { & $fail }
-        if (($entry['WarningHash'] -or $entry['WarningRunId']) -and
-            ([string]$entry['WarningHash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or [string]$entry['WarningRunId'] -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$')) { & $fail }
+        if ($entry.Status -ne 'Success') {
+            if ($entry['Error'] -isnot [string]) { & $fail }
+            continue
+        }
+        if (-not $entry.Contains('LastSuccessUtc') -or $entry['Seen'] -isnot [Collections.IDictionary] -or $entry['Warnings'] -isnot [array]) { & $fail }
+        foreach ($warning in $entry.Warnings) { if ($warning -isnot [string] -or [string]::IsNullOrWhiteSpace($warning)) { & $fail } }
+        # A source with warnings names the run their episode began in; one without has none.
+        if (($entry.Warnings.Count -gt 0) -ne [bool]$entry['WarningRunId'] -or
+            (($entry['WarningHash'] -or $entry['WarningRunId']) -and
+            ([string]$entry['WarningHash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or [string]$entry['WarningRunId'] -cnotmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$'))) { & $fail }
         foreach ($seen in $entry.Seen.Values) {
             if ($seen -isnot [Collections.IDictionary] -or [string]$seen['Hash'] -cnotmatch '^v2:[a-f0-9]{64}$' -or $seen['Present'] -isnot [bool]) { & $fail }
             Assert-CWStoredEvidence $seen['Record'] 'ContentFingerprintData' $File
@@ -200,10 +207,9 @@ function Get-CWCheckpointProjection {
 }
 
 function Add-CWRunCommit {
-    # Publishes a run: a Commit entry names its files by length and hash. The first commit
-    # of an output directory starts the history with the directory's own id.
+    # Publishes a run: a Commit entry names its files by length and hash.
     param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$History, [Parameter(Mandatory=$true)][string]$RunId)
-    if ($History.LastSeq -eq 0) { [void](Add-CWHistoryEntry -Directory $Directory -History $History -Type 'Created' -Data ([ordered]@{StoreId=[guid]::NewGuid().ToString('N')})) }
+    Add-CWHistoryCreated -Directory $Directory -History $History
     $runDirectory = Join-Path (Join-Path $Directory 'runs') $RunId
     $files = [ordered]@{}
     foreach ($name in Get-CWRunFileNames) { $files[$name] = Get-CWFileFact (Join-Path $runDirectory $name) }
@@ -301,7 +307,9 @@ function Invoke-CriticalWatch {
         [ValidateRange(0,168)][int]$OverlapHours=2,
         # The validated notification config. The run's notification decision
         # (runs/<id>/notices.json) is part of the commit; deliverers only read it.
-        [Parameter(Mandatory=$true)]$NoticeConfig
+        [Parameter(Mandatory=$true)]$NoticeConfig,
+        # A Teams webhook is set: Teams delivery owes this run and every later one.
+        [switch]$StartTeams
     )
     $ErrorActionPreference = 'Stop'
     if ($SourceFetchers.Count -eq 0) { throw 'At least one source is required.' }
@@ -318,6 +326,9 @@ function Invoke-CriticalWatch {
         # its projections.
         $history=Read-CWHistory -Directory $directory
         Assert-CWHistoryComplete -Directory $directory -History $history
+        # Saved before this run, so the run is owed to Teams even when this collection
+        # stops and a later one completes its commit.
+        if ($StartTeams) { Add-CWTeamsStart -Directory $directory -History $history }
         $statePath = Join-Path $directory 'state.json'
         $state=Get-CWCheckpointProjection -Directory $directory -History $history -Notes $projectionNotes
         $reviewState=Get-CWReviewProjection -Directory $directory -History $history -Notes $projectionNotes
@@ -490,12 +501,14 @@ function Invoke-CriticalWatch {
                 # rebuilt from the observations is the state saved here.
                 $observation.Status='Success'
                 $observation.LastSuccessUtc=$sourceState.LastSuccessUtc
+                $observation.Warnings=$warnings
                 $observation.WarningHash=$sourceState['WarningHash']
                 $observation.WarningRunId=$sourceState['WarningRunId']
                 $observation.Seen=$changedSeen
                 $state.Sources[$source] = $sourceState
             }
             catch {
+                $observation.Error=[string]$_.Exception.Message
                 $statuses.Add([pscustomobject][ordered]@{Source=$source;Status='Failed';CheckedFrom=$since.ToString('o');CheckedThrough=$NowUtc.ToString('o');LastSuccessUtc=$state.Sources[$source].LastSuccessUtc;MatchingRecords=$null;NewOrUpdated=0;Warnings=@();WarningRunId=$null;CoverageNotes=@();Error=$_.Exception.Message;ErrorType=$_.Exception.GetType().FullName;ErrorId=$_.FullyQualifiedErrorId;ErrorScript=[IO.Path]::GetFileName([string]$_.InvocationInfo.ScriptName);ErrorLine=$_.InvocationInfo.ScriptLineNumber})
             }
         }

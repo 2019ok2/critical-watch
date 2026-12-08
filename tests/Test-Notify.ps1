@@ -43,34 +43,73 @@ function Write-NotifyCheckpoint {
     Write-CWAtomicText $path (ConvertTo-Json $state -Depth 20)
 }
 
+function Get-NotifyRunId {
+    # The run id of a fixture label. Fixture runs share one start time: Teams delivers in
+    # history order, not in run id order.
+    param([string]$Label)
+    if ($Label -cmatch '^[0-9]{8}T[0-9]{9}Z-[a-f0-9]{8}$') { return $Label }
+    return ('20261204T000000000Z-' + (Get-CWHash $Label).Substring(0, 8))
+}
+
+function Get-NotifyCommit {
+    # The Commit entry that published a fixture run.
+    param([string]$Directory, [string]$Label)
+    $history = Read-CWHistory -Directory $Directory
+    $runId = Get-NotifyRunId $Label
+    if (-not $history.RunIds.ContainsKey($runId)) { throw ('Fixture run ' + $Label + ' is not in the history.') }
+    return $history.Entries[$history.RunIds[$runId] - 1].Entry
+}
+
+function Get-NotifyLedger {
+    param([string]$Directory)
+    return (Get-CWTeamsLedger -Directory $Directory -History (Read-CWHistory -Directory $Directory))
+}
+
 function Write-NotifyRun {
-    # Saves a run as the collector commits it: candidates, the checkpoint, the
-    # notification decision made from both (notices.json) and, last, status.json.
-    param([string]$Directory, [string]$RunId, [object[]]$Events, $Report, $Config = $script:config)
-    $runDirectory = Join-Path (Join-Path $Directory 'runs') $RunId
+    # Saves and commits a run as the collector does: the source results of Report
+    # (observations.json), the candidates, the checkpoint, the notification decision made
+    # from both (notices.json), the Commit entry and, last, status.json. Teams delivery is
+    # started before the run unless BeforeTeams says the run came first.
+    param([string]$Directory, [string]$Label, [object[]]$Events, $Report, $Config = $script:config, [switch]$BeforeTeams)
+    if ($null -eq $Report) { $Report = New-NotifyReport $Label }
+    $runId = [string]$Report.RunId
+    $runDirectory = Join-Path (Join-Path $Directory 'runs') $runId
     [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
     Write-NotifyCheckpoint $Directory $Events
-    $payload = [ordered]@{ SchemaVersion = 2; EvidenceVersion = 2; RunId = $RunId; Items = @($Events) }
+    $sources = [ordered]@{}
+    foreach ($entry in $Report.Sources) {
+        if ($entry.Status -eq 'Failed') { $sources[$entry.Source] = [ordered]@{ Status = 'Failed'; Error = [string]$entry.Error }; continue }
+        $warnings = [string[]]@($entry.Warnings)
+        $warningHash = $null
+        if ($warnings.Count -gt 0) { $warningHash = Get-CWValueHash $warnings }
+        $sources[$entry.Source] = [ordered]@{ Status = 'Success'; LastSuccessUtc = $Report.StartedAt; Warnings = $warnings; WarningHash = $warningHash; WarningRunId = $entry.WarningRunId; Seen = @{} }
+    }
+    Write-CWAtomicText (Join-Path $runDirectory 'observations.json') (ConvertTo-Json -InputObject ([ordered]@{ SchemaVersion = 1; RunId = $runId; ObservedAt = $Report.StartedAt; Sources = $sources }) -Depth 20)
+    $payload = [ordered]@{ SchemaVersion = 2; EvidenceVersion = 2; RunId = $runId; Items = @($Events) }
     $payloadText = ConvertTo-Json -InputObject $payload -Depth 20
     Write-CWAtomicText (Join-Path $runDirectory 'candidates.json') $payloadText
-    if ($null -eq $Report) { $Report = New-NotifyReport $RunId }
+    Write-CWAtomicText (Join-Path $runDirectory 'candidates.csv') (Get-CWCsvText -Items @()) -Bom
     $stateText = [IO.File]::ReadAllText((Join-Path $Directory 'state.json'))
-    $notices = New-CWRunNotices -RunId $RunId -StartedAt ([DateTimeOffset]$Report.StartedAt) -Config $Config -PayloadText $payloadText -StateText $stateText
+    $notices = New-CWRunNotices -RunId $runId -StartedAt ([DateTimeOffset]$Report.StartedAt) -Config $Config -PayloadText $payloadText -StateText $stateText
     Write-CWAtomicText (Join-Path $runDirectory 'notices.json') (ConvertTo-Json -InputObject $notices -Depth 10)
+    $history = Read-CWHistory -Directory $Directory
+    if (-not $BeforeTeams) { Add-CWTeamsStart -Directory $Directory -History $history }
+    [void](Add-CWRunCommit -Directory $Directory -History $history -RunId $runId)
     Write-CWAtomicText (Join-Path $runDirectory 'status.json') (ConvertTo-Json -InputObject $Report -Depth 20)
 }
 
 function Select-NotifyItems {
     # The selection rule applied to a fixture run and the fixture's checkpoint as it is now.
     param([string]$Directory, [string]$RunId, $Config)
-    $payload = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path (Join-Path (Join-Path $Directory 'runs') $RunId) 'candidates.json')))
+    $runId = Get-NotifyRunId $RunId
+    $payload = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path (Join-Path (Join-Path $Directory 'runs') $runId) 'candidates.json')))
     $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $Directory 'state.json'))))
-    return @(Get-CWNotificationItems -RunId $RunId -Payload $payload -State $state -Config $Config)
+    return @(Get-CWNotificationItems -RunId $runId -Payload $payload -State $state -Config $Config)
 }
 
 function Get-SavedNotices {
     param([string]$Directory, [string]$RunId)
-    return @((Read-CWRunNotices -Directory $Directory -RunId $RunId).Items)
+    return @((Read-CWRunNotices -Directory $Directory -Commit (Get-NotifyCommit $Directory $RunId)).Items)
 }
 
 function Merge-SavedNotices {
@@ -89,7 +128,7 @@ function New-NotifyReport {
     })
     $status = 'Success'
     if (@($sources | Where-Object Status -eq 'Failed').Count -gt 0) { $status = 'Partial' }
-    return [pscustomobject]@{ RunId = $RunId; StartedAt = $StartedAt; Status = $status; CandidateCount = 7; Sources = $sources }
+    return [pscustomobject]@{ RunId = (Get-NotifyRunId $RunId); StartedAt = $StartedAt; Status = $status; CandidateCount = 7; Sources = $sources }
 }
 
 $sent = New-Object 'Collections.Generic.List[string]'
@@ -314,9 +353,9 @@ try {
         Assert-Notify $failed ('An invalid config must be rejected: ' + $bad)
     }
 
-    # A run that existed before notifications were enabled is history, not news.
+    # A run committed before Teams delivery started is history, not news.
     $directory = Join-Path $temp 'data'
-    Write-NotifyRun $directory 'R00' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-90000' -CveIds 'CVE-2026-90000' -MaxCvss 9.9 -Products 'Red Hat Enterprise Linux')
+    Write-NotifyRun $directory 'R00' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-90000' -CveIds 'CVE-2026-90000' -MaxCvss 9.9 -Products 'Red Hat Enterprise Linux') -BeforeTeams
     Write-NotifyRun $directory 'R01' @(
         New-NotifyEvent -Source NVD -RecordId 'CVE-2026-91001' -CveIds 'CVE-2026-91001' -MaxCvss 9.8 -Severity CRITICAL
         New-NotifyEvent -Source NVD -RecordId 'CVE-2026-91002' -CveIds 'CVE-2026-91002' -MaxCvss 9.1 -Products 'cpe:2.3:o:redhat:enterprise_linux:9.0:*:*:*:*:*:*:*' -Url 'https://nvd.nist.gov/vuln/detail/CVE-2026-91002'
@@ -346,8 +385,8 @@ try {
     Assert-Notify (@($texts | Where-Object { $_.Contains('[Red Hat](https://access.redhat.com/security/cve/CVE-2026-91002)') -and $_.Contains('[NVD](https://nvd.nist.gov/vuln/detail/CVE-2026-91002)') }).Count -eq 1) 'A merged CVE keeps a link per source.'
     Assert-Notify (@($texts | Where-Object { $_ -like '*更新（CVSS変更）*' }).Count -eq 1) 'A substantive update says what changed.'
     Assert-Notify (@($texts | Where-Object { $_ -like 'ALAS2023-2026-0001*Critical（勧告単位）*' }).Count -eq 1) 'Advisory-level Critical is labelled as such.'
-    $state = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $directory 'notify-state.json') | ConvertFrom-Json
-    Assert-Notify ($state.HandledRuns.R00.Mode -eq 'Baseline' -and $state.HandledRuns.R01.Mode -eq 'Sent') 'Earlier runs are baselined and the current run is marked as sent.'
+    $ledger = Get-NotifyLedger $directory
+    Assert-Notify (@($ledger.Pending).Count -eq 0 -and $ledger.Records -eq 1 -and $ledger.Latest.Status -eq 'Sent' -and (@($ledger.Latest.Runs) -join ',') -ceq (Get-NotifyRunId 'R01')) 'The run from before Teams started is not owed, and the delivery record names the run it sent.'
 
     # Nothing new: no message.
     $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R01') -Config $config -Send $send
@@ -365,39 +404,29 @@ try {
 
     # Source failures are sent when they start and when they recover, not on every run.
     $sentBefore = $sent.Count
-    Write-NotifyRun $directory 'R04' @()
-    $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R04' @{ NVD = 'Success'; RedHat = 'Failed' }) -Config $config -Send $send
+    $report = New-NotifyReport 'R04' @{ NVD = 'Success'; RedHat = 'Failed' }
+    Write-NotifyRun $directory 'R04' @() $report
+    $result = Invoke-CWNotification -Directory $directory -Report $report -Config $config -Send $send
     Assert-Notify ($result.Status -eq 'Sent' -and $sent.Count -eq $sentBefore + 1 -and $sent[$sent.Count - 1].Contains('取得失敗') -and $sent[$sent.Count - 1].Contains('synthetic RedHat failure')) 'A new source failure is sent.'
-    Write-NotifyRun $directory 'R05' @()
-    $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R05' @{ NVD = 'Success'; RedHat = 'Failed' }) -Config $config -Send $send
+    $report = New-NotifyReport 'R05' @{ NVD = 'Success'; RedHat = 'Failed' }
+    Write-NotifyRun $directory 'R05' @() $report
+    $result = Invoke-CWNotification -Directory $directory -Report $report -Config $config -Send $send
     Assert-Notify ($result.Status -eq 'NothingToSend' -and $sent.Count -eq $sentBefore + 1) 'An unchanged failure is not repeated.'
-    Write-NotifyRun $directory 'R06' @()
-    $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R06' @{ NVD = 'Success' }) -Config $config -Send $send
+    $report = New-NotifyReport 'R06' @{ NVD = 'Success' }
+    Write-NotifyRun $directory 'R06' @() $report
+    $result = Invoke-CWNotification -Directory $directory -Report $report -Config $config -Send $send
     Assert-Notify ($result.Status -eq 'NothingToSend') 'A run that leaves out the failed source keeps its failure state.'
-    Write-NotifyRun $directory 'R07' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-92003' -CveIds 'CVE-2026-92003' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
-    $result = Invoke-CWNotification -Directory $directory -Report (New-NotifyReport 'R07' @{ NVD = 'Success'; RedHat = 'Success' }) -Config $config -Send $send
+    $report = New-NotifyReport 'R07' @{ NVD = 'Success'; RedHat = 'Success' }
+    Write-NotifyRun $directory 'R07' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-92003' -CveIds 'CVE-2026-92003' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux') $report
+    $result = Invoke-CWNotification -Directory $directory -Report $report -Config $config -Send $send
     Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count - 1].Contains('取得が復旧') -and $sent[$sent.Count - 1].Contains('CVE-2026-92003') -and @($result.RecoveredSources) -contains 'RedHat') 'Recovery is sent together with new items.'
     Assert-Notify ($sent[$sent.Count - 1].Contains('復旧時点') -and $sent[$sent.Count - 1].Contains('停止中だけ')) 'The recovery card must explain the limits of the recovered observation.'
 
-    # Missing required fields must not invent a cursor or rewrite the old ledger.
-    $oldDirectory = Join-Path $temp 'incompatible-notify'
-    Write-NotifyRun $oldDirectory 'M01' @()
-    $oldPath = Join-Path $oldDirectory 'notify-state.json'
-    $oldText = '{"SchemaVersion":1,"CreatedAtUtc":"2026-12-04T00:00:00Z","HandledRuns":{},"LastFailedSources":[]}'
-    [IO.File]::WriteAllText($oldPath, $oldText)
-    $sentBefore = $sent.Count
-    $failed = $false
-    try { Invoke-CWNotification $oldDirectory (New-NotifyReport 'M01') $config $send | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-state.json*' }
-    Assert-Notify ($failed -and $sentBefore -eq $sent.Count -and [IO.File]::ReadAllText($oldPath) -ceq $oldText) 'An incompatible notification ledger must stop the run before posting and remain intact.'
-    $failed = $false
-    try { Initialize-CWNotifyStart $oldDirectory 'M02' | Out-Null } catch { $failed = $true }
-    Assert-Notify $failed 'Startup must reject an incompatible existing marker before collection.'
-
     $incomplete = Join-Path $temp 'missing-checkpoint'
     Write-NotifyRun $incomplete 'M02' @($upstream)
-    $payload = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $incomplete 'runs/M02/candidates.json')))
+    $payload = ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path (Join-Path (Join-Path $incomplete 'runs') (Get-NotifyRunId 'M02')) 'candidates.json')))
     $failed = $false
-    try { Get-CWNotificationItems -RunId 'M02' -Payload $payload -State $null -Config $config | Out-Null } catch { $failed = $true }
+    try { Get-CWNotificationItems -RunId (Get-NotifyRunId 'M02') -Payload $payload -State $null -Config $config | Out-Null } catch { $failed = $true }
     Assert-Notify $failed 'A KEV candidate cannot be judged without the checkpoint saved with it.'
 
     # A source failure whose Teams post failed is still told when the next run leaves
@@ -426,14 +455,15 @@ try {
     # Warning episodes use the originating run in source status, including on a later retry.
     $warningDirectory = Join-Path $temp 'source-warnings'
     $writeWarningRun = {
-        param([string]$Id, $Origin, [string[]]$Texts)
+        param([string]$Id, $Origin, [string[]]$Texts, [object[]]$Events = @())
         $warningReport = New-NotifyReport $Id @{ NVD='Success' }
         $warningReport.CandidateCount = 0
         $warningReport.Sources[0].Warnings = @($Texts)
-        $warningReport.Sources[0].WarningRunId = $Origin
-        Write-NotifyRun $warningDirectory $Id @() $warningReport
+        if ($Origin) { $warningReport.Sources[0].WarningRunId = Get-NotifyRunId $Origin }
+        Write-NotifyRun $warningDirectory $Id $Events $warningReport
         return $warningReport
     }
+    $statusOf = { param([string]$Label) 'runs/' + (Get-NotifyRunId $Label) + '/status.json' }
     $report = & $writeWarningRun 'W01' 'W01' @('first warning')
     $fixture.FailSend = $true
     $result = Invoke-CWNotification $warningDirectory $report $config $send
@@ -442,7 +472,7 @@ try {
     $report = & $writeWarningRun 'W02' $null @()
     $result = Invoke-CWNotification $warningDirectory $report $config $send
     $card = $sent[$sent.Count-1]
-    Assert-Notify ($result.Status -eq 'Sent' -and $card.Contains('取得元の警告') -and $card.Contains('first warning') -and $card.Contains('runs/W01/status.json') -and -not $card.Contains('取得失敗')) 'A warning cleared before the retry still identifies the original archived warning, separately from failures.'
+    Assert-Notify ($result.Status -eq 'Sent' -and $card.Contains('取得元の警告') -and $card.Contains('first warning') -and $card.Contains((& $statusOf 'W01')) -and -not $card.Contains('取得失敗')) 'A warning cleared before the retry still identifies the original archived warning, separately from failures.'
     $result = Invoke-CWNotification $warningDirectory $report $config $send
     Assert-Notify ($result.Status -eq 'NothingToSend') 'Retrying the delivered archive must not repeat the warning.'
 
@@ -460,7 +490,7 @@ try {
     Assert-Notify ($result.Status -eq 'NothingToSend') 'Turning off source notifications suppresses a warning-only card.'
     $report = & $writeWarningRun 'W07' 'W06' @('new ongoing warning')
     $result = Invoke-CWNotification $warningDirectory $report $config $send
-    Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count-1].Contains('runs/W06/status.json')) 'Re-enabling includes active warnings first seen while disabled with their original run.'
+    Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count-1].Contains((& $statusOf 'W06'))) 'Re-enabling includes active warnings first seen while disabled with their original run.'
     $report = & $writeWarningRun 'W08' 'W08' @('quiet warning')
     $null = Invoke-CWNotification $warningDirectory $report $disabledWarnings $send
     $report = & $writeWarningRun 'W09' $null @()
@@ -475,38 +505,21 @@ try {
     $report = & $writeWarningRun 'W22' 'W21' @($longWarning, 'other detail')
     $result = Invoke-CWNotification $warningDirectory $report $config $send
     $card = $sent[$sent.Count-1]
-    Assert-Notify ($result.Status -eq 'Sent' -and $card.Contains('12回') -and $card.Contains('runs/W10/status.json') -and $card.Contains('runs/W21/status.json') -and [Text.Encoding]::UTF8.GetByteCount($card) -le 24000) 'Warnings from unattended runs must be grouped by source, deduplicated by episode, capped in bytes, and refer to the correct first and last episodes.'
-    $ledger = Read-CWNotifyLedgerFile $warningDirectory
-    Assert-Notify ($ledger.WarningRuns.NVD -eq 'W21') 'Only successful delivery advances the warning episode receipt.'
+    Assert-Notify ($result.Status -eq 'Sent' -and $card.Contains('12回') -and $card.Contains((& $statusOf 'W10')) -and $card.Contains((& $statusOf 'W21')) -and [Text.Encoding]::UTF8.GetByteCount($card) -le 24000) 'Warnings from unattended runs must be grouped by source, deduplicated by episode, capped in bytes, and refer to the correct first and last episodes.'
+    Assert-Notify ((Get-NotifyLedger $warningDirectory).Latest.WarningRuns.NVD -eq (Get-NotifyRunId 'W21')) 'Only successful delivery advances the warning episode receipt.'
     $report = New-NotifyReport 'W23' @{ NVD='Success'; RedHat='Success' }
     foreach ($source in $report.Sources) {
         $source.Warnings = @(('observed by ' + $source.Source))
-        $source.WarningRunId = 'W23'
+        $source.WarningRunId = Get-NotifyRunId 'W23'
     }
     Write-NotifyRun $warningDirectory 'W23' @() $report
     $result = Invoke-CWNotification $warningDirectory $report $config $send
     $card = $sent[$sent.Count-1]
     Assert-Notify ($result.Status -eq 'Sent' -and $card.Contains('observed by NVD') -and $card.Contains('observed by RedHat')) 'Separate sources can begin warning episodes in the same run.'
-    $report = & $writeWarningRun 'W24' 'W24' @('disabled warning alongside CVE')
     $event = New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-92341' -CveIds @('CVE-2026-92341') -Products @('Red Hat Enterprise Linux 9') -MaxCvss 9.8
-    Write-NotifyRun $warningDirectory 'W24' @($event) $report
+    $report = & $writeWarningRun 'W24' 'W24' @('disabled warning alongside CVE') @($event)
     $result = Invoke-CWNotification $warningDirectory $report $disabledWarnings $send
-    $ledger = Read-CWNotifyLedgerFile $warningDirectory
-    Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count-1].Contains('CVE-2026-92341') -and -not $sent[$sent.Count-1].Contains('取得元の警告') -and $ledger.WarningRuns.NVD -eq 'W23') 'Sending CVEs with source notifications disabled must neither include nor acknowledge warnings.'
-    $report = & $writeWarningRun 'W25' $null @('warning missing its episode id')
-    $result = Invoke-CWNotification $warningDirectory $report $config $send
-    Assert-Notify ($result.Status -eq 'Failed' -and $result.SourceHeldRunId -eq 'W25') 'Malformed warning metadata must hold the source cursor for repair.'
-    $report.Sources[0].PSObject.Properties.Remove('WarningRunId')
-    Write-NotifyRun $warningDirectory 'W25' @() $report
-    $report = & $writeWarningRun 'W26' $null @()
-    $result = Invoke-CWNotification $warningDirectory $report $config $send
-    $afterReplay = Read-CWNotifyLedgerFile $warningDirectory
-    Assert-Notify ($result.Status -eq 'Failed' -and $result.SourceHeldRunId -eq 'W25' -and -not $afterReplay.SourceRuns.ContainsKey('W25')) 'A source result without WarningRunId must hold replay at the damaged run.'
-    $ledger.WarningRuns.NVD = '../invalid'
-    Write-CWAtomicText (Join-Path $warningDirectory 'notify-state.json') (ConvertTo-Json $ledger -Depth 20)
-    $failed = $false
-    try { $null = Read-CWNotifyLedgerFile $warningDirectory } catch { $failed = $_.Exception.Message -match 'WarningRuns' }
-    Assert-Notify $failed 'An invalid warning ledger position must be rejected.'
+    Assert-Notify ($result.Status -eq 'Sent' -and $sent[$sent.Count-1].Contains('CVE-2026-92341') -and -not $sent[$sent.Count-1].Contains('取得元の警告') -and (Get-NotifyLedger $warningDirectory).Latest.WarningRuns.NVD -eq (Get-NotifyRunId 'W23')) 'Sending CVEs with source notifications disabled must neither include nor acknowledge warnings.'
 
     # A failure that recovered before Teams heard of it is told once with both times.
     $transientDirectory = Join-Path $temp 'transient'
@@ -563,197 +576,44 @@ try {
     $result = Invoke-CWNotification -Directory $quietDirectory -Report $down -Config $quiet -Send $send
     Assert-Notify ($result.Status -eq 'NothingToSend' -and $sent.Count -eq $sentBefore) 'With source failures turned off, a failure alone is never posted.'
 
-    # The first run with a webhook sends its CVE once; the run from before the webhook
-    # stays history.
+    # The first run with a webhook sends its CVE once; the run from before Teams delivery
+    # started stays history. The delivery record keeps the setting the post went to.
     $firstUse = Join-Path $temp 'first-use'
-    $runA = '20261201T000000000Z-aaaaaaaa'; $runB = '20261202T000000000Z-bbbbbbbb'; $runC = '20261203T000000000Z-cccccccc'
-    Write-NotifyRun $firstUse $runA @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-97001' -CveIds 'CVE-2026-97001' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
+    Write-NotifyRun $firstUse 'F01' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-97001' -CveIds 'CVE-2026-97001' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux') -BeforeTeams
     $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = 'https://example.invalid/workflows/first?sig=first-signature'
-    Write-NotifyRun $firstUse $runB @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-97002' -CveIds 'CVE-2026-97002' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
+    Write-NotifyRun $firstUse 'F02' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-97002' -CveIds 'CVE-2026-97002' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
     & {
         function Send-CWTeamsMessage { param($WebhookUrl, $Json, $TimeoutSeconds) $sent.Add($Json); return 202 }
         $sentBefore = $sent.Count
-        $result = Invoke-CWConfiguredNotification -Directory $firstUse -Report (New-NotifyReport $runB) -Config $config
+        $result = Invoke-CWConfiguredNotification -Directory $firstUse -Report (New-NotifyReport 'F02') -Config $config
         $told = $sent[$sent.Count - 1]
-        $startState = Get-Content -Encoding UTF8 -Raw -LiteralPath (Join-Path $firstUse 'notify-state.json') | ConvertFrom-Json
-        Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 1 -and $sent.Count -eq $sentBefore + 1 -and $told.Contains('CVE-2026-97002') -and -not $told.Contains('CVE-2026-97001') -and [string]$result.SettingId -match '^sha256:' -and $startState.StartRunId -eq $runB) ('The first run''s CVE is sent once and older history is not. ' + ($result | ConvertTo-Json -Compress))
-        Write-NotifyRun $firstUse $runC @()
-        $result = Invoke-CWConfiguredNotification -Directory $firstUse -Report (New-NotifyReport $runC) -Config $config
+        $record = (Get-NotifyLedger $firstUse).Latest
+        Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 1 -and $sent.Count -eq $sentBefore + 1 -and $told.Contains('CVE-2026-97002') -and -not $told.Contains('CVE-2026-97001') -and [string]$result.SettingId -match '^sha256:' -and $record.SettingId -ceq $result.SettingId) ('The first run''s CVE is sent once and older history is not. ' + ($result | ConvertTo-Json -Compress))
+        Write-NotifyRun $firstUse 'F03' @()
+        $result = Invoke-CWConfiguredNotification -Directory $firstUse -Report (New-NotifyReport 'F03') -Config $config
         Assert-Notify ($result.Status -eq 'NothingToSend' -and $sent.Count -eq $sentBefore + 1) 'The next collection does not post it again.'
     }
-
-    # The collector saves where notifications begin before collecting. A run that started
-    # later and reaches Teams first still sends the earlier run.
-    $race = Join-Path $temp 'race'
-    Write-NotifyRun $race '20261201T000000000Z-00000000' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-98001' -CveIds 'CVE-2026-98001' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
-    Assert-Notify (Initialize-CWNotifyStart -Directory $race -StartRunId (Get-CWRunIdPrefix ([DateTimeOffset]'2026-12-02T00:00:00Z'))) 'The start is saved once.'
-    Assert-Notify (-not (Initialize-CWNotifyStart -Directory $race -StartRunId 'later')) 'An existing start is never moved.'
-    Write-NotifyRun $race '20261202T000000000Z-11111111' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-98002' -CveIds 'CVE-2026-98002' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
-    Write-NotifyRun $race '20261202T060000000Z-22222222' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-98003' -CveIds 'CVE-2026-98003' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
-    $result = Invoke-CWNotification -Directory $race -Report (New-NotifyReport '20261202T060000000Z-22222222') -Config $config -Send $send
-    $told = $sent[$sent.Count - 1]
-    Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 2 -and $told.Contains('CVE-2026-98002') -and $told.Contains('CVE-2026-98003') -and -not $told.Contains('CVE-2026-98001')) 'The later run sends the earlier unsent run too, but not history.'
-    $result = Invoke-CWNotification -Directory $race -Report (New-NotifyReport '20261202T000000000Z-11111111') -Config $config -Send $send
-    Assert-Notify ($result.Status -eq 'NothingToSend') 'The earlier run then finds its CVE already sent.'
     $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = $previousWebhook
 
-    & {
-        $base = Join-Path $temp 'durable-start'
-        $first = New-NotifyReport 'T01'
-        $second = New-NotifyReport 'T02'
-        $event = New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-7777' -Products 'Red Hat Enterprise Linux' -MaxCvss 9.7
-        Write-NotifyRun $base 'T00' @($event)
-        $ops = [IO.Directory]::CreateDirectory((Join-Path $base 'operations')).FullName
-        $op = New-CWOperationRecord
-        $op.RunId = 'T00'; $op.Phase = 'Finished'; $op.TeamsStatus = 'NotConfigured'
-        Write-CWOperation $base $op
-        Assert-Notify (Initialize-CWNotifyStart $base 'T01') 'First enablement after genuinely unconfigured runs must work.'
-        $markerPath = Join-Path $base 'notify-start.json'
-        $ledgerPath = Join-Path $base 'notify-state.json'
-        Assert-Notify ([IO.File]::Exists($markerPath)) 'First enablement must leave independent durable evidence of the ledger.'
-        $marker = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($markerPath)))
-        Assert-Notify ($marker.Phase -eq 'Active' -and $marker.StartRunId -ceq 'T01') 'The start fence is active before the first notification.'
-        Write-NotifyRun $base 'T01' @($event) $first
-        $fixture.FailSend = $true
-        $attempt = Invoke-CWNotification $base $first $config $send
-        $fixture.FailSend = $false
-        Assert-Notify ($attempt.Status -eq 'Failed') 'The test ledger has genuine pending delivery.'
-        $originalLedger = [IO.File]::ReadAllText($ledgerPath)
-        [IO.File]::Delete($ledgerPath)
-        Write-NotifyRun $base 'T02' @() $second
-        $posted = $sent.Count
-        foreach ($action in @({ Initialize-CWNotifyStart $base 'T02' }, { Invoke-CWNotification $base $second $config $send }, { Read-CWNotifyState $base })) {
-            $failed = $false
-            try { & $action | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-state.json*' }
-            Assert-Notify ($failed -and -not [IO.File]::Exists($ledgerPath) -and $sent.Count -eq $posted) 'Loss of the active ledger must neither create a fresh cursor nor send a message.'
-        }
-        Write-CWAtomicText $ledgerPath $originalLedger
-        Assert-Notify ((Invoke-CWNotification $base $second $config $send).Status -eq 'Sent' -and $sent.Count -eq ($posted + 1)) 'Restoring the original ledger delivers the original pending run.'
-        $originalMarker = [IO.File]::ReadAllText($markerPath)
-        [IO.File]::Delete($markerPath)
-        $expected = [IO.File]::ReadAllText($ledgerPath)
-        $posted = $sent.Count
-        foreach ($action in @({ Initialize-CWNotifyStart $base 'T99' }, { Invoke-CWNotification $base $second $config $send }, { Read-CWNotifyState $base })) {
-            $failed = $false
-            try { & $action | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-start.json*' }
-            Assert-Notify ($failed -and -not [IO.File]::Exists($markerPath) -and [IO.File]::ReadAllText($ledgerPath) -ceq $expected -and $sent.Count -eq $posted) 'A ledger without its start marker is reported as a lost marker, never re-enrolled or sent from.'
-        }
-        Write-CWAtomicText $markerPath $originalMarker
-        Assert-Notify ((Read-CWNotifyState $base).StartRunId -ceq 'T01') 'Restoring the start marker resumes the same ledger.'
-
-        # A crash can leave just the intent, or the intent plus the pristine ledger.
-        $marker.Phase = 'Initializing'
-        foreach ($hasLedger in @($false,$true)) {
-            $interrupted = [IO.Directory]::CreateDirectory((Join-Path $temp ('intent-' + $hasLedger))).FullName
-            Write-CWAtomicText (Join-Path $interrupted 'notify-start.json') (ConvertTo-Json $marker)
-            if ($hasLedger) {
-                $initialState = New-CWNotifyState $marker.StartRunId ([DateTimeOffset]$marker.CreatedAtUtc)
-                Write-CWAtomicText (Join-Path $interrupted 'notify-state.json') (ConvertTo-Json $initialState -Depth 10)
-            }
-            [void](Initialize-CWNotifyStart $interrupted 'T99')
-            Assert-Notify ((Read-CWNotifyState $interrupted).StartRunId -ceq 'T01' -and (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $interrupted 'notify-start.json')))).Phase -ceq 'Active') 'An interrupted setup resumes from its first intent and activates it.'
-        }
-
-        $previous = [IO.Directory]::CreateDirectory((Join-Path $temp 'pre-marker-evidence')).FullName
-        $op.TeamsStatus = 'NothingToSend'
-        Write-CWOperation $previous $op
-        $failed = $false
-        try { Initialize-CWNotifyStart $previous 'T99' | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-state.json*' }
-        Assert-Notify ($failed -and -not [IO.File]::Exists((Join-Path $previous 'notify-state.json'))) 'Prior proof of configured collection prevents a false fresh start when both metadata files are missing.'
-        Write-CWAtomicText (Join-Path $previous 'notify-start.json') (ConvertTo-Json $marker)
-        $failed = $false
-        try { Initialize-CWNotifyStart $previous 'T99' | Out-Null } catch { $failed = $true }
-        Assert-Notify ($failed -and -not [IO.File]::Exists((Join-Path $previous 'notify-state.json'))) 'Contradictory historical delivery evidence must also block recreation from an interrupted intent.'
-
-        $op.RunId = $null
-        foreach ($case in @(
-            @{ Collection='Success'; Output='NotReached'; Teams='Sent' }
-            @{ Collection='Partial'; Output='NotReached'; Teams='Failed' }
-            @{ Collection='Failed'; Output='NotReached'; Teams='Failed' }
-            @{ Collection=$null; Output='Success'; Teams='Sent' }
-            @{ Collection=$null; Output='Partial'; Teams='Failed' }
-        )) {
-            $withoutId = Join-Path $temp ('no-run-id-' + $case.Collection + '-' + $case.Output)
-            $op.CollectionStatus=$case.Collection; $op.OutputStatus=$case.Output; $op.TeamsStatus=$case.Teams
-            Write-CWOperation $withoutId $op
-            $failed = $false
-            try { Initialize-CWNotifyStart $withoutId 'T99' | Out-Null } catch { $failed = $_.Exception.Message -like '*RunId*' }
-            Assert-Notify ($failed -and -not [IO.File]::Exists((Join-Path $withoutId 'notify-start.json'))) 'An operation claiming a collection/output result without its run ID must block a false fresh start.'
-        }
-        $aborted = Join-Path $temp 'pre-collection-error-post'
-        $op.CollectionStatus=$null; $op.OutputStatus='NotReached'; $op.TeamsStatus='Sent'
-        Write-CWOperation $aborted $op
-        Assert-Notify (Initialize-CWNotifyStart $aborted 'T99') 'A standalone error message from a genuine pre-collection abort does not establish a prior candidate notification ledger.'
-        $warned = [IO.Directory]::CreateDirectory((Join-Path $temp 'intent-after-warning')).FullName
-        Write-CWAtomicText (Join-Path $warned 'notify-start.json') (ConvertTo-Json $marker)
-        $stateWithWarning = New-CWNotifyState $marker.StartRunId ([DateTimeOffset]$marker.CreatedAtUtc)
-        $stateWithWarning.WarningRuns = @{NVD='T01'}
-        Write-CWAtomicText (Join-Path $warned 'notify-state.json') (ConvertTo-Json $stateWithWarning -Depth 10)
-        $failed = $false
-        try { Initialize-CWNotifyStart $warned 'T99' | Out-Null } catch { $failed = $_.Exception.Message -like '*already records activity*' }
-        Assert-Notify $failed 'An announced warning episode also contradicts an initializing marker.'
-
-        $marker.Phase='Active'; $marker.StartRunId='Other'
-        Write-CWAtomicText $markerPath (ConvertTo-Json $marker)
-        $failed = $false
-        try { Invoke-CWNotification $base $second $config $send | Out-Null } catch { $failed = $_.Exception.Message -like '*does not match*' }
-        Assert-Notify ($failed -and [IO.File]::ReadAllText($ledgerPath) -ceq $expected) 'A mismatched start marker and ledger are preserved for recovery.'
-        $lockedDir = [IO.Directory]::CreateDirectory((Join-Path $temp 'locked-initialization')).FullName
-        $held = [IO.File]::Open((Join-Path $lockedDir '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
-        try {
-            $failed = $false
-            try { Initialize-CWNotifyStart $lockedDir 'T01' | Out-Null } catch { $failed = $true }
-            Assert-Notify ($failed -and -not [IO.File]::Exists((Join-Path $lockedDir 'notify-start.json'))) 'Competing initialization cannot publish either file without the collector lock.'
-        }
-        finally { $held.Dispose() }
-    }
-
-    # First verify the actual entry point stops before collecting on ledger loss.
-    & {
-        $entryOutput = Join-Path $temp 'entry-ledger-loss'
-        $collector = Join-Path $projectRoot 'Collect-Critical.ps1'
-        $diagnostic = Join-Path $projectRoot 'Test-CriticalEnvironment.ps1'
-        $argsForCollector = @{ OutputDirectory=$entryOutput; Sources=@('CISAKEV'); NowUtc=[DateTimeOffset]'2026-12-02T12:00:00Z' }
-        $http = @{ CatalogRequests=0; Reject=$true; Posts=(New-Object 'Collections.Generic.List[string]') }
-        $responseBody = [IO.File]::ReadAllText((Join-Path $projectRoot 'tests/fixtures/entrypoint/cisa-kev.json'))
-        function Invoke-WebRequest {
-            [CmdletBinding()] param([uri]$Uri,$Headers,$UserAgent,[switch]$UseBasicParsing,$TimeoutSec,$MaximumRedirection,$Method,$Body,$ContentType)
-            if ($Uri.Host -eq 'raw.githubusercontent.com') {
-                $http.CatalogRequests++
-                return [pscustomobject]@{StatusCode=200; Content=$responseBody; Headers=@{'Content-Type'='application/json; charset=utf-8'}}
-            }
-            if ($Uri.Host -ne 'fixture.invalid' -or $Method -ne 'Post') { throw 'Unexpected HTTP request in ledger-loss fixture.' }
-            $http.Posts.Add([Text.Encoding]::UTF8.GetString($Body))
-            if ($http.Reject) { throw 'Fixture webhook rejected this message.' }
-            return [pscustomobject]@{StatusCode=202}
-        }
-        $beforeWebhook = $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL
-        try {
-            $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = 'https://fixture.invalid/workflows/test'
-            $log = & $collector @argsForCollector *>&1
-            $ledger = Read-CWNotifyState $entryOutput
-            Assert-Notify ($LASTEXITCODE -eq 2 -and $ledger.PendingRunIds.Count -eq 1 -and $ledger.HandledRuns.Count -eq 0 -and
-                $http.Posts.Count -eq 1 -and $http.Posts[0].Contains('CVE-2026-91005')) 'A rejected real collector post must leave the committed CVE pending.'
-            $checkpoint = Join-Path $entryOutput 'state.json'
-            $startPath = Join-Path $entryOutput 'notify-start.json'
-            $checkpointHash = (Get-FileHash -LiteralPath $checkpoint).Hash
-            $startHash = (Get-FileHash -LiteralPath $startPath).Hash
-            $runCount = @(Get-ChildItem -LiteralPath (Join-Path $entryOutput 'runs') -Directory).Count
-            $ledgerPath = Join-Path $entryOutput 'notify-state.json'
-            [IO.File]::Delete($ledgerPath)
-            $argsForCollector.NowUtc = $argsForCollector.NowUtc.AddHours(12)
-            $http.Reject = $false
-            $log = & $collector @argsForCollector *>&1
-            $secondExit = $LASTEXITCODE
-            Assert-Notify ($secondExit -eq 1 -and ($log | Out-String) -like '*Missing notify-state.json*' -and $http.CatalogRequests -eq 1 -and
-                -not [IO.File]::Exists($ledgerPath) -and (Get-FileHash -LiteralPath $checkpoint).Hash -ceq $checkpointHash -and
-                (Get-FileHash -LiteralPath $startPath).Hash -ceq $startHash -and @(Get-ChildItem -LiteralPath (Join-Path $entryOutput 'runs') -Directory).Count -eq $runCount) 'A later configured collector reports loss and stops before fetching, adding a run, changing checkpoints or re-baselining.'
-            Assert-Notify ($http.Posts.Count -eq 2 -and $http.Posts[1].Contains('収集処理が中断') -and $http.Posts[1].Contains('notify-state.json') -and -not $http.Posts[1].Contains('CVE-2026-91005')) 'The accepted second post identifies the operational error and never presents it as delivery of the pending CVE.'
-            $probe = & $diagnostic -OutputDirectory $entryOutput -SkipNetwork | ConvertFrom-Json
-            Assert-Notify ($probe.ExitCode -eq 1 -and $probe.Notification.StateError -like '*Missing notify-state.json*' -and -not [IO.File]::Exists($ledgerPath)) 'Diagnostics identify the same missing ledger without resetting the baseline.'
-        }
-        finally { $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = $beforeWebhook }
-    }
+    # Teams owes every run committed after its start, oldest first, whichever of them
+    # reaches Teams first. The start is saved once and never moved.
+    $race = Join-Path $temp 'race'
+    Write-NotifyRun $race 'Q00' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-98001' -CveIds 'CVE-2026-98001' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux') -BeforeTeams
+    $history = Read-CWHistory -Directory $race
+    Add-CWTeamsStart -Directory $race -History $history
+    $startSeq = $history.TeamsStartSeq
+    Add-CWTeamsStart -Directory $race -History (Read-CWHistory -Directory $race)
+    $failed = $false
+    try { [void](Add-CWHistoryEntry -Directory $race -History (Read-CWHistory -Directory $race) -Type 'TeamsStart') } catch { $failed = $_.Exception.Message -like '*second time*' }
+    $history = Read-CWHistory -Directory $race
+    Assert-Notify ($startSeq -eq 3 -and $history.TeamsStartSeq -eq $startSeq -and $history.LastSeq -eq 3 -and $failed) 'The start is saved once; a second start entry is refused.'
+    Write-NotifyRun $race 'Q01' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-98002' -CveIds 'CVE-2026-98002' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
+    Write-NotifyRun $race 'Q02' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-98003' -CveIds 'CVE-2026-98003' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
+    $result = Invoke-CWNotification -Directory $race -Report (New-NotifyReport 'Q02') -Config $config -Send $send
+    $told = $sent[$sent.Count - 1]
+    Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 2 -and $told.Contains('CVE-2026-98002') -and $told.Contains('CVE-2026-98003') -and -not $told.Contains('CVE-2026-98001')) 'The later run sends the earlier unsent run too, but not history.'
+    $result = Invoke-CWNotification -Directory $race -Report (New-NotifyReport 'Q01') -Config $config -Send $send
+    Assert-Notify ($result.Status -eq 'NothingToSend') 'The earlier run then finds its CVE already sent.'
 
     # Unsent runs are delivered as each run decided. A CVE delisted or downgraded in a
     # later run is still delivered as first decided; a later decision about the same
@@ -829,66 +689,47 @@ try {
     $everything = @(Select-NotifyItems $directory 'R01' $all)
     Assert-Notify (@($everything | Where-Object Key -eq 'CVE-2026-91001').Count -eq 1 -and @($everything | Where-Object Key -eq 'CVE-2026-91003').Count -eq 1) 'Scope All includes unwatched products.'
 
-    # A damaged state file is preserved, not silently reset.
-    $damaged = Join-Path $temp 'damaged'
-    Write-NotifyRun $damaged 'R01' @()
-    [IO.File]::WriteAllText((Join-Path $damaged 'notify-state.json'), '{"SchemaVersion":9}')
-    $failed = $false
-    try { Invoke-CWNotification -Directory $damaged -Report (New-NotifyReport 'R01') -Config $config -Send $send | Out-Null } catch { $failed = $_.Exception.Message -like '*notify-state.json*' }
-    Assert-Notify ($failed -and ([IO.File]::ReadAllText((Join-Path $damaged 'notify-state.json')) -eq '{"SchemaVersion":9}')) 'A damaged notify-state.json stops notification and is preserved.'
-
-    foreach ($field in @('CreatedAtUtc','StartRunId','PendingRunIds','HandledRuns','SourceRuns','SourceFailures','LastFailedSources','LastResult')) {
-        $invalid = New-CWNotifyState -StartRunId 'R01'
-        $invalid.Remove($field)
-        Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
-        $failed = $false
-        try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
-        Assert-Notify $failed ("A missing required $field must stop notification.")
-    }
-    foreach ($field in @('SourceRuns', 'SourceFailures', 'HandledRuns', 'LastFailedSources', 'PendingRunIds', 'StartRunId','LastResult')) {
-        $invalid = New-CWNotifyState -StartRunId 'R01'
-        $invalid[$field] = 12
-        Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
-        $failed = $false
-        try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
-        Assert-Notify $failed ("Invalid $field must stop notification.")
-    }
-    $invalid = New-CWNotifyState -StartRunId 'R01'
-    $invalid.HandledRuns['R01'] = @{ Mode = 'Failed' }
-    Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
-    $failed = $false
-    try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
-    Assert-Notify $failed 'A failed delivery cannot be accepted as a handled run.'
-    $invalid = New-CWNotifyState -StartRunId 'R01'
-    $invalid.LastResult = @{RunId='R01'; Status='Sent'}
-    Write-CWAtomicText (Join-Path $damaged 'notify-state.json') (ConvertTo-Json $invalid -Depth 10)
-    $failed = $false
-    try { Read-CWNotifyState $damaged | Out-Null } catch { $failed = $true }
-    Assert-Notify $failed 'A purportedly sent result missing its attempt time and delivery counters is incomplete.'
-
+    # A run's saved decision is delivered only as its Commit entry saved it. A missing or
+    # changed notices.json stops delivery before posting and adds no record, so the run
+    # stays owed until the file is restored from backup. A run folder that no Commit entry
+    # publishes is never delivered.
     $archive = Join-Path $temp 'archive'
-    $current = New-NotifyReport 'R03'
-    [void](Initialize-CWNotifyStart -Directory $archive -StartRunId 'R01')
-    Write-NotifyRun $archive 'R01' @()
-    [void][IO.Directory]::CreateDirectory((Join-Path $archive 'runs/R02'))
-    Write-NotifyRun $archive 'R03' @() $current
-    # A saved decision that is missing or damaged is reported, never decided again.
-    $noticesPath = Join-Path $archive 'runs/R01/notices.json'
-    [IO.File]::Delete($noticesPath)
-    $item = '{"Key":"CVE-2026-5555","Label":"CVE-2026-5555","RecordType":"CVE","Title":"t","MaxCvss":9.8,"Critical":false,"CveLevelCritical":false,"Targets":["RHEL"],"Sources":["RedHat"],"Changes":["新規"],"CveIds":["CVE-2026-5555"],"Links":[]}'
-    foreach ($case in @(
-        @{ Name='missing decision'; Content=$null; Error='Missing runs/R01/notices.json*' }
-        @{ Name='empty object'; Content='{}'; Error='Invalid notices.json for R01: unsupported version' }
-        @{ Name='wrong RunId'; Content='{"SchemaVersion":1,"RunId":"other","StartedAt":"2026-12-04T00:00:00Z","Summary":{"Count":0},"Items":[]}'; Error='Invalid notices.json for R01: run id' }
-        @{ Name='invalid Items'; Content='{"SchemaVersion":1,"RunId":"R01","StartedAt":"2026-12-04T00:00:00Z","Summary":{"Count":0},"Items":{}}'; Error='Invalid notices.json for R01: items' }
-        @{ Name='invalid item'; Content='{"SchemaVersion":1,"RunId":"R01","StartedAt":"2026-12-04T00:00:00Z","Summary":{"Count":1,"Example":"x"},"Items":[{}]}'; Error='Invalid notices.json for R01: item fields' }
-        @{ Name='wrong count'; Content=('{"SchemaVersion":1,"RunId":"R01","StartedAt":"2026-12-04T00:00:00Z","Summary":{"Count":0},"Items":[' + $item + ']}'); Error='Invalid notices.json for R01: summary count' }
-    )) {
-        if ($null -ne $case.Content) { [IO.File]::WriteAllText($noticesPath, $case.Content) }
+    $archived = Get-NotifyRunId 'A01'
+    Write-NotifyRun $archive 'A01' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-5555' -CveIds 'CVE-2026-5555' -MaxCvss 9.8 -Products 'Red Hat Enterprise Linux')
+    $noticesPath = Join-Path (Join-Path (Join-Path $archive 'runs') $archived) 'notices.json'
+    $unpublished = [IO.Directory]::CreateDirectory((Join-Path (Join-Path $archive 'runs') (Get-NotifyRunId 'A02'))).FullName
+    Write-CWAtomicText (Join-Path $unpublished 'notices.json') ([IO.File]::ReadAllText($noticesPath).Replace('CVE-2026-5555', 'CVE-2026-5556').Replace($archived, (Get-NotifyRunId 'A02')))
+    $current = New-NotifyReport 'A03'
+    Write-NotifyRun $archive 'A03' @() $current
+    $savedBytes = [IO.File]::ReadAllBytes($noticesPath)
+    $posted = $sent.Count
+    foreach ($case in @(@{ Name = 'missing'; Bytes = $null }, @{ Name = 'changed'; Bytes = [byte[]]($savedBytes + [byte]32) })) {
+        if ($null -eq $case.Bytes) { [IO.File]::Delete($noticesPath) } else { [IO.File]::WriteAllBytes($noticesPath, $case.Bytes) }
         $errorText = ''
         try { Invoke-CWNotification $archive $current $config $send | Out-Null } catch { $errorText = $_.Exception.Message }
-        $saved = Read-CWNotifyState $archive
-        Assert-Notify ($errorText -like $case.Error -and -not $saved.HandledRuns.ContainsKey('R01') -and $saved.PendingRunIds -contains 'R01') ("A decision with " + $case.Name + " must fail its own check and remain pending. Actual error: " + $errorText)
+        $ledger = Get-NotifyLedger $archive
+        Assert-Notify ($errorText -like ('*runs/' + $archived + '/notices.json*') -and $sent.Count -eq $posted -and $ledger.Records -eq 0 -and @($ledger.Pending).Count -eq 2) ('A ' + $case.Name + ' saved decision stops delivery before posting, and its run stays owed. Actual error: ' + $errorText)
+    }
+    [IO.File]::WriteAllBytes($noticesPath, $savedBytes)
+    $result = Invoke-CWNotification $archive $current $config $send
+    $ledger = Get-NotifyLedger $archive
+    $card = $sent[$sent.Count - 1]
+    Assert-Notify ($result.Status -eq 'Sent' -and $result.Items -eq 1 -and $sent.Count -eq $posted + 1 -and $card.Contains('CVE-2026-5555') -and -not $card.Contains('CVE-2026-5556') -and
+        @($ledger.Pending).Count -eq 0 -and (@($ledger.Latest.Runs) -join ',') -ceq ($archived + ',' + (Get-NotifyRunId 'A03'))) 'Once the file is restored both committed runs are delivered once; the run folder no Commit entry publishes is not.'
+
+    # A saved decision is checked against its own run.
+    $item = '{"Key":"CVE-2026-5555","Label":"CVE-2026-5555","RecordType":"CVE","Title":"t","MaxCvss":9.8,"Critical":false,"CveLevelCritical":false,"Targets":["RHEL"],"Sources":["RedHat"],"Changes":["新規"],"CveIds":["CVE-2026-5555"],"Links":[]}'
+    $head = '{"SchemaVersion":1,"RunId":"' + $archived + '","StartedAt":"2026-12-04T00:00:00Z",'
+    foreach ($case in @(
+        @{ Name='empty object'; Content='{}'; Error='unsupported version' }
+        @{ Name='wrong RunId'; Content='{"SchemaVersion":1,"RunId":"other","StartedAt":"2026-12-04T00:00:00Z","Summary":{"Count":0},"Items":[]}'; Error='run id' }
+        @{ Name='invalid Items'; Content=($head + '"Summary":{"Count":0},"Items":{}}'); Error='items' }
+        @{ Name='invalid item'; Content=($head + '"Summary":{"Count":1,"Example":"x"},"Items":[{}]}'); Error='item fields' }
+        @{ Name='wrong count'; Content=($head + '"Summary":{"Count":0},"Items":[' + $item + ']}'); Error='summary count' }
+    )) {
+        $errorText = ''
+        try { Assert-CWRunNotices (ConvertTo-CWHashtable (ConvertFrom-CWJsonText $case.Content)) $archived } catch { $errorText = $_.Exception.Message }
+        Assert-Notify ($errorText -ceq ('Invalid notices.json for ' + $archived + ': ' + $case.Error)) ('A decision with ' + $case.Name + ' must fail its own check. Actual error: ' + $errorText)
     }
     # The candidates are checked when the decision is made, while the run is committed.
     $noProducts = New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-5555'
@@ -907,20 +748,6 @@ try {
         try { Get-CWNotificationItems -RunId 'R01' -Payload (ConvertFrom-CWJsonText $case.Content) -State $archiveState -Config $config | Out-Null } catch { $errorText = $_.Exception.Message }
         Assert-Notify ($errorText -like $case.Error) ("Candidates with " + $case.Name + " must fail the decision. Actual error: " + $errorText)
     }
-    Write-NotifyRun $archive 'R01' @(New-NotifyEvent -Source RedHat -RecordId 'CVE-2026-5555' -Products 'Red Hat Enterprise Linux')
-    $sourcePath = Join-Path $archive 'runs/R01/status.json'
-    [IO.File]::Delete($sourcePath)
-    $posted = $sent.Count
-    foreach ($content in @($null, '{"RunId":"R01"}', '{"RunId":"R01","StartedAt":"2026-12-04T00:00:00Z","Sources":[{"Source":"NVD","Status":"Bad"}]}', '{"RunId":"other","Sources":[{"Source":"NVD","Status":"Success"}]}')) {
-        if ($null -ne $content) { [IO.File]::WriteAllText($sourcePath, $content) }
-        $result = Invoke-CWNotification $archive $current $config $send
-        $saved = Read-CWNotifyState $archive
-        Assert-Notify ($result.Status -eq 'Failed' -and $result.ErrorStage -eq 'NotifyState' -and $result.SourceHeldRunId -eq 'R01' -and -not $saved.SourceRuns.ContainsKey('R01') -and $saved.HandledRuns.ContainsKey('R01') -and $sent.Count -eq ($posted + 1)) 'Unread source status stays pending while readable CVEs are delivered once.'
-    }
-    Write-CWAtomicText $sourcePath (ConvertTo-Json (New-NotifyReport 'R01') -Depth 10)
-    $result = Invoke-CWNotification $archive $current $config $send
-    $saved = Read-CWNotifyState $archive
-    Assert-Notify ($result.Status -eq 'NothingToSend' -and $saved.SourceRuns.ContainsKey('R01') -and -not $saved.HandledRuns.ContainsKey('R02') -and $sent.Count -eq ($posted + 1)) 'After repair replay resumes; a pre-commit orphan directory is never marked handled.'
 
     & {
         $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = $null
@@ -970,4 +797,4 @@ finally {
     $env:CRITICAL_WATCH_TEAMS_WEBHOOK_URL = $previousWebhook
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }
 }
-Write-Host 'PASS: Teams notification selection, saved decisions and their damage, grouping, retry of unsent runs as decided, severity scope, Red Hat vector changes, failure/recovery, unsent source failures and recoveries, failures turned off, first run with a webhook, start saved before collecting, size limit, config, local config override and transport'
+Write-Host 'PASS: Teams notification selection, saved decisions read as committed and their damage, grouping, retry of unsent runs as decided, severity scope, Red Hat vector changes, failure/recovery, unsent source failures and recoveries, failures turned off, first run with a webhook, delivery start saved once, size limit, config, local config override and transport'
