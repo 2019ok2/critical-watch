@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '../src/Core.ps1')
@@ -24,6 +24,13 @@ function Get-RebuiltState([string]$Directory) {
     return (Get-CWCheckpointProjection -Directory $Directory -History (Read-CWHistory -Directory $Directory) -Notes $notes)
 }
 
+function Read-SavedReview([string]$Directory) { ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $Directory 'review-state.json')))) }
+
+function Get-RebuiltReview([string]$Directory) {
+    $notes = New-Object 'Collections.Generic.List[string]'
+    return (Get-CWReviewProjection -Directory $Directory -History (Read-CWHistory -Directory $Directory) -Notes $notes)
+}
+
 function Get-Failure([scriptblock]$Action) {
     try { & $Action | Out-Null } catch { return $_.Exception.Message }
     return $null
@@ -35,7 +42,8 @@ try {
     # 1. A sequence that exercises every kind of observation: a baseline record outside
     #    the initial window, a current candidate, a change of the baseline record, its
     #    disappearance and reappearance, a source failure, a warning, and a source added
-    #    later whose first request fails.
+    #    later whose first request fails. Human decisions come between the runs: with a
+    #    note, without one, clearing one, and one refused for a stale revision.
     $directory = Join-Path $temp 'output'
     $data = @{ Items = @((New-HistoryItem 'CVE-2026-0001' 9.0 '2026-12-02T12:00:00Z'), (New-HistoryItem 'CVE-2010-0002' 9.8 '2010-01-01T00:00:00Z')); Fail = $false; Warnings = @() }
     $snapshot = { param($Since, $Until) if ($data.Fail) { throw 'Simulated outage' }; [pscustomobject]@{ Source = 'Fixture'; Mode = 'Snapshot'; Items = @($data.Items); Warnings = @($data.Warnings) } }.GetNewClosure()
@@ -44,30 +52,43 @@ try {
     Assert-History ($baseline.ExitCode -eq 0 -and $baseline.CandidateCount -eq 1) 'The first run publishes the current candidate and keeps the older record as a baseline.'
     $observations = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $baseline.RunDirectory 'observations.json'))))
     Assert-History (@($observations.Sources.Fixture.Seen.Keys).Count -eq 2 -and $observations.Sources.Fixture.BootstrapSinceUtc) 'The observations of the first run keep the baseline record outside the window and the start of the source.'
+    [void](Set-CWReview -Directory $directory -Id 'CVE-2026-0001' -Status '確認中' -Note 'investigating' -ExpectedRevision 1)
     $data.Items[1].CvssScores[0].Score = 10.0
     [void](Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(12))
     $unchanged = Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(18)
     $observations = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $unchanged.RunDirectory 'observations.json'))))
     Assert-History ($unchanged.CandidateCount -eq 0 -and @($observations.Sources.Fixture.Seen.Keys).Count -eq 0) 'A run that sees nothing new keeps no record in its observations.'
     $middleState = [IO.File]::ReadAllText((Join-Path $directory 'state.json'))
+    $middleReview = [IO.File]::ReadAllText((Join-Path $directory 'review-state.json'))
     $old = $data.Items[1]
     $data.Items = @($data.Items[0])
     $gone = Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(24)
     Assert-History (@(ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText((Join-Path $gone.RunDirectory 'candidates.json')))).Items | Where-Object { $_.ChangeType -eq 'NoLongerListed' }).Count -eq 1) 'The disappearance is a change of the run.'
     $data.Items = @($data.Items[0], $old)
     [void](Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(36))
+    [void](Set-CWReview -Directory $directory -Id 'CVE-2010-0002' -Status '確認済み' -Note 'done')
+    $before = (Read-CWHistory -Directory $directory).LastSeq
+    $message = Get-Failure { Set-CWReview -Directory $directory -Id 'CVE-2026-0001' -Status '確認済み' -ExpectedRevision 1 }
+    Assert-History ($message -like '*Revision 2*' -and (Read-CWHistory -Directory $directory).LastSeq -eq $before) ('A decision on a stale revision is refused and adds nothing. Got: ' + $message)
     $data.Fail = $true
     $failed = Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(48)
     Assert-History ($failed.ExitCode -eq 2) 'A failed source is a failed run.'
+    [void](Set-CWReview -Directory $directory -Id 'cve-2026-0001' -Status '確認済み')
+    [void](Set-CWReview -Directory $directory -Id 'CVE-2010-0002' -Status '未確認' -Note '')
     $data.Fail = $false
     $data.Warnings = @('Coverage changed')
     $fetchers['Later'] = { param($Since, $Until) throw 'First request of a new source failed' }
     [void](Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(60))
 
-    # 2. The history: one Created entry, then one Commit per run, each following the last.
+    # 2. The history: one Created entry, then one Commit per run and one Review entry per
+    #    decision, in the order they were saved, each following the last.
     $history = Read-CWHistory -Directory $directory
     $commits = @($history.Entries | Where-Object { $_.Entry.Type -eq 'Commit' })
-    Assert-History ($history.LastSeq -eq 8 -and $history.Entries[0].Entry.Type -eq 'Created' -and $commits.Count -eq 7 -and $history.StoreId -match '^[a-f0-9]{32}$') 'The history starts once and saves every run.'
+    $decisions = @($history.Entries | Where-Object { $_.Entry.Type -eq 'Review' } | ForEach-Object { $_.Entry })
+    Assert-History ($history.LastSeq -eq 12 -and $history.Entries[0].Entry.Type -eq 'Created' -and $commits.Count -eq 7 -and $decisions.Count -eq 4 -and
+        $history.Entries[2].Entry.Type -eq 'Review' -and $history.StoreId -match '^[a-f0-9]{32}$') 'The history starts once and saves every run and every decision in order.'
+    Assert-History ($decisions[0].ItemId -ceq 'CVE-2026-0001' -and $decisions[0].Note -eq 'investigating' -and $decisions[2].ItemId -ceq 'CVE-2026-0001' -and
+        -not $decisions[2].Contains('Note') -and $decisions[3].Contains('Note') -and $decisions[3].Note -eq '') 'A Review entry names the listed item and keeps the note only when one was given, an empty one included.'
     foreach ($commit in $commits) {
         foreach ($name in Get-CWRunFileNames) {
             $fact = Get-CWFileFact (Join-Path (Join-Path (Join-Path $directory 'runs') $commit.Entry.RunId) $name)
@@ -75,7 +96,11 @@ try {
         }
     }
     $saved = Read-SavedState $directory
-    Assert-History ($saved.LedgerSeq -eq 8 -and $saved.LedgerHash -eq $history.LastHash) 'state.json names the last history entry it includes.'
+    Assert-History ($saved.LedgerSeq -eq 12 -and $saved.LedgerHash -eq $history.LastHash) 'state.json names the last history entry it includes.'
+    $ledger = Read-SavedReview $directory
+    Assert-History ($ledger.LedgerSeq -eq 12 -and $ledger.LedgerHash -eq $history.LastHash -and
+        $ledger.Items['CVE-2026-0001'].Status -eq '確認済み' -and $ledger.Items['CVE-2026-0001'].Note -eq 'investigating' -and $ledger.Items['CVE-2026-0001'].Revision -eq 3 -and
+        $ledger.Items['CVE-2010-0002'].Status -eq '未確認' -and $ledger.Items['CVE-2010-0002'].Note -eq '' -and $ledger.Items['CVE-2010-0002'].NeedsReview) 'review-state.json applies the decisions in history order; an omitted note keeps the last one and an empty one clears it.'
     Assert-History ($saved.Sources.Contains('Later') -and $null -eq $saved.Sources.Later.LastSuccessUtc -and $saved.Sources.Later.BootstrapSinceUtc) 'A source whose first request failed keeps its start.'
 
     # 3. state.json is a projection: rebuilt from the history or caught up from an older
@@ -85,6 +110,14 @@ try {
     Assert-History ((Get-CWValueHash (Get-RebuiltState $directory)) -eq $expected) 'state.json rebuilt from the history equals the one the collector saved.'
     [IO.File]::WriteAllText((Join-Path $directory 'state.json'), $middleState)
     Assert-History ((Get-CWValueHash (Get-RebuiltState $directory)) -eq $expected) 'An older state.json is caught up to the same state.'
+    $expectedReview = Get-CWValueHash $ledger
+    $reviewPath = Join-Path $directory 'review-state.json'
+    $reviewBytes = [IO.File]::ReadAllBytes($reviewPath)
+    Remove-Item -LiteralPath $reviewPath
+    Assert-History ((Get-CWValueHash (Get-RebuiltReview $directory)) -eq $expectedReview) 'review-state.json rebuilt from the history equals the saved one, human decisions included.'
+    [IO.File]::WriteAllText($reviewPath, $middleReview)
+    Assert-History ((Get-CWValueHash (Get-RebuiltReview $directory)) -eq $expectedReview) 'An older review-state.json is caught up across the later runs and decisions.'
+    [IO.File]::WriteAllBytes($reviewPath, $reviewBytes)
     Remove-Item -LiteralPath (Join-Path $directory 'state.json')
     $rebuiltRun = Invoke-CriticalWatch $directory $fetchers -NowUtc $now.AddHours(72)
     Assert-History ($rebuiltRun.CandidateCount -eq 0 -and @($rebuiltRun.ProjectionNotes | Where-Object { $_ -like 'state.json was missing*' }).Count -eq 1) 'A collection without state.json rebuilds it, keeps deduplication and reports the rebuild.'
@@ -127,6 +160,10 @@ try {
     Assert-History ($message -like '*observations.json differs from the file the history saved*') ('A changed run file is not used to rebuild. Got: ' + $message)
     [IO.File]::WriteAllText($observationsPath, $observationsText, (New-Object Text.UTF8Encoding($false)))
     [void](Get-RebuiltState $directory)
+    $bogus = Add-CWHistoryEntry -Directory $directory -History (Read-CWHistory -Directory $directory) -Type 'Review' -Data ([ordered]@{ ItemId = 'CVE-2099-0001'; Status = '確認済み' })
+    $message = Get-Failure { Get-RebuiltReview $directory }
+    Assert-History ($message -like ('*History entry ' + $bogus.Seq + ' is not a decision on a listed review item*')) ('A decision on an item no earlier run listed stops the replay. Got: ' + $message)
+    Remove-Item -LiteralPath (Join-Path $folder ($bogus.Seq.ToString('D8') + '.json'))
 
     # 5. An entry is never replaced: an append from a stale history fails, and leaves
     #    the entry and no temporary file behind. A leftover temporary file is not an entry.
@@ -147,7 +184,7 @@ try {
     $message = Get-Failure { Invoke-CriticalWatch $earlier $fetchers -NowUtc $now }
     Assert-History ($message -like '*no history folder*' -and [IO.File]::ReadAllText((Join-Path $earlier 'state.json')) -eq $earlierState -and -not (Test-Path -LiteralPath (Join-Path $earlier 'history')) -and -not (Test-Path -LiteralPath (Join-Path $earlier 'runs'))) ('An output directory without history is refused unchanged. Got: ' + $message)
 
-    Write-Host 'PASS: history chain, run files named by hash, state.json rebuilt and caught up from the history, lost and changed history and run files stop the collector, entries never replaced, earlier output directories refused'
+    Write-Host 'PASS: history chain, run files named by hash, human decisions in history order, state.json and review-state.json rebuilt and caught up from the history, lost and changed history and run files stop the collector, entries never replaced, earlier output directories refused'
 }
 finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp -Recurse -Force }

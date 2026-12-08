@@ -1,5 +1,7 @@
-﻿# Human decisions are separate from source checkpoints. Immutable run files are
-# replayable; the review ledger is updated under the collector's directory lock.
+﻿# The review ledger (review-state.json) is a projection of the history: the changes of
+# the committed runs and the human decisions (Review entries), applied in history order.
+# Human decisions are separate from source checkpoints, and are written under the
+# collector's directory lock.
 function ConvertFrom-CWJsonText {
     param([string]$Text)
     # Keep a top-level JSON array as one array, as Windows PowerShell 5.1 does.
@@ -86,35 +88,36 @@ function Get-CWChangeAssessment {
     return [pscustomobject]@{Kind=$kind;Reasons=@($reasons.ToArray() | Sort-Object -Unique);NeedsReview=$true}
 }
 
-function Read-CWReviewState {
-    param([string]$Directory)
-    $path=Join-Path $Directory 'review-state.json'
-    if (-not (Test-Path -LiteralPath $path)) {
-        if ((Test-Path -LiteralPath (Join-Path $Directory 'review-all.json')) -or (Test-Path -LiteralPath (Join-Path $Directory 'review-queue.json'))) {
-            throw 'Missing review-state.json. Restore the review ledger from backup to preserve human decisions.'
-        }
-        return @{SchemaVersion=1;Records=@{};Items=@{};AppliedRuns=@{}}
+function New-CWReviewState { return @{SchemaVersion=2;LedgerSeq=0;LedgerHash=$null;Records=@{};Items=@{}} }
+
+function Assert-CWReviewState {
+    param($State)
+    if ($State -isnot [Collections.IDictionary] -or $State['SchemaVersion'] -ne 2 -or
+        ($State['LedgerSeq'] -isnot [int] -and $State['LedgerSeq'] -isnot [long]) -or $State.LedgerSeq -lt 0 -or
+        ($State.LedgerSeq -gt 0 -and [string]$State['LedgerHash'] -cnotmatch '^[a-f0-9]{64}$') -or
+        $State['Records'] -isnot [Collections.IDictionary] -or $State['Items'] -isnot [Collections.IDictionary]) {
+        throw 'Unsupported or invalid review-state.json.'
     }
-    $state=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
-    if ($state.SchemaVersion -ne 1 -or $state.Records -isnot [Collections.IDictionary] -or $state.Items -isnot [Collections.IDictionary] -or $state.AppliedRuns -isnot [Collections.IDictionary]) {
-        throw 'Invalid review-state.json. Preserve it; do not reset human decisions automatically.'
-    }
-    foreach ($stored in $state.Records.Values) {
-        if ($stored['Fingerprint'] -cnotmatch '^v2:[a-f0-9]{64}$') {
-            throw 'Unsupported evidence fingerprint in review-state.json. Preserve the file for recovery.'
-        }
+    foreach ($stored in $State.Records.Values) {
+        if ($stored['Fingerprint'] -cnotmatch '^v2:[a-f0-9]{64}$') { throw 'Unsupported evidence fingerprint in review-state.json.' }
         Assert-CWStoredEvidence $stored['Record'] 'SourceDetails' 'review-state.json'
     }
-    foreach ($entry in $state.Items.Values) {
+    foreach ($entry in $State.Items.Values) {
         if ($entry.Status -notin @('未確認','確認中','確認済み') -or $entry.Revision -lt 1 -or $entry.RecordKeys -isnot [array] -or $entry['EvidenceSnapshots'] -isnot [Collections.IDictionary]) {
-            throw 'Invalid human review entry. Preserve review-state.json for recovery.'
+            throw 'Invalid review entry in review-state.json.'
         }
         foreach ($key in $entry.RecordKeys) {
-            if (-not $entry.EvidenceSnapshots.ContainsKey($key) -or -not $state.Records.ContainsKey($key)) { throw 'Missing associated evidence in review-state.json.' }
+            if (-not $entry.EvidenceSnapshots.ContainsKey($key) -or -not $State.Records.ContainsKey($key)) { throw 'Missing associated evidence in review-state.json.' }
             Assert-CWStoredEvidence $entry.EvidenceSnapshots[$key].Record 'SourceDetails' 'review-state.json'
         }
     }
-    return $state
+}
+
+function Get-CWReviewProjection {
+    # review-state.json: the review ledger that the committed runs and the human
+    # decisions of the history give.
+    param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$History, [Collections.Generic.List[string]]$Notes)
+    return (Read-CWHistoryProjection -Directory $Directory -History $History -Name 'review-state.json' -New 'New-CWReviewState' -Assert 'Assert-CWReviewState' -Apply 'Update-CWReviewState' -Notes $Notes)
 }
 
 function Get-CWReviewIds {
@@ -196,20 +199,41 @@ function Assert-CWRunPayload {
     }
 }
 
-function Import-CWReviewRuns {
-    # Applies the changes of every committed run the review ledger has not applied yet, in
-    # history order. Only runs the history published are read, each checked against the
-    # hash its Commit entry saved. Applying is idempotent (AppliedRuns).
-    param([string]$Directory,[hashtable]$History,[hashtable]$State)
-    foreach ($item in $History.Entries) {
-        if ($item.Entry.Type -ne 'Commit') { continue }
-        $runId=[string]$item.Entry.RunId
-        if ($State.AppliedRuns.ContainsKey($runId)) { continue }
-        $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $item.Entry -Name 'candidates.json'))
-        Assert-CWRunPayload $payload $runId
-        foreach ($event in $payload.Items) { Add-CWReviewEvent -State $State -Event $event }
-        foreach ($key in $payload.ObservedRecords) { Set-CWReviewObserved -State $State -Key $key -ObservedAt $payload.ObservedAt }
-        $State.AppliedRuns[$runId]=$true
+function Add-CWReviewRun {
+    # Applies the changes of one committed run, read from the file its Commit entry names.
+    param([string]$Directory,[hashtable]$State,[Collections.IDictionary]$Commit)
+    $runId=[string]$Commit.RunId
+    $payload=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $Commit -Name 'candidates.json'))
+    Assert-CWRunPayload $payload $runId
+    foreach ($event in $payload.Items) { Add-CWReviewEvent -State $State -Event $event }
+    foreach ($key in $payload.ObservedRecords) { Set-CWReviewObserved -State $State -Key $key -ObservedAt $payload.ObservedAt }
+}
+
+function Set-CWReviewDecision {
+    # Applies one human decision: the state, the note when one was given, and a new
+    # revision, at the time of its entry. A decision names an item the runs before it
+    # listed.
+    param([hashtable]$State,[Collections.IDictionary]$Entry)
+    $id=[string]$Entry.ItemId
+    if ($Entry.Status -notin @('未確認','確認中','確認済み') -or -not $State.Items.ContainsKey($id)) {
+        throw ('History entry '+$Entry.Seq+' is not a decision on a listed review item. Preserve the history for recovery.')
+    }
+    $item=$State.Items[$id]
+    $at=[DateTimeOffset]::Parse([string]$Entry.At,[Globalization.CultureInfo]::InvariantCulture).ToUniversalTime().ToString('o')
+    $item.Status=[string]$Entry.Status
+    $item.Revision=[int]$item.Revision+1
+    if ($Entry.Contains('Note')) { $item.Note=[string]$Entry.Note }
+    $item.NeedsReview=$item.Status -ne '確認済み'
+    $item.HumanUpdatedAtUtc=$at
+    if ($item.Status -eq '確認済み') { $item.ReviewedAtUtc=$at }
+}
+
+function Update-CWReviewState {
+    # Applies one history entry to the review ledger.
+    param([Parameter(Mandatory=$true)][string]$Directory,[Parameter(Mandatory=$true)][hashtable]$State,[Parameter(Mandatory=$true)][Collections.IDictionary]$Entry)
+    switch ([string]$Entry.Type) {
+        'Commit' { Add-CWReviewRun -Directory $Directory -State $State -Commit $Entry }
+        'Review' { Set-CWReviewDecision -State $State -Entry $Entry }
     }
 }
 
@@ -340,25 +364,27 @@ function Set-CWReview {
     try {
         try { $lock=[IO.File]::Open((Join-Path $directoryPath '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
         catch { throw 'Collector or another review command is using this directory. Retry after it finishes.' }
+        $notes=New-Object 'Collections.Generic.List[string]'
         # A stopped collection is completed first, so a decision always follows the runs
         # saved before it.
-        [void](Repair-CWPendingCommit -Directory $directoryPath)
+        [void](Repair-CWPendingCommit -Directory $directoryPath -Notes $notes)
         $history=Read-CWHistory -Directory $directoryPath
         Assert-CWHistoryComplete -Directory $directoryPath -History $history
-        $state=Read-CWReviewState -Directory $directoryPath
-        Import-CWReviewRuns -Directory $directoryPath -History $history -State $state
+        $state=Get-CWReviewProjection -Directory $directoryPath -History $history -Notes $notes
         if (-not $state.Items.ContainsKey($Id)) { throw ('Review ID was not found: '+$Id) }
         $entry=$state.Items[$Id]
         if ($ExpectedRevision -ge 0 -and $entry.Revision -ne $ExpectedRevision) { throw ('この行は更新されています。最新の行を確認し、Revision '+$entry.Revision+' を指定してください。') }
-        $entry.Status=$Status
-        $entry.Revision=[int]$entry.Revision+1
-        if ($PSBoundParameters.ContainsKey('Note')) { $entry.Note=$Note }
-        $entry.NeedsReview=$Status -ne '確認済み'
-        $entry.HumanUpdatedAtUtc=[DateTimeOffset]::UtcNow.ToString('o')
-        if ($Status -eq '確認済み') { $entry.ReviewedAtUtc=$entry.HumanUpdatedAtUtc }
-        Write-CWAtomicText (Join-Path $directoryPath 'review-state.json') (ConvertTo-Json -InputObject $state -Depth 100)
+        # The history entry is the decision; the ledger and the lists follow from it.
+        $decision=[ordered]@{ItemId=[string]$entry.Id;Status=$Status}
+        if ($PSBoundParameters.ContainsKey('Note')) { $decision.Note=$Note }
+        [void](Add-CWHistoryEntry -Directory $directoryPath -History $history -Type 'Review' -Data $decision)
+        Sync-CWHistoryProjection -Directory $directoryPath -History $history -State $state -Apply 'Update-CWReviewState'
+        $errors=New-Object 'Collections.Generic.List[string]'
+        try { Write-CWAtomicText (Join-Path $directoryPath 'review-state.json') (ConvertTo-Json -InputObject $state -Depth 100) }
+        catch { $errors.Add('review-state.json: '+$_.Exception.Message) }
         $views=Write-CWReviewViews -Directory $directoryPath -State $state
-        return [pscustomobject]@{Id=$Id;Status=$Status;Revision=$entry.Revision;Note=$entry.Note;ViewErrors=$views.Errors}
+        foreach ($viewError in $views.Errors) { $errors.Add($viewError) }
+        return [pscustomobject]@{Id=$Id;Status=$Status;Revision=$entry.Revision;Note=$entry.Note;ViewErrors=@($errors.ToArray());ProjectionNotes=@($notes.ToArray())}
     }
     finally { if ($null -ne $lock) { $lock.Dispose() } }
 }
@@ -403,10 +429,11 @@ function Assert-CWRunNotices {
 function Repair-CWPendingCommit {
     # pending-commit.json holds everything one collection saves. A collector that stopped
     # part way leaves it, and the next command that takes the lock completes the same
-    # commit from it: the run files, the Commit entry that publishes them, and the review
-    # ledger. Run files that differ from the journal stop the repair before anything is
-    # published. state.json is caught up from the history by the next collection.
-    param([string]$Directory)
+    # commit from it: the run files, the Commit entry that publishes them, and the run's
+    # status report. Run files that differ from the journal stop the repair before
+    # anything is published. The review ledger and state.json catch up from the history.
+    # Notes receives what was rebuilt from the history.
+    param([string]$Directory,[Collections.Generic.List[string]]$Notes)
     $path=Join-Path $Directory 'pending-commit.json'
     if (-not (Test-Path -LiteralPath $path)) { return $false }
     $pending=ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Get-Content -Encoding UTF8 -Raw -LiteralPath $path))
@@ -448,7 +475,6 @@ function Repair-CWPendingCommit {
         }
     }
     $history=Read-CWHistory -Directory $Directory
-    $review=Read-CWReviewState -Directory $Directory
     if (-not $history.RunIds.ContainsKey($runId)) {
         [IO.Directory]::CreateDirectory($runDirectory) | Out-Null
         foreach ($name in $texts.Keys) {
@@ -457,9 +483,11 @@ function Repair-CWPendingCommit {
         }
         [void](Add-CWRunCommit -Directory $Directory -History $history -RunId $runId)
     }
-    Import-CWReviewRuns -Directory $Directory -History $history -State $review
-    Write-CWAtomicText (Join-Path $Directory 'review-state.json') (ConvertTo-Json -InputObject $review -Depth 100)
     if ($null -eq $existingReport) {
+        # Every command completes a stopped commit before it appends, so the history
+        # still ends with this run: the counts are the ones the collector would have saved.
+        $review=Get-CWReviewProjection -Directory $Directory -History $history -Notes $Notes
+        Write-CWAtomicText (Join-Path $Directory 'review-state.json') (ConvertTo-Json -InputObject $review -Depth 100)
         $rows=@(Get-CWReviewRows -State $review)
         $report.ReviewTotalCount=$rows.Count
         $report.ReviewPendingCount=@($rows | Where-Object {$_.Status -ne '確認済み' -or $_.NeedsReview}).Count

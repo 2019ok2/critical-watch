@@ -161,9 +161,9 @@ function Assert-CWRunObservations {
     }
 }
 
-function Update-CWCheckpointState {
-    # Applies one run's observations to the checkpoint projection, exactly as the
-    # collector changed its state when it saved that run.
+function Add-CWRunObservations {
+    # Applies one run's observations to the checkpoints, exactly as the collector changed
+    # them when it saved that run.
     param([Parameter(Mandatory=$true)][hashtable]$State, [Parameter(Mandatory=$true)][Collections.IDictionary]$Observations)
     foreach ($name in @($Observations.Sources.Keys)) {
         $source = [string]$name
@@ -182,48 +182,21 @@ function Update-CWCheckpointState {
     }
 }
 
+function New-CWCheckpointState { return @{SchemaVersion=3;LedgerSeq=0;LedgerHash=$null;Sources=@{}} }
+
+function Update-CWCheckpointState {
+    # Applies one history entry to the checkpoints: only a committed run observed sources.
+    param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$State, [Parameter(Mandatory=$true)][Collections.IDictionary]$Entry)
+    if ($Entry.Type -ne 'Commit') { return }
+    $observations = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $Entry -Name 'observations.json'))
+    Assert-CWRunObservations $observations ([string]$Entry.RunId)
+    Add-CWRunObservations -State $State -Observations $observations
+}
+
 function Get-CWCheckpointProjection {
-    # state.json is a projection of the history: it names the last history entry it
-    # includes. It is caught up from the observations of later commits, and rebuilt from
-    # the whole history when it is missing or unreadable; Notes says so. One that
-    # includes entries the history no longer has shows that facts were lost, and stops.
+    # state.json: the checkpoints that the observations of the committed runs give.
     param([Parameter(Mandatory=$true)][string]$Directory, [Parameter(Mandatory=$true)][hashtable]$History, [Collections.Generic.List[string]]$Notes)
-    $path = Join-Path $Directory 'state.json'
-    $state = $null
-    if ([IO.File]::Exists($path)) {
-        try {
-            $state = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
-            Assert-CWCheckpointState $state
-        }
-        catch {
-            $state = $null
-            if ($null -ne $Notes) { $Notes.Add('state.json could not be read and was rebuilt from the history (' + $_.Exception.Message + ')') }
-        }
-    }
-    elseif ($History.LastSeq -gt 0 -and $null -ne $Notes) { $Notes.Add('state.json was missing and was rebuilt from the history.') }
-    if ($null -ne $state) {
-        $seq = [int]$state.LedgerSeq
-        if ($seq -gt $History.LastSeq) {
-            throw ('state.json includes history entry ' + $seq + ', but the history ends at entry ' + $History.LastSeq + '. Later history was lost; restore the history folder from backup.')
-        }
-        if ($seq -gt 0 -and $History.Entries[$seq - 1].Hash -cne [string]$state.LedgerHash) {
-            throw ('History entry ' + $seq + ' is not the one state.json was built from. The history was replaced; restore it from backup.')
-        }
-    }
-    else { $state = @{SchemaVersion=3;LedgerSeq=0;LedgerHash=$null;Sources=@{}} }
-    foreach ($item in $History.Entries) {
-        if ($item.Seq -le $state.LedgerSeq) { continue }
-        if ($item.Entry.Type -eq 'Commit') {
-            $runId = [string]$item.Entry.RunId
-            $observations = ConvertTo-CWHashtable (ConvertFrom-CWJsonText (Read-CWCommittedRunFile -Directory $Directory -Commit $item.Entry -Name 'observations.json'))
-            Assert-CWRunObservations $observations $runId
-            Update-CWCheckpointState -State $state -Observations $observations
-        }
-        $state.LedgerSeq = $item.Seq
-        $state.LedgerHash = $item.Hash
-    }
-    Assert-CWCheckpointState $state
-    return $state
+    return (Read-CWHistoryProjection -Directory $Directory -History $History -Name 'state.json' -New 'New-CWCheckpointState' -Assert 'Assert-CWCheckpointState' -Apply 'Update-CWCheckpointState' -Notes $Notes)
 }
 
 function Add-CWRunCommit {
@@ -338,15 +311,16 @@ function Invoke-CriticalWatch {
     try {
         try { $lock = [IO.File]::Open((Join-Path $directory '.collector.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None) }
         catch { throw 'Another collector is using this output directory, or the directory is not writable.' }
-        $recoveredCommit=Repair-CWPendingCommit -Directory $directory
-        # The history holds the saved facts; the checkpoints are its projection.
+        # Files rebuilt from the history are reported, not hidden.
+        $projectionNotes=New-Object 'Collections.Generic.List[string]'
+        $recoveredCommit=Repair-CWPendingCommit -Directory $directory -Notes $projectionNotes
+        # The history holds the saved facts; the checkpoints and the review ledger are
+        # its projections.
         $history=Read-CWHistory -Directory $directory
         Assert-CWHistoryComplete -Directory $directory -History $history
-        $projectionNotes=New-Object 'Collections.Generic.List[string]'
         $statePath = Join-Path $directory 'state.json'
         $state=Get-CWCheckpointProjection -Directory $directory -History $history -Notes $projectionNotes
-        $reviewState=Read-CWReviewState -Directory $directory
-        Import-CWReviewRuns -Directory $directory -History $history -State $reviewState
+        $reviewState=Get-CWReviewProjection -Directory $directory -History $history -Notes $projectionNotes
         $runId = (Get-CWRunIdPrefix $NowUtc) + '-' + [guid]::NewGuid().ToString('N').Substring(0,8)
         # The run folder is created when the run is saved, so a run that stops before
         # leaves nothing behind.
@@ -556,8 +530,9 @@ function Invoke-CriticalWatch {
         # The Commit entry publishes the run. The review ledger and the checkpoints written
         # after it catch up from the history when this stops before them.
         $commit=Add-CWRunCommit -Directory $directory -History $history -RunId $runId
-        Import-CWReviewRuns -Directory $directory -History $history -State $reviewState
+        Sync-CWHistoryProjection -Directory $directory -History $history -State $reviewState -Apply 'Update-CWReviewState'
         Write-CWAtomicText (Join-Path $directory 'review-state.json') (ConvertTo-Json -InputObject $reviewState -Depth 100)
+        # The checkpoints already include this run's observations.
         $state.LedgerSeq=$commit.Seq
         $state.LedgerHash=$commit.Hash
         Write-CWAtomicText $statePath (ConvertTo-Json -InputObject $state -Depth 100)

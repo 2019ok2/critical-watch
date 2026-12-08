@@ -27,6 +27,7 @@ try {
     if ($PSCmdlet.ShouldProcess($Id,'Save review status and refresh the review queue')) {
         $result=Set-CWReview @arguments
         $result | Select-Object Id,Status,Revision,Note | Format-List | Out-Host
+        foreach ($message in $result.ProjectionNotes) { Write-Warning $message }
         foreach ($message in $result.ViewErrors) { Write-Warning ('Decision saved, but generated view refresh failed: '+$message) }
         if ($result.ViewErrors.Count -gt 0) { exit 2 }
     }

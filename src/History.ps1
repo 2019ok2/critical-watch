@@ -57,6 +57,14 @@ function Assert-CWHistoryEntry {
                 }
             }
         }
+        'Review' {
+            # A human decision: the review item, its new state, and the note when one was
+            # given. Review.ps1 checks the values when the decision is applied.
+            if ([string]::IsNullOrEmpty([string]$Entry['ItemId']) -or $Entry['ItemId'] -isnot [string] -or $Entry['Status'] -isnot [string] -or
+                ($Entry.Contains('Note') -and $Entry['Note'] -isnot [string])) {
+                throw ($label + ' is not a valid review decision.')
+            }
+        }
         default { throw ($label + ' has an unsupported type: ' + $type) }
     }
 }
@@ -161,6 +169,66 @@ function Assert-CWHistoryComplete {
         $count = ''
         if ($unpublished.Count -gt 1) { $count = ' (' + $unpublished.Count + ' runs in all)' }
         throw ('runs/' + $unpublished[0] + ' was saved, but no history entry publishes it' + $count + '. History entries were lost; restore the history folder from backup.')
+    }
+}
+
+function Read-CWHistoryProjection {
+    # A file derived from the history names the last entry it includes (LedgerSeq and
+    # LedgerHash). It is caught up from the entries after that one, and rebuilt from the
+    # whole history when it is missing or unreadable; Notes says so. One that includes
+    # entries the history no longer has shows that facts were lost, and stops. New,
+    # Assert and Apply name the commands that make an empty projection, validate one
+    # (-State) and apply one entry (-Directory -State -Entry).
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][hashtable]$History,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][string]$New,
+        [Parameter(Mandatory = $true)][string]$Assert,
+        [Parameter(Mandatory = $true)][string]$Apply,
+        [Collections.Generic.List[string]]$Notes
+    )
+    $path = Join-Path $Directory $Name
+    $projection = $null
+    if ([IO.File]::Exists($path)) {
+        try {
+            $projection = ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($path)))
+            & $Assert -State $projection
+        }
+        catch {
+            $projection = $null
+            if ($null -ne $Notes) { $Notes.Add($Name + ' could not be read and was rebuilt from the history (' + $_.Exception.Message + ')') }
+        }
+    }
+    elseif ($History.LastSeq -gt 0 -and $null -ne $Notes) { $Notes.Add($Name + ' was missing and was rebuilt from the history.') }
+    if ($null -ne $projection) {
+        $seq = [int]$projection.LedgerSeq
+        if ($seq -gt $History.LastSeq) {
+            throw ($Name + ' includes history entry ' + $seq + ', but the history ends at entry ' + $History.LastSeq + '. Later history was lost; restore the history folder from backup.')
+        }
+        if ($seq -gt 0 -and $History.Entries[$seq - 1].Hash -cne [string]$projection.LedgerHash) {
+            throw ('History entry ' + $seq + ' is not the one ' + $Name + ' was built from. The history was replaced; restore it from backup.')
+        }
+    }
+    else { $projection = & $New }
+    Sync-CWHistoryProjection -Directory $Directory -History $History -State $projection -Apply $Apply
+    & $Assert -State $projection
+    return $projection
+}
+
+function Sync-CWHistoryProjection {
+    # Applies the entries after the last one the projection includes, in history order.
+    param(
+        [Parameter(Mandatory = $true)][string]$Directory,
+        [Parameter(Mandatory = $true)][hashtable]$History,
+        [Parameter(Mandatory = $true)][hashtable]$State,
+        [Parameter(Mandatory = $true)][string]$Apply
+    )
+    foreach ($item in $History.Entries) {
+        if ($item.Seq -le $State.LedgerSeq) { continue }
+        & $Apply -Directory $Directory -State $State -Entry $item.Entry
+        $State.LedgerSeq = $item.Seq
+        $State.LedgerHash = $item.Hash
     }
 }
 

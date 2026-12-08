@@ -155,16 +155,6 @@ try {
     $context.Items=@()
     $removed=Invoke-CriticalWatch -OutputDirectory $baselineDir -SourceFetchers $sources -NowUtc $now.AddHours(12)
     Assert-Recovery ($removed.CandidateCount -eq 0) 'absence alone must not admit an old baseline-excluded item'
-    # The human decisions in review-state.json are kept nowhere else: a missing one stops collection.
-    $ledger=Join-Path $temp 'review-state.json'
-    $backup=$ledger+'.held'
-    [IO.File]::Move($ledger,$backup)
-    try {
-        $stopped=$false
-        try { Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddDays(4) | Out-Null } catch { $stopped=$_.Exception.Message -like '*review-state.json*' }
-        Assert-Recovery ($stopped -and -not [IO.File]::Exists($ledger)) 'A missing review-state.json in a previously committed directory must stop collection before rebuilding from scratch.'
-    }
-    finally { if (-not [IO.File]::Exists($ledger)) { [IO.File]::Move($backup,$ledger) } }
     Write-Host 'PASS: scalar normalization, tracked downgrades, human edit conflicts, CVE associations and interrupted commit recovery'
 }
 finally { if (Test-Path -LiteralPath $temp) {Remove-Item -LiteralPath $temp -Recurse -Force} }

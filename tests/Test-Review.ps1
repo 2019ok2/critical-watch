@@ -72,16 +72,15 @@ try {
         Assert-Review ($pendingReasons -contains $reason) ('A later update must preserve every outstanding reason for reviewing this CVE: '+$reason)
     }
 
-    # Replaying a committed run after an interrupted checkpoint must not reopen identical evidence.
+    # The review ledger is rebuilt from the history with the human decisions, and the
+    # replay neither regresses evidence nor reopens completed identical work.
     $all=Read-ReviewJson $temp 'review-all.json'
     Set-CWReview -Directory $temp -Id 'CVE-2026-10001' -Status '確認済み' -ExpectedRevision $all.Items[0].Revision | Out-Null
-    $replay=Read-CWReviewState -Directory $temp
-    $replay.AppliedRuns=@{}
-    Write-CWAtomicText (Join-Path $temp 'review-state.json') (ConvertTo-Json -InputObject $replay -Depth 100)
-    # Replaying history from the beginning must not regress latest source records.
-    Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(72) | Out-Null
+    Remove-Item -LiteralPath (Join-Path $temp 'review-state.json')
+    $rebuilt=Invoke-CriticalWatch -OutputDirectory $temp -SourceFetchers $sources -NowUtc $now.AddHours(72)
     $all=Read-ReviewJson $temp 'review-all.json'
-    Assert-Review ($all.Items[0].Status -eq '確認済み' -and -not $all.Items[0].NeedsReview -and $all.Items[0].MaxCvss -eq 9.8) 'history replay must not regress evidence or reopen completed identical work'
+    Assert-Review (@($rebuilt.ProjectionNotes | Where-Object { $_ -like 'review-state.json was missing*' }).Count -eq 1 -and
+        $all.Items[0].Status -eq '確認済み' -and $all.Items[0].Note -eq '対象の調査記録を保存' -and -not $all.Items[0].NeedsReview -and $all.Items[0].MaxCvss -eq 9.8) 'the ledger rebuilt from the history must keep decisions and notes, and must not regress evidence or reopen completed identical work'
 
     # Critical advisory scope must never become a fabricated Critical CVE rating.
     $advisory=New-ReviewFixture 'ALAS' 'ALAS-1' 7.0
@@ -160,14 +159,17 @@ try {
     Invoke-CriticalWatch $kevDir $kevSources -NowUtc $now.AddHours(3) | Out-Null
     Assert-Review ((Read-ReviewJson $kevDir 'latest.json').Items[0].ChangeReasons -contains 'ChangeContentUnconfirmed') 'KEV description edits must enter the run history.'
 
+    # A ledger whose KEV evidence lacks a required field is not used: the review command
+    # rebuilds it from the history, with the evidence the runs saved and the decisions.
     $statePath=Join-Path $kevDir 'review-state.json'
-    $oldKev=Read-CWReviewState $kevDir
+    $oldKev=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($statePath)))
     $oldKev.Records['CISAKEV:CVE-2026-40001'].Record.SourceDetails.Remove('KnownRansomwareCampaignUse')
     Write-CWAtomicText $statePath (ConvertTo-Json $oldKev -Depth 100)
-    $saved=(Get-FileHash $statePath).Hash
-    $refused=$false
-    try { Set-CWReview $kevDir $kev.RecordId '確認済み' | Out-Null } catch { $refused=$_.Exception.Message -like '*review-state.json*' }
-    Assert-Review ($refused -and (Get-FileHash $statePath).Hash -eq $saved) 'An incompatible KEV record must not be augmented with current evidence or updated by a review command.'
+    $result=Set-CWReview $kevDir $kev.RecordId '確認済み'
+    $rebuiltKev=ConvertTo-CWHashtable (ConvertFrom-CWJsonText ([IO.File]::ReadAllText($statePath)))
+    Assert-Review (@($result.ProjectionNotes | Where-Object { $_ -like 'review-state.json could not be read*' }).Count -eq 1 -and
+        $rebuiltKev.Records['CISAKEV:CVE-2026-40001'].Record.SourceDetails.KnownRansomwareCampaignUse -eq 'Known' -and
+        $rebuiltKev.Items['CVE-2026-40001'].Note -eq '保存' -and $rebuiltKev.Items['CVE-2026-40001'].Status -eq '確認済み') 'An incompatible ledger must be rebuilt from the history with the saved evidence and decisions.'
 
     $archive=@{SchemaVersion=2;RunId='R01';ObservedAt=$now.ToString('o');Status='Success';Items=@();ObservedRecords=@()}
     $refused=$false

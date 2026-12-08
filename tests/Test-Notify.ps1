@@ -134,7 +134,7 @@ try {
             RedHat={ [pscustomobject]@{Source='RedHat'; Mode='Snapshot'; Items=$rows.RedHat} }.GetNewClosure()
         }
         $initial = Invoke-CriticalWatch $out $fetch $now -NoticeConfig $config
-        Assert-Notify ($initial.ExitCode -eq 0 -and $initial.CandidateCount -eq 0 -and (Read-CWReviewState $out).Records.Count -eq 0 -and @(Get-SavedNotices $out $initial.RunId).Count -eq 0) 'A fresh backlog creates no initial alerts.'
+        Assert-Notify ($initial.ExitCode -eq 0 -and $initial.CandidateCount -eq 0 -and (Get-CWReviewProjection -Directory $out -History (Read-CWHistory -Directory $out)).Records.Count -eq 0 -and @(Get-SavedNotices $out $initial.RunId).Count -eq 0) 'A fresh backlog creates no initial alerts.'
         $rows.CISAKEV = @($kevA,$kevB,$kevC,$unchangedKev)
         $rows.RedHat = @($vendorA,$vendorB,(New-SourceRecord RedHat $c $rhel 7.5))
         $update = Invoke-CriticalWatch $out $fetch $now.AddHours(12) -NoticeConfig $config
