@@ -113,6 +113,52 @@ function Read-CWHistory {
     return $result
 }
 
+function Invoke-CWTemporaryFileOperation {
+    # A scanner holds a new file for moments, so waiting clears it. A program that keeps
+    # the file open (a backup, an editor) does not let go: past LimitMilliseconds the
+    # sharing error goes to the caller, so the run fails and is reported instead of
+    # waiting until the task is killed and the next scheduled runs are skipped.
+    param([scriptblock]$Operation, [string]$ReplaceSource, [int]$LimitMilliseconds = 60000)
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try { & $Operation; return }
+        catch [IO.IOException] {
+            if (($_.Exception.GetBaseException().HResult -band 0xffff) -notin 32, 33) { throw }
+            if ($elapsed.ElapsedMilliseconds -ge $LimitMilliseconds) { throw }
+        }
+
+        # A viewer can keep a replace destination (e.g. latest.csv) open indefinitely.
+        # After a short grace period, check whether the *source* is still in use.
+        # If it is free, try publishing once more to cover release since the failure;
+        # a remaining destination error goes to the caller's existing reporting path.
+        if ($ReplaceSource -and $elapsed.ElapsedMilliseconds -ge 5000) {
+            $sourceIsFree = $false
+            try {
+                $probe = [IO.File]::Open($ReplaceSource, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+                $probe.Dispose()
+                $sourceIsFree = $true
+            }
+            catch [IO.IOException] {
+                if (($_.Exception.GetBaseException().HResult -band 0xffff) -notin 32, 33) { throw }
+            }
+            if ($sourceIsFree) { & $Operation; return }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Complete-CWTemporaryFile {
+    param([string]$TemporaryPath, [string]$Path, [switch]$Replace)
+    if ($Replace -and [IO.File]::Exists($Path)) {
+        Invoke-CWTemporaryFileOperation -ReplaceSource $TemporaryPath -Operation {
+            [IO.File]::Replace($TemporaryPath, $Path, [NullString]::Value)
+        }
+    }
+    else {
+        Invoke-CWTemporaryFileOperation -Operation { [IO.File]::Move($TemporaryPath, $Path) }
+    }
+}
+
 function Write-CWNewFile {
     # Saves a fact under a name that must be new: the bytes are written and flushed under
     # <name>.tmp, then moved to the name with a move that fails when it exists, so a saved
@@ -121,10 +167,12 @@ function Write-CWNewFile {
     # readers skip and the next write of the same name overwrites.
     param([Parameter(Mandatory = $true)][string]$Path, [Parameter(Mandatory = $true)][byte[]]$Bytes)
     $temporary = $Path + '.tmp'
-    $stream = [IO.File]::Open($temporary, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $stream = Invoke-CWTemporaryFileOperation -Operation {
+        [IO.File]::Open($temporary, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    }
     try { $stream.Write($Bytes, 0, $Bytes.Length); $stream.Flush($true) }
     finally { $stream.Dispose() }
-    [IO.File]::Move($temporary, $Path)
+    Complete-CWTemporaryFile -TemporaryPath $temporary -Path $Path
 }
 
 function Write-CWNewText {

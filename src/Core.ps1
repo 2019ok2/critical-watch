@@ -35,9 +35,9 @@ function Write-CWAtomicText {
     # overwrites.
     param([string]$Path, [AllowEmptyString()][string]$Text, [switch]$Bom)
     $temporary = $Path + '.tmp'
-    [IO.File]::WriteAllText($temporary, $Text, (New-Object Text.UTF8Encoding([bool]$Bom)))
-    if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temporary, $Path, [NullString]::Value) }
-    else { [IO.File]::Move($temporary, $Path) }
+    $encoding = New-Object Text.UTF8Encoding([bool]$Bom)
+    Invoke-CWTemporaryFileOperation -Operation { [IO.File]::WriteAllText($temporary, $Text, $encoding) }
+    Complete-CWTemporaryFile -TemporaryPath $temporary -Path $Path -Replace
 }
 
 function Get-CWHash {

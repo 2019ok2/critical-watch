@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '../src/Core.ps1')
+. (Join-Path $PSScriptRoot 'Assert.ps1')
 $PSDefaultParameterValues = @{ 'Invoke-CriticalWatch:NoticeConfig' = (Get-CWNotifyDefaultConfig) }
 
 function Assert-History([bool]$Condition, [string]$Message) { if (-not $Condition) { throw ('FAIL: ' + $Message) } }
@@ -39,6 +40,56 @@ function Get-Failure([scriptblock]$Action) {
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('cw-history-' + [guid]::NewGuid().ToString('N'))
 $now = [DateTimeOffset]'2026-12-03T00:00:00Z'
 try {
+    # The scanner can catch an old .tmp before it is opened, or the completed bytes
+    # just before their rename. Keep a real second process on the file in each case.
+    [void][IO.Directory]::CreateDirectory($temp)
+    foreach ($replace in @($false, $true)) {
+        foreach ($alreadyWritten in @($false, $true)) {
+            $path = Join-Path $temp ("scanner-$replace-$alreadyWritten.txt")
+            $stage = $path + '.tmp'
+            if ($replace) { [IO.File]::WriteAllText($path, 'previous') }
+            $expected = [byte[]](239,187,191,110,101,119)
+            if ($alreadyWritten) { [IO.File]::WriteAllBytes($stage, $expected) }
+            else { [IO.File]::WriteAllText($stage, 'stale bytes') }
+            $holdMilliseconds = if ($alreadyWritten -and $replace) { 6500 } else { 1200 }
+            $holder = Start-CWHolder -Path $stage -Access Read -Share Read -HoldMilliseconds $holdMilliseconds
+            try {
+                Assert-History ($holder.Result -eq 'opened') 'The scanner holds the temporary file.'
+                if ($alreadyWritten) { Complete-CWTemporaryFile -TemporaryPath $stage -Path $path -Replace:$replace }
+                elseif ($replace) { Write-CWAtomicText -Path $path -Text 'new' -Bom }
+                else { Write-CWNewFile -Path $path -Bytes $expected }
+                Assert-History (([IO.File]::ReadAllBytes($path) -join ',') -eq ($expected -join ',') -and
+                    -not [IO.File]::Exists($stage)) 'The same save finishes after release with the complete original bytes.'
+            }
+            finally { Stop-CWHolder $holder }
+        }
+    }
+    # An Excel-style reader on the destination must still let the caller report a
+    # failed view refresh. Releasing it must not be required for collection to end.
+    $view = Join-Path $temp 'open-view.csv'
+    [IO.File]::WriteAllText($view, 'previous')
+    $holder = Start-CWHolder -Path $view -Access Read -Share Read -HoldMilliseconds 15000
+    try {
+        Assert-History ($holder.Result -eq 'opened') 'The viewer holds the destination.'
+        $failure = Assert-CWThrows { Write-CWAtomicText -Path $view -Text 'next' } 'A busy destination is reported.'
+        Assert-History (($failure.GetBaseException().HResult -band 0xffff) -eq 32 -and
+            [IO.File]::ReadAllText($view) -ceq 'previous' -and
+            [IO.File]::ReadAllText(($view + '.tmp')) -ceq 'next') 'A failed replacement keeps both complete files.'
+    }
+    finally { Stop-CWHolder $holder }
+    # A program that keeps the temporary file open past the limit is reported, not waited
+    # on until the task is killed: the move gives up and nothing appears under the name.
+    $stuck = Join-Path $temp 'stuck.json'
+    [IO.File]::WriteAllText(($stuck + '.tmp'), 'complete')
+    $holder = Start-CWHolder -Path ($stuck + '.tmp') -Access Read -Share Read -HoldMilliseconds 15000
+    try {
+        Assert-History ($holder.Result -eq 'opened') 'The other program holds the temporary file.'
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $failure = Assert-CWThrows { Invoke-CWTemporaryFileOperation -LimitMilliseconds 1000 -Operation { [IO.File]::Move(($stuck + '.tmp'), $stuck) } } 'A file held past the limit is reported.'
+        Assert-History (($failure.GetBaseException().HResult -band 0xffff) -eq 32 -and $clock.ElapsedMilliseconds -lt 10000 -and
+            -not [IO.File]::Exists($stuck) -and [IO.File]::Exists(($stuck + '.tmp'))) 'The wait stops at the limit and nothing is published.'
+    }
+    finally { Stop-CWHolder $holder }
     # 1. A sequence that exercises every kind of observation: a baseline record outside
     #    the initial window, a current candidate, a change of the baseline record, its
     #    disappearance and reappearance, a source failure, a warning, and a source added
