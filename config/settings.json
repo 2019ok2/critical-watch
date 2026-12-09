@@ -1,0 +1,27 @@
+{
+  "Targets": [
+    {
+      "Name": "RHEL",
+      "Sources": [],
+      "Patterns": ["^Red Hat Enterprise Linux", "^cpe:2\\.3:o:redhat:enterprise_linux"]
+    },
+    {
+      "Name": "Amazon Linux",
+      "Sources": ["AmazonLinux2023"],
+      "Patterns": ["^Amazon Linux", "^cpe:2\\.3:o:amazon:linux"]
+    },
+    {
+      "Name": "MySQL",
+      "Sources": ["OracleMySQL"],
+      "Patterns": ["^(Oracle )?MySQL", "^cpe:2\\.3:a:(oracle|mysql):mysql"]
+    }
+  ],
+  "Sources": ["NVD", "RedHat", "AmazonLinux2023", "OracleMySQL", "CISAKEV"],
+  "ScoreChange": {
+    "Notify": true,
+    "Direction": "Both",
+    "MinimumDifference": 0.1,
+    "NotifyNewScorer": true
+  },
+  "InitialLookbackDays": 1
+}
