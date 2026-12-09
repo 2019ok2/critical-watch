@@ -41,7 +41,8 @@ function Reset-DeliveryFeed {
     $script:feed = @{
         Task = @{
             Status = 'Present'; Enabled = $true; Running = $false; LogonType = 'Password'; CollectorIsMonitorUser = $true
-            StartBoundaryUtc = '2026-12-05T09:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'
+            Schedule = @(@{ StartLocal = '2026-12-05T09:00:00'; DaysOfWeek = 127 }, @{ StartLocal = '2026-12-05T21:00:00'; DaysOfWeek = 127 }); TimeZoneId = 'UTC'
+            ScheduledTaskPath = '\CriticalWatch'
             OutputDirectory = 'C:\Critical Watch\data'; LastRunUtc = $null; LastTaskResult = $null; Issues = @()
         }
         Records = New-Object 'Collections.Generic.List[object]'

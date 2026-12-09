@@ -23,6 +23,13 @@ function Format-CWTaskStartBoundary {
     return $StartAt.ToString('yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function Get-CWCollectorSchedule {
+    # The collector runs on weekdays at these local times, one weekly trigger per time.
+    # Registration and the task check both read this. DaysOfWeek is Task Scheduler's mask
+    # (Sunday 1, Monday 2 ... Saturday 64): 62 is Monday to Friday.
+    return [pscustomobject]@{ DaysOfWeek = 62; Times = @('10:00', '12:00', '17:00') }
+}
+
 function Get-CWRegisteredTask {
     param([string]$TaskName)
 
@@ -70,10 +77,14 @@ function Get-CWScheduledTaskSnapshot {
     $triggers = @(foreach ($trigger in $definition.Triggers) {
         $className = 'MSFT_TaskTrigger' + [int]$trigger.Type
         if ([int]$trigger.Type -eq 1) { $className = 'MSFT_TaskTimeTrigger' }
+        # A weekly trigger carries its days; the names match what Get-ScheduledTask returns.
+        $daysOfWeek = $null; $weeksInterval = $null
+        if ([int]$trigger.Type -eq 3) { $className = 'MSFT_TaskWeeklyTrigger'; $daysOfWeek = [int]$trigger.DaysOfWeek; $weeksInterval = [int]$trigger.WeeksInterval }
         $randomDelay = $null
         try { $randomDelay = [string]$trigger.RandomDelay } catch { $randomDelay = $null }
         [pscustomobject]@{
             CimClass = [pscustomobject]@{ CimClassName = $className }; Enabled = [bool]$trigger.Enabled
+            DaysOfWeek = $daysOfWeek; WeeksInterval = $weeksInterval
             StartBoundary = [string]$trigger.StartBoundary; EndBoundary = [string]$trigger.EndBoundary; RandomDelay = $randomDelay
             Repetition = [pscustomobject]@{ Interval = [string]$trigger.Repetition.Interval; Duration = [string]$trigger.Repetition.Duration }
         }
@@ -160,33 +171,41 @@ function Get-CWTaskAssessment {
 
     $assessment.Triggers = @(foreach ($trigger in $Task.Triggers) {
         $delayProperty = $trigger.PSObject.Properties['RandomDelay']
+        $daysProperty = $trigger.PSObject.Properties['DaysOfWeek']
+        $weeksProperty = $trigger.PSObject.Properties['WeeksInterval']
         $repetition = $trigger.Repetition
         # Windows PowerShell 5.1 does not accept an if statement as a hashtable value.
-        $randomDelay = $null; $interval = $null; $duration = $null
+        $randomDelay = $null; $interval = $null; $duration = $null; $daysOfWeek = $null; $weeksInterval = $null
         if ($delayProperty) { $randomDelay = $delayProperty.Value }
+        if ($daysProperty) { $daysOfWeek = $daysProperty.Value }
+        if ($weeksProperty) { $weeksInterval = $weeksProperty.Value }
         if ($repetition) { $interval = $repetition.Interval; $duration = $repetition.Duration }
         [pscustomobject]@{
             Type = $trigger.CimClass.CimClassName; Enabled = $trigger.Enabled
+            DaysOfWeek = $daysOfWeek; WeeksInterval = $weeksInterval
             StartBoundary = $trigger.StartBoundary; EndBoundary = $trigger.EndBoundary
             RandomDelay = $randomDelay
             Interval = $interval
             Duration = $duration
         }
     })
-    if ($assessment.Triggers.Count -ne 1) { $issues.Add('ExpectedSingleTrigger') }
-    else {
-        $trigger = $assessment.Triggers[0]
-        $interval = $null
-        try { $interval = [Xml.XmlConvert]::ToTimeSpan([string]$trigger.Interval) } catch [FormatException] {}
+    # One weekly trigger per time of Get-CWCollectorSchedule, each on the same weekdays
+    # every week, with no repetition, end or random delay.
+    $schedule = Get-CWCollectorSchedule
+    $times = @(foreach ($trigger in $assessment.Triggers) {
         $delay = [TimeSpan]::Zero
         if ($trigger.RandomDelay) {
             try { $delay = [Xml.XmlConvert]::ToTimeSpan([string]$trigger.RandomDelay) } catch [FormatException] { $delay = $null }
         }
-        if ($trigger.Type -ne 'MSFT_TaskTimeTrigger' -or -not $trigger.Enabled -or -not $trigger.StartBoundary -or
-            $trigger.EndBoundary -or $trigger.Duration -or $interval -ne [TimeSpan]::FromHours(12) -or $delay -ne [TimeSpan]::Zero) {
-            $issues.Add('WrongRepetition')
+        $start = [datetime]::MinValue
+        $parsed = [datetime]::TryParse([string]$trigger.StartBoundary, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$start)
+        if ($parsed -and $trigger.Type -eq 'MSFT_TaskWeeklyTrigger' -and $trigger.Enabled -and [int]$trigger.DaysOfWeek -eq $schedule.DaysOfWeek -and
+            [int]$trigger.WeeksInterval -eq 1 -and -not $trigger.EndBoundary -and -not $trigger.Interval -and -not $trigger.Duration -and $delay -eq [TimeSpan]::Zero) {
+            $start.ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
         }
-    }
+        else { 'invalid' }
+    })
+    if ((@($times | Sort-Object) -join ',') -ne (@($schedule.Times | Sort-Object) -join ',')) { $issues.Add('WrongSchedule') }
 
     $assessment.Actions = @(foreach ($action in $Task.Actions) {
         $executeProperty = $action.PSObject.Properties['Execute']

@@ -1,6 +1,6 @@
 # Critical Watch
 
-Windows で12時間ごとに公開情報源から重大な脆弱性の情報を集め、前回からの変化を記録して、Teams と Windows 通知で知らせる PowerShell スクリプトです。
+Windows で平日の 10:00・12:00・17:00 に公開情報源から重大な脆弱性の情報を集め、前回からの変化を記録して、Teams と Windows 通知で知らせる PowerShell スクリプトです。
 
 次のいずれかに当たる脆弱性を集めます。
 
@@ -348,7 +348,7 @@ Webhook を後から設定すると、設定後に始まった最初の収集か
 .\Test-CriticalEnvironment.ps1 -RequireTask | Out-File .\environment-report.json -Encoding utf8
 ```
 
-登録から約1分後に最初の収集が始まり、その後12時間ごとに動きます（最初の時刻は `-StartAt`、出力先は `-OutputDirectory` で変えられます）。登録に使った PowerShell の実行ファイルをタスクでも使います。サインアウトしている間は動きません。
+平日（月曜〜金曜）の 10:00・12:00・17:00 に収集します。最初の収集は、登録した後の最初の予定の時刻です。登録の直後に動きを確かめるときは、タスクスケジューラからタスクを手動で実行します。出力先は `-OutputDirectory` で変えられます。登録に使った PowerShell の実行ファイルをタスクでも使います。サインアウトしている間は動きません。
 
 ### サインアウト中も収集する
 
@@ -603,7 +603,7 @@ Teams 送信失敗は、対象0件、送信の省略、収集の成功だけで�
 | `Set-CriticalReview.ps1` | 確認状態とメモを `history` に記録し、確認台帳と一覧を作り直します | 一覧の CSV と確認台帳は作り直すファイルのため、人の判断は書き換えない `history` に記録します。読んだ後に変わった行への記録は `-ExpectedRevision` で止めます |
 | `Test-CriticalEnvironment.ps1` | 出力先、取得元への接続、タスク、Teams の設定を診断して JSON で返します | 導入時と障害時に、実行アカウントの権限と接続を、収集する前に確かめるためです |
 | `Set-CriticalTeamsWebhook.ps1` | Webhook URL を暗号化して保存し、テスト通知を送ります | URL を知っていれば誰でも投稿できるため、画面やファイルに平文で残さず、実行アカウントだけが復号できる形で保存します |
-| `Register-CriticalTask.ps1` | 12時間ごとの収集タスクを登録します | 監視が定期実行を判定できるよう、決まった実行ファイル・引数・トリガーで登録します |
+| `Register-CriticalTask.ps1` | 平日 10:00・12:00・17:00 の収集タスクを登録します | 監視が定期実行を判定できるよう、決まった実行ファイル・引数・トリガーで登録します |
 | `Register-CriticalBatchMonitor.ps1` | 通知を受ける利用者に Windows 監視を登録・解除します | 監視は利用者ごとのタスク・通知の送信元・スタートメニューの項目の組で動くため、まとめて登録し、途中で失敗した分は取り消します。監視が読むフォルダーを読み取れるかも、登録の前に確かめます |
 | `Watch-CriticalBatch.ps1` | 監視タスクから5分ごとに動き、実行記録と通知内容を読んで Windows に通知します | 収集と別のプロセスで見張るため、収集が起動しない・途中で止まった場合も知らせられます |
 | `Show-CriticalBatchStatus.ps1` | 監視の状況の一覧（HTML）を作って開きます | 通知を閉じた後や通知をオフにしている場合も、続いている障害と未配信の通知を確かめるためです |
@@ -695,7 +695,7 @@ Teams 送信失敗は、対象0件、送信の省略、収集の成功だけで�
 | `%LOCALAPPDATA%\CriticalWatch\teams-webhook.dat`（収集用アカウント） | DPAPI で暗号化した Webhook URL。同じ PC の同じアカウントでだけ復号できます | `Set-CriticalTeamsWebhook.ps1` |
 | 環境変数 `NVD_API_KEY`、`CRITICAL_WATCH_TEAMS_WEBHOOK_URL`（任意） | NVD の API キーと、保存したファイルより優先する Webhook URL。タスクの実行アカウントに設定します | 運用担当者 |
 | `config\notify.local.json`（任意） | この環境の通知範囲 | 運用担当者 |
-| タスクスケジューラの収集タスク（既定 `\CriticalWatch`） | 12時間ごとの収集。サインアウト中も動かす場合のパスワードは Windows が管理します | `Register-CriticalTask.ps1` |
+| タスクスケジューラの収集タスク（既定 `\CriticalWatch`） | 平日 10:00・12:00・17:00 の収集。サインアウト中も動かす場合のパスワードは Windows が管理します | `Register-CriticalTask.ps1` |
 | タスクスケジューラの監視タスク（`CriticalWatch Monitor <設定の8桁>-<利用者の8桁>`） | 通知を受ける利用者ごとの、サインイン時と5分ごとの確認 | `Register-CriticalBatchMonitor.ps1` |
 | `%LOCALAPPDATA%\CriticalWatch\monitor\<設定ID>\`（通知を受ける利用者） | 監視の設定（`config.json`）、監視台帳（`ledger.json`）、運用状況の一覧（`status.html`）、監視処理の最後のエラー（`last-error.json`。削除せず、後の確認が完了すると一覧に表示しません）、排他ロック（`.monitor.lock`）。監視台帳が壊れた時だけ `ledger-damaged.json` ができます | 監視の登録、監視タスク、一覧を開く操作 |
 | スタートメニューの「Critical Watch 運用状況 (<設定の8桁>)」 | 運用状況の一覧を開く項目 | `Register-CriticalBatchMonitor.ps1` |

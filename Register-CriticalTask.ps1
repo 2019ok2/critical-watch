@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
-Register a new local Critical Watch task with a 12-hour recurrence.
+Register a new local Critical Watch task that collects on weekdays at 10:00, 12:00 and 17:00.
 .PARAMETER Credential
 Use Password logon for unattended runs. Supply a PSCredential created interactively
 on Windows. The script passes the password directly to Windows Task Scheduler.
@@ -11,7 +11,6 @@ If omitted, use the current user's Interactive logon.
 param(
     [ValidatePattern('^[^\\/:*?"<>|\[\]\x00-\x1F]+$')][string]$TaskName = 'CriticalWatch',
     [string]$OutputDirectory,
-    [datetime]$StartAt = (Get-Date).AddMinutes(1),
     [System.Management.Automation.PSCredential]$Credential
 )
 
@@ -40,11 +39,12 @@ if ($Credential) {
     $logonType = $taskLogonPassword
     $mode = 'Password (configured to run when the user is signed out)'
 }
-if (-not $PSCmdlet.ShouldProcess(('\' + $TaskName), ('Register a 12-hour Critical Watch task using ' + $mode))) { return }
+$schedule = Get-CWCollectorSchedule
+if (-not $PSCmdlet.ShouldProcess(('\' + $TaskName), ('Register a Critical Watch task for weekdays at ' + ($schedule.Times -join ', ') + ' using ' + $mode))) { return }
 
 # TASK_CREATE prevents overwriting an existing task even if another process registers one concurrently.
 $taskCreate = 2
-$taskTriggerTime = 1
+$taskTriggerWeekly = 3
 $taskActionExec = 0
 $taskInstancesIgnoreNew = 2
 $taskRunLevelLimited = 0
@@ -62,9 +62,17 @@ $definition.Settings.ExecutionTimeLimit = 'PT6H'
 $definition.Settings.DisallowStartIfOnBatteries = $false
 $definition.Settings.StopIfGoingOnBatteries = $false
 
-$trigger = $definition.Triggers.Create($taskTriggerTime)
-$trigger.StartBoundary = Format-CWTaskStartBoundary -StartAt $StartAt
-$trigger.Repetition.Interval = 'PT12H'
+# Each trigger starts at its next time after now. A start boundary already passed may
+# let StartWhenAvailable run a collection right after registration.
+$now = Get-Date
+foreach ($time in $schedule.Times) {
+    $first = [datetime]::Today.Add([TimeSpan]::Parse($time, [Globalization.CultureInfo]::InvariantCulture))
+    if ($first -le $now) { $first = $first.AddDays(1) }
+    $trigger = $definition.Triggers.Create($taskTriggerWeekly)
+    $trigger.StartBoundary = Format-CWTaskStartBoundary -StartAt $first
+    $trigger.DaysOfWeek = $schedule.DaysOfWeek
+    $trigger.WeeksInterval = 1
+}
 $action = $definition.Actions.Create($taskActionExec)
 $action.Path = $engine
 # The task path marks scheduled runs in the operations records that the batch monitor reads.

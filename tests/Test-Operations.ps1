@@ -148,7 +148,8 @@ try {
     $monitorConfig = @{ SettingId = '0123456789abcdef'; TaskPath = '\CriticalWatch'; OutputDirectory = $case.OutputDirectory; MonitorStartUtc = '2026-12-02T00:00:00Z' }
     $monitorTask = @{
         Status = 'Present'; Enabled = $true; Running = $false; LogonType = 'Password'; CollectorIsMonitorUser = $true
-        StartBoundaryUtc = '2026-12-03T00:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'
+        Schedule = @(@{ StartLocal = '2026-12-03T00:00:00'; DaysOfWeek = 127 }, @{ StartLocal = '2026-12-03T12:00:00'; DaysOfWeek = 127 }); TimeZoneId = 'UTC'
+        ScheduledTaskPath = '\CriticalWatch'
         OutputDirectory = $case.OutputDirectory; LastRunUtc = $null; LastTaskResult = $null; Issues = @()
     }
     $observation = @{ Task = $monitorTask; Records = $read.Records; RecordsStatus = $read.Status; LaunchEvidence = @(); CorruptRecords = $read.Corrupt }

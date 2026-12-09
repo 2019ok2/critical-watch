@@ -75,7 +75,7 @@ function Get-CWMonitorInputDefaults {
         'Task' {
             return @{
                 Status = 'Error'; ErrorCode = $null; Enabled = $false; Running = $false; LogonType = $null; CollectorIsMonitorUser = $false
-                StartBoundaryUtc = $null; IntervalMinutes = 0; ScheduledTaskPath = $null; OutputDirectory = $null
+                Schedule = @(); TimeZoneId = $null; ScheduledTaskPath = $null; OutputDirectory = $null
                 LastRunUtc = $null; LastTaskResult = $null; Issues = @()
             }
         }
@@ -612,25 +612,46 @@ function Test-CWMonitorCovered {
     return $false
 }
 
+function Get-CWMonitorScheduleSlots {
+    # The collector's scheduled starts after AfterUtc, up to and including ToUtc, in time
+    # order. Each weekly trigger fires at its start boundary's local time on the days of
+    # its mask (Sunday 1, Monday 2 ... Saturday 64), from that boundary on.
+    param([object[]]$Schedule, [string]$TimeZoneId, [DateTimeOffset]$AfterUtc, [DateTimeOffset]$ToUtc)
+    $zone = [TimeZoneInfo]::FindSystemTimeZoneById($TimeZoneId)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $firstDay = [TimeZoneInfo]::ConvertTime($AfterUtc, $zone).Date
+    $lastDay = [TimeZoneInfo]::ConvertTime($ToUtc, $zone).Date
+    $ticks = New-Object 'Collections.Generic.SortedSet[long]'
+    foreach ($entry in $Schedule) {
+        $start = [datetime]::ParseExact([string]$entry.StartLocal, 'yyyy-MM-ddTHH:mm:ss', $culture)
+        for ($day = $firstDay; $day -le $lastDay; $day = $day.AddDays(1)) {
+            if (([int]$entry.DaysOfWeek -band (1 -shl [int]$day.DayOfWeek)) -eq 0) { continue }
+            $local = $day.Add($start.TimeOfDay)
+            # A time skipped by a daylight-saving change has no start.
+            if ($local -lt $start -or $zone.IsInvalidTime($local)) { continue }
+            $utc = [DateTimeOffset][TimeZoneInfo]::ConvertTimeToUtc($local, $zone)
+            if ($utc -gt $AfterUtc -and $utc -le $ToUtc) { [void]$ticks.Add($utc.UtcTicks) }
+        }
+    }
+    return @(foreach ($value in $ticks) { New-Object DateTimeOffset($value, [TimeSpan]::Zero) })
+}
+
 function Invoke-CWMonitorSlots {
     param($Context, [Collections.IDictionary]$Task, [object[]]$Starts, [object[]]$LaunchEvidence, [DateTimeOffset]$FromUtc, [DateTimeOffset]$NowUtc, $Timing, [object[]]$Held = @())
     $state = $Context.State
-    $boundary = ConvertTo-CWMonitorTime $Task.StartBoundaryUtc
-    $interval = [TimeSpan]::FromMinutes([int]$Task.IntervalMinutes)
+    # Slots from FromUtc on that come after the last judged one. Eight days past now always
+    # hold the slot that follows a weekly schedule's last slot, which ends its start window.
+    $after = $FromUtc.AddTicks(-1)
     $cursor = ConvertTo-CWMonitorTime $state.SlotCursorUtc
-    $index = [long]0
-    if ($FromUtc -gt $boundary) { $index = [long][Math]::Ceiling(($FromUtc - $boundary).Ticks / [double]$interval.Ticks) }
-    if ($null -ne $cursor -and $cursor -ge $boundary) {
-        $afterCursor = [long][Math]::Floor(($cursor - $boundary).Ticks / [double]$interval.Ticks) + 1
-        if ($afterCursor -gt $index) { $index = $afterCursor }
-    }
+    if ($null -ne $cursor -and $cursor -gt $after) { $after = $cursor }
+    $slots = @(Get-CWMonitorScheduleSlots -Schedule @($Task.Schedule) -TimeZoneId ([string]$Task.TimeZoneId) -AfterUtc $after -ToUtc $NowUtc.AddDays(8))
     $unattended = [string]$Task.LogonType -in @('Password', 'InteractiveOrPassword')
     $coverage = @($state.Coverage)
     $early = [TimeSpan]::FromMinutes($Timing.EarlyStartMinutes)
-    for ($guard = 0; $guard -lt 400; $guard++) {
-        $slot = $boundary.AddTicks($index * $interval.Ticks)
+    for ($index = 0; $index -lt ($slots.Count - 1) -and $index -lt 400; $index++) {
+        $slot = $slots[$index]
         if ($slot -gt $NowUtc) { break }
-        $next = $slot + $interval
+        $next = $slots[$index + 1]
         $window = Get-CWMonitorCoverageWindow -Coverage $coverage -SlotUtc $slot -GraceMinutes $Timing.GraceMinutes
         $inGap = $null -ne $window -and $window.InGap
         $attributedAt = $null
@@ -650,7 +671,6 @@ function Invoke-CWMonitorSlots {
         if ($null -ne $attributedAt) {
             Close-CWMonitorEpisode $Context 'MissedRun' 'Schedule' $attributedAt @{ SlotUtc = $slot.ToString('o') }
             $state.SlotCursorUtc = $slot.ToString('o')
-            $index++
             continue
         }
         # An unreadable record may be this slot's start: the slot, and every later one,
@@ -666,7 +686,6 @@ function Invoke-CWMonitorSlots {
                 if ($NowUtc -lt $slot.AddMinutes($Timing.GraceMinutes)) { break }
                 Add-CWMonitorGap $state @{ Kind = 'Slot'; SlotUtc = $slot.ToString('o'); Reason = $reason }
                 $state.SlotCursorUtc = $slot.ToString('o')
-                $index++
                 continue
             }
         }
@@ -676,7 +695,6 @@ function Invoke-CWMonitorSlots {
         }
         Open-CWMonitorEpisode $Context 'MissedRun' 'Schedule' $window.DeadlineUtc @{ SlotUtc = $slot.ToString('o'); InObservationGap = $inGap } ('slot:' + $slot.UtcTicks)
         $state.SlotCursorUtc = $slot.ToString('o')
-        $index++
     }
 }
 
@@ -738,7 +756,7 @@ function Get-CWMonitorTransitions {
             $reasons = @($task.Issues | Where-Object { $_ })
             if ($task.ScheduledTaskPath -and [string]$task.ScheduledTaskPath -ine $taskPath) { $reasons += 'WrongScheduledTaskPath' }
             if ($task.OutputDirectory -and ([string]$task.OutputDirectory).TrimEnd('\') -ine ([string]$Config.OutputDirectory).TrimEnd('\')) { $reasons += 'WrongOutputDirectory' }
-            if ($null -eq (ConvertTo-CWMonitorTime $task.StartBoundaryUtc) -or [int]$task.IntervalMinutes -le 0) { $reasons += 'UnsupportedTrigger' }
+            if (@($task.Schedule).Count -eq 0 -or -not $task.TimeZoneId) { $reasons += 'UnsupportedTrigger' }
             $reasons = @($reasons | Sort-Object -Unique)
             if ($reasons.Count -gt 0) { Open-CWMonitorEpisode $context 'TaskMismatch' $taskPath $now @{ TaskPath = $taskPath; Reasons = $reasons } $null }
             else { Close-CWMonitorEpisode $context 'TaskMismatch' $taskPath $now $null }
@@ -1518,15 +1536,16 @@ function ConvertTo-CWMonitorTaskObservation {
     if ($actions.Count -eq 1 -and $actions[0].Execute) { $engineExists = Test-Path -LiteralPath $actions[0].Execute -PathType Leaf }
     $collectorPath = [string]$Config.CollectorPath
     $assessment = Get-CWTaskAssessment -WindowsPlatform $true -Task $task -CollectorPath $collectorPath -OutputDirectory ([string]$Config.OutputDirectory) -EngineExists $engineExists -RequireTask
-    $startBoundary = $null
-    $intervalMinutes = 0
-    $triggers = @($task.Triggers)
-    if ($triggers.Count -eq 1) {
-        $boundaryText = [string]$triggers[0].StartBoundary
-        $style = [Globalization.DateTimeStyles]::AssumeLocal
-        $parsed = [DateTimeOffset]::MinValue
-        if ($boundaryText -and [DateTimeOffset]::TryParse($boundaryText, [Globalization.CultureInfo]::InvariantCulture, $style, [ref]$parsed)) { $startBoundary = $parsed.ToUniversalTime().ToString('o') }
-        try { $intervalMinutes = [int][Xml.XmlConvert]::ToTimeSpan([string]$triggers[0].Repetition.Interval).TotalMinutes } catch { $intervalMinutes = 0 }
+    # The weekly triggers as local start boundaries and day masks, read in this PC's time
+    # zone. Any other trigger leaves the schedule empty, reported as UnsupportedTrigger.
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $schedule = New-Object 'Collections.Generic.List[object]'
+    foreach ($trigger in @($task.Triggers)) {
+        $daysProperty = $trigger.PSObject.Properties['DaysOfWeek']
+        $start = [datetime]::MinValue
+        $parsed = [datetime]::TryParse([string]$trigger.StartBoundary, $culture, [Globalization.DateTimeStyles]::None, [ref]$start)
+        if (-not $parsed -or [string]$trigger.CimClass.CimClassName -ne 'MSFT_TaskWeeklyTrigger' -or -not $trigger.Enabled -or $null -eq $daysProperty) { $schedule.Clear(); break }
+        $schedule.Add(@{ StartLocal = $start.ToString('yyyy-MM-ddTHH:mm:ss', $culture); DaysOfWeek = [int]$daysProperty.Value })
     }
     $collectorSid = Resolve-CWAccountSid ([string]$task.Principal.UserId)
     $action = $null
@@ -1537,7 +1556,8 @@ function ConvertTo-CWMonitorTaskObservation {
         Status = 'Present'; Enabled = [bool]$Snapshot.Enabled; Running = [bool]$Snapshot.Running
         LogonType = [string]$task.Principal.LogonType
         CollectorIsMonitorUser = [bool]($collectorSid -and $collectorSid -eq [string]$Config.ReceiverSid)
-        StartBoundaryUtc = $startBoundary; IntervalMinutes = $intervalMinutes
+        # @() over a List of hashtables throws "Argument types do not match"; ToArray does not.
+        Schedule = $schedule.ToArray(); TimeZoneId = [TimeZoneInfo]::Local.Id
         ScheduledTaskPath = $scheduledTaskPath; OutputDirectory = $outputDirectory
         LastRunUtc = $Snapshot.LastRunUtc; LastTaskResult = $Snapshot.LastTaskResult
         Issues = @($assessment.Issues | Where-Object { $_ -notin @('TaskDisabled', 'WrongScheduledTaskPath') })

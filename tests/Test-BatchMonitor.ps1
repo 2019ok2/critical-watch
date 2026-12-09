@@ -12,11 +12,19 @@ function Assert-Monitor {
 
 $config = @{ SettingId = '0123456789abcdef'; TaskPath = '\CriticalWatch'; OutputDirectory = 'C:\Critical Watch\data'; TeamsRequired = $false; MonitorStartUtc = '2026-12-05T08:50:00Z' }
 
+function New-TestSchedule {
+    # Two daily triggers twelve hours apart from Start, read in UTC: one slot every twelve hours.
+    param([string]$Start)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $second = [datetime]::ParseExact($Start, 'yyyy-MM-ddTHH:mm:ss', $culture).AddHours(12).ToString('yyyy-MM-ddTHH:mm:ss', $culture)
+    return @(@{ StartLocal = $Start; DaysOfWeek = 127 }, @{ StartLocal = $second; DaysOfWeek = 127 })
+}
+
 function New-TestTask {
     param([hashtable]$Overrides = @{})
     $task = @{
         Status = 'Present'; Enabled = $true; Running = $false; LogonType = 'Password'; CollectorIsMonitorUser = $true
-        StartBoundaryUtc = '2026-12-05T09:00:00Z'; IntervalMinutes = 720; ScheduledTaskPath = '\CriticalWatch'
+        Schedule = (New-TestSchedule '2026-12-05T09:00:00'); TimeZoneId = 'UTC'; ScheduledTaskPath = '\CriticalWatch'
         OutputDirectory = 'C:\Critical Watch\data'; LastRunUtc = $null; LastTaskResult = $null; Issues = @()
     }
     foreach ($key in $Overrides.Keys) { $task[$key] = $Overrides[$key] }
@@ -149,26 +157,26 @@ Assert-Monitor (@(Get-TestEpisodes 'MonitorUnavailable' 'Open')[0].Target -eq 'R
 #    the resume and is not reset by later checks; a catch-up start fills the slot.
 Reset-TestMonitor
 $gapConfig = $config.Clone(); $gapConfig.MonitorStartUtc = '2026-12-05T07:50:00Z'
-foreach ($at in @('2026-12-05T08:00:00Z', '2026-12-05T08:05:00Z')) { [void](Invoke-TestCheck $at (New-TestObservation (New-TestTask @{ StartBoundaryUtc = '2026-12-05T21:00:00Z' })) $gapConfig) }
-$resume = Invoke-TestCheck '2026-12-05T22:00:00Z' (New-TestObservation (New-TestTask @{ StartBoundaryUtc = '2026-12-05T21:00:00Z' })) $gapConfig
+foreach ($at in @('2026-12-05T08:00:00Z', '2026-12-05T08:05:00Z')) { [void](Invoke-TestCheck $at (New-TestObservation (New-TestTask @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00') })) $gapConfig) }
+$resume = Invoke-TestCheck '2026-12-05T22:00:00Z' (New-TestObservation (New-TestTask @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00') })) $gapConfig
 Assert-Monitor ($resume.IsResume -and @(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0) 'Right after a resume nothing is judged missed yet.'
 $snapshot = $script:monitorState
 $catchUp = New-TestRecord 'catchup-1' '2026-12-05T22:01:30Z' '2026-12-05T22:05:00Z'
-[void](Invoke-TestCheck '2026-12-05T22:06:00Z' (New-TestObservation (New-TestTask @{ StartBoundaryUtc = '2026-12-05T21:00:00Z'; LastRunUtc = '2026-12-05T22:01:20Z' }) @($catchUp)) $gapConfig)
-[void](Invoke-TestCheck '2026-12-05T22:35:00Z' (New-TestObservation (New-TestTask @{ StartBoundaryUtc = '2026-12-05T21:00:00Z'; LastRunUtc = '2026-12-05T22:01:20Z' }) @($catchUp)) $gapConfig)
+[void](Invoke-TestCheck '2026-12-05T22:06:00Z' (New-TestObservation (New-TestTask @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00'); LastRunUtc = '2026-12-05T22:01:20Z' }) @($catchUp)) $gapConfig)
+[void](Invoke-TestCheck '2026-12-05T22:35:00Z' (New-TestObservation (New-TestTask @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00'); LastRunUtc = '2026-12-05T22:01:20Z' }) @($catchUp)) $gapConfig)
 Assert-Monitor (@(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0) 'The scheduler catch-up start after the resume fills the slot.'
 $script:monitorState = $snapshot
 $script:allTransitions.Clear()
-foreach ($at in @('2026-12-05T22:10:00Z', '2026-12-05T22:20:00Z', '2026-12-05T22:29:00Z')) { [void](Invoke-TestCheck $at (New-TestObservation (New-TestTask @{ StartBoundaryUtc = '2026-12-05T21:00:00Z' })) $gapConfig) }
+foreach ($at in @('2026-12-05T22:10:00Z', '2026-12-05T22:20:00Z', '2026-12-05T22:29:00Z')) { [void](Invoke-TestCheck $at (New-TestObservation (New-TestTask @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00') })) $gapConfig) }
 Assert-Monitor (@(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0) 'Checks after the resume must not reset or shorten the 30-minute grace.'
-[void](Invoke-TestCheck '2026-12-05T22:30:00Z' (New-TestObservation (New-TestTask @{ StartBoundaryUtc = '2026-12-05T21:00:00Z' })) $gapConfig)
+[void](Invoke-TestCheck '2026-12-05T22:30:00Z' (New-TestObservation (New-TestTask @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00') })) $gapConfig)
 $opened = @(Get-TestTransitions 'Opened' 'MissedRun')
 Assert-Monitor ($opened.Count -eq 1 -and $opened[0].Detail.InObservationGap) 'Without a start, the slot is missed 30 minutes after the resume and marked as found after a gap.'
 Assert-Monitor (@($script:monitorState.Gaps | Where-Object { $_.Kind -eq 'Coverage' }).Count -eq 1 -and @($script:monitorState.Gaps | Where-Object { $_.Reason -eq 'ObservationGap' }).Count -eq 1) 'The unobserved period and the slot judged after it are kept for the list.'
 
 # An interactive task cannot run while its account is signed out: such slots are gaps, not misses.
 Reset-TestMonitor
-$interactive = @{ StartBoundaryUtc = '2026-12-05T21:00:00Z'; LogonType = 'Interactive' }
+$interactive = @{ Schedule = (New-TestSchedule '2026-12-05T21:00:00'); LogonType = 'Interactive' }
 foreach ($at in @('2026-12-05T08:00:00Z', '2026-12-05T22:00:00Z', '2026-12-05T22:30:00Z', '2026-12-05T22:40:00Z')) { [void](Invoke-TestCheck $at (New-TestObservation (New-TestTask $interactive)) $gapConfig) }
 Assert-Monitor (@(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0 -and @($script:monitorState.Gaps | Where-Object { $_.Reason -eq 'CollectorSignedOut' }).Count -eq 1) 'An interactive slot during sign-out is shown as a gap.'
 $at = [DateTimeOffset]'2026-12-05T22:40:00Z'
@@ -353,13 +361,31 @@ $snapshotTask = [pscustomobject]@{
     TaskPath = '\'; TaskName = 'CriticalWatch'; State = 'Ready'
     Principal = [pscustomobject]@{ UserId = $identity.Name; LogonType = 'Interactive'; RunLevel = 'Limited' }
     Settings = [pscustomobject]@{ Enabled = $true; StartWhenAvailable = $true; MultipleInstances = 'IgnoreNew'; ExecutionTimeLimit = 'PT6H'; WakeToRun = $false; DisallowStartIfOnBatteries = $false; StopIfGoingOnBatteries = $false; RunOnlyIfIdle = $false; RunOnlyIfNetworkAvailable = $false }
-    Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskTimeTrigger' }; Enabled = $true; StartBoundary = '2026-12-05T09:00:00'; EndBoundary = ''; RandomDelay = $null; Repetition = [pscustomobject]@{ Interval = 'PT12H'; Duration = '' } })
+    Triggers = @(foreach ($time in @('10:00', '12:00', '17:00')) { [pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskWeeklyTrigger' }; Enabled = $true; DaysOfWeek = 62; WeeksInterval = 1; StartBoundary = ('2026-12-07T' + $time + ':00'); EndBoundary = ''; RandomDelay = $null; Repetition = [pscustomobject]@{ Interval = ''; Duration = '' } } })
     Actions = @([pscustomobject]@{ Execute = (Join-Path $PSHOME 'pwsh.exe'); WorkingDirectory = 'C:\Critical Watch'; Arguments = (New-CWTaskArguments -CollectorPath 'C:\Critical Watch\Collect-Critical.ps1' -OutputDirectory 'C:\Critical Watch\data' -ScheduledTaskPath '\CriticalWatch') })
 }
 $snapshotConfig = $config.Clone(); $snapshotConfig.CollectorPath = 'C:\Critical Watch\Collect-Critical.ps1'; $snapshotConfig.ReceiverSid = $identity.User.Value
 $observed = ConvertTo-CWMonitorTaskObservation -Snapshot @{ Status = 'Present'; Task = $snapshotTask; Enabled = $true; Running = $false; LastRunUtc = $null; LastTaskResult = 0 } -Config $snapshotConfig
-$localStart = ([DateTimeOffset][datetime]::SpecifyKind([datetime]'2026-12-05T09:00:00', [DateTimeKind]::Local)).ToUniversalTime().ToString('o')
-Assert-Monitor (@($observed.Issues) -notcontains 'UnexpectedActionArguments' -and $observed.ScheduledTaskPath -eq '\CriticalWatch' -and $observed.IntervalMinutes -eq 720 -and $observed.StartBoundaryUtc -eq $localStart) 'The monitor reads the task path and local start boundary from the registered arguments.'
+$observedSchedule = (@($observed.Schedule | ForEach-Object { $_.StartLocal + '/' + $_.DaysOfWeek }) -join ',')
+Assert-Monitor (@($observed.Issues) -notcontains 'UnexpectedActionArguments' -and @($observed.Issues) -notcontains 'WrongSchedule' -and $observed.ScheduledTaskPath -eq '\CriticalWatch' -and
+    $observedSchedule -eq '2026-12-07T10:00:00/62,2026-12-07T12:00:00/62,2026-12-07T17:00:00/62' -and $observed.TimeZoneId -eq [TimeZoneInfo]::Local.Id) 'The monitor reads the task path and the weekday triggers in local time from the registered task.'
 Assert-Monitor ($observed.CollectorIsMonitorUser -and $observed.LogonType -eq 'Interactive') 'The collector account is compared with the receiving user by SID.'
 
-Write-Host 'PASS: batch monitor first missed run at 30 minutes, manual and late runs, forced stops, launches without records, user-triggered starts, access problems, resume grace, interactive sign-out, per-source recovery, Teams failure and recovery rules, webhook changes, disabled and mismatched tasks, stable ids, one late reading after an absence, damaged records held until repaired'
+# 11. Weekdays at 10:00, 12:00 and 17:00: after Friday 17:00 the next slot is Monday 10:00.
+#     The weekend raises nothing; a Monday 10:00 that does not start is reported as missed.
+Reset-TestMonitor
+$weekConfig = $config.Clone(); $weekConfig.MonitorStartUtc = '2026-12-04T09:50:00Z'; $weekConfig.CheckIntervalMinutes = 60
+$weekdays = @{ Schedule = @(foreach ($time in @('10:00', '12:00', '17:00')) { @{ StartLocal = ('2026-12-04T' + $time + ':00'); DaysOfWeek = 62 } }) }
+$friday = @(foreach ($hour in @('10', '12', '17')) { New-TestRecord ('fri-' + $hour) ('2026-12-04T' + $hour + ':00:20Z') ('2026-12-04T' + $hour + ':05:00Z') })
+$at = [DateTimeOffset]'2026-12-04T09:50:00Z'
+while ($at -le [DateTimeOffset]'2026-12-07T10:20:00Z') {
+    $seen = @($friday | Where-Object { [DateTimeOffset]$_.FinishedUtc -le $at })
+    [void](Invoke-TestCheck $at.ToString('o') (New-TestObservation (New-TestTask $weekdays) $seen) $weekConfig)
+    $at = $at.AddMinutes(30)
+}
+Assert-Monitor (@(Get-TestTransitions 'Opened' 'MissedRun').Count -eq 0) 'Friday starts fill their slots, the weekend has none, and Monday 10:00 is still within its grace at 10:20.'
+[void](Invoke-TestCheck '2026-12-07T10:50:00Z' (New-TestObservation (New-TestTask $weekdays) $friday) $weekConfig)
+$opened = @(Get-TestTransitions 'Opened' 'MissedRun')
+Assert-Monitor ($opened.Count -eq 1 -and $opened[0].Detail.SlotUtc -eq ([DateTimeOffset]'2026-12-07T10:00:00Z').ToString('o')) 'A Monday 10:00 that did not start is reported after its grace as that slot.'
+
+Write-Host 'PASS: batch monitor first missed run at 30 minutes, manual and late runs, forced stops, launches without records, user-triggered starts, access problems, resume grace, interactive sign-out, per-source recovery, Teams failure and recovery rules, webhook changes, disabled and mismatched tasks, stable ids, one late reading after an absence, damaged records held until repaired, weekday schedule over a weekend'

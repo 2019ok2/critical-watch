@@ -51,7 +51,8 @@ function Get-FixtureWindowsNotices([string]$Directory, [string]$At) {
         if ($null -ne $LedgerState -and $LedgerState['Processed'] -is [Collections.IDictionary]) { $known = $LedgerState.Processed }
         $runs = Read-CWRunNoticeFiles -OutputDirectory $Settings.OutputDirectory -SinceUtc $Settings.MonitorStartUtc -Known $known
         $read = Read-CWOperationRecords $Settings.OutputDirectory
-        $task = @{ Status = 'Present'; Enabled = $true; LogonType = 'Password'; IntervalMinutes = 720; StartBoundaryUtc = '2026-12-03T00:00:00Z'
+        $task = @{ Status = 'Present'; Enabled = $true; LogonType = 'Password'; TimeZoneId = 'UTC'
+            Schedule = @(@{ StartLocal = '2026-12-03T00:00:00'; DaysOfWeek = 127 }, @{ StartLocal = '2026-12-03T12:00:00'; DaysOfWeek = 127 })
             ScheduledTaskPath = '\Fixture'; OutputDirectory = $Settings.OutputDirectory }
         @{ Task = $task; Records = $read.Records; RecordsStatus = $read.Status; CorruptRecords = $read.Corrupt; HeldRecords = $read.Held; LaunchEvidence = @()
             Notices = $runs.Notices; NoticesStatus = $runs.Status; CorruptNotices = $runs.Corrupt }

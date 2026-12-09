@@ -76,7 +76,9 @@ try {
     $monitorFolder = Join-Path $temp 'monitor'
     $gather = {
         $read = Read-CWOperationRecords $temp
-        $task = @{Status='Present'; Enabled=$true; LogonType='Password'; IntervalMinutes=720; StartBoundaryUtc=$clock.AddHours(1).ToString('o')
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $schedule = @(foreach ($hours in @(1, 13)) { @{StartLocal=$clock.AddHours($hours).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss', $culture); DaysOfWeek=127} })
+        $task = @{Status='Present'; Enabled=$true; LogonType='Password'; Schedule=$schedule; TimeZoneId='UTC'
             ScheduledTaskPath='\Fixture'; OutputDirectory=$temp}
         @{Task=$task; Records=$read.Records; RecordsStatus=$read.Status; CorruptRecords=$read.Corrupt; HeldRecords=$read.Held}
     }

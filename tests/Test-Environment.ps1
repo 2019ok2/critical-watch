@@ -8,6 +8,17 @@ function Assert-Environment($Condition, [string]$Message) {
     if (-not $Condition) { throw "FAIL: $Message" }
 }
 
+function Get-TestWeekdayTriggers {
+    # The registered collector schedule: weekdays at 10:00, 12:00 and 17:00.
+    return @(foreach ($time in @('10:00', '12:00', '17:00')) {
+        [pscustomobject]@{
+            CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskWeeklyTrigger' }
+            Enabled = $true; DaysOfWeek = 62; WeeksInterval = 1; StartBoundary = ('2026-12-07T' + $time + ':00'); EndBoundary = ''; RandomDelay = 'PT0S'
+            Repetition = [pscustomobject]@{ Interval = ''; Duration = '' }
+        }
+    })
+}
+
 $collector = 'C:\Critical Watch\Collect-Critical.ps1'
 $output = 'C:\Critical Watch\data'
 $engine = 'C:\Program Files\PowerShell\7\pwsh.exe'
@@ -19,11 +30,7 @@ $task = [pscustomobject]@{
         WakeToRun = $false; DisallowStartIfOnBatteries = $false; StopIfGoingOnBatteries = $false
         RunOnlyIfIdle = $false; RunOnlyIfNetworkAvailable = $false
     }
-    Triggers = @([pscustomobject]@{
-        CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskTimeTrigger' }
-        Enabled = $true; StartBoundary = '2026-12-03T01:00:00'; EndBoundary = ''; RandomDelay = 'PT0S'
-        Repetition = [pscustomobject]@{ Interval = 'PT12H'; Duration = '' }
-    })
+    Triggers = (Get-TestWeekdayTriggers)
     Actions = @([pscustomobject]@{
         Execute = $engine; WorkingDirectory = 'C:\Critical Watch'
         Arguments = '-NoProfile -NonInteractive -File "C:\Critical Watch\Collect-Critical.ps1" -OutputDirectory "C:\Critical Watch\data" -ScheduledTaskPath "\CriticalWatch"'
@@ -40,33 +47,27 @@ $task.Principal.LogonType = 'Password'
 $result = Get-CWTaskAssessment @assessment -RequireUnattended
 Assert-Environment ($result.Status -eq 'UnattendedConfigured' -and $result.RequirementMet -and $result.LastRunVerified -eq $false) 'Password logon with a matching task confirms configuration only'
 
-$task.Triggers[0].Repetition.Interval = 'PT720M'
+$task.Triggers[0].StartBoundary = ([DateTimeOffset][datetime]::SpecifyKind([datetime]'2026-12-07T10:00:00', [DateTimeKind]::Local)).ToString('yyyy-MM-ddTHH:mm:sszzz', [Globalization.CultureInfo]::InvariantCulture)
 $result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment $result.RequirementMet 'Equivalent ISO duration must normalize to 12 hours'
-$task.Triggers[0].Repetition.Interval = 'PT6H'
-$result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment (-not $result.RequirementMet -and 'WrongRepetition' -in $result.Issues) 'Six-hour recurrence must fail validation'
-$task.Triggers[0].Repetition.Interval = 'PT12H'
-$task.Triggers[0].Repetition.Duration = 'P1D'
-$result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment (-not $result.RequirementMet -and 'WrongRepetition' -in $result.Issues) 'Finite recurrence must fail validation'
-$task.Triggers[0].Repetition.Duration = ''
-$task.Triggers[0].Enabled = $false
-$result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment (-not $result.RequirementMet -and 'WrongRepetition' -in $result.Issues) 'Disabled trigger must fail validation'
-$task.Triggers[0].Enabled = $true
-$task.Triggers[0].Repetition.Interval = ''
-$result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment (-not $result.RequirementMet -and 'WrongRepetition' -in $result.Issues) 'Missing repetition interval must fail validation'
-$task.Triggers[0].Repetition.Interval = 'PT12H'
-$timeTrigger = $task.Triggers[0]
-$task.Triggers = @([pscustomobject]@{
-    CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskEventTrigger' }
-    Enabled = $true; StartBoundary = ''; EndBoundary = ''; Repetition = $null
-})
-$result = Get-CWTaskAssessment @assessment -RequireTask
-Assert-Environment (-not $result.RequirementMet -and 'WrongRepetition' -in $result.Issues) 'An unrelated event trigger must be invalid without breaking the report'
-$task.Triggers = @($timeTrigger)
+Assert-Environment $result.RequirementMet 'A start boundary with its UTC offset, as Get-ScheduledTask returns it, reads as the local time'
+$wrongSchedules = [ordered]@{
+    'A schedule that also runs at weekends' = { $task.Triggers[0].DaysOfWeek = 127 }
+    'A schedule every other week' = { $task.Triggers[1].WeeksInterval = 2 }
+    'A missing time' = { $task.Triggers = @($task.Triggers[0], $task.Triggers[1]) }
+    'A different time' = { $task.Triggers[2].StartBoundary = '2026-12-07T18:00:00' }
+    'A disabled trigger' = { $task.Triggers[0].Enabled = $false }
+    'A repetition within the day' = { $task.Triggers[0].Repetition.Interval = 'PT2H' }
+    'An end boundary' = { $task.Triggers[0].EndBoundary = '2027-01-01T00:00:00' }
+    'The former 12-hour time trigger' = { $task.Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskTimeTrigger' }; Enabled = $true; StartBoundary = '2026-12-03T10:00:00'; EndBoundary = ''; RandomDelay = 'PT0S'; Repetition = [pscustomobject]@{ Interval = 'PT12H'; Duration = '' } }) }
+    'An unrelated event trigger' = { $task.Triggers = @([pscustomobject]@{ CimClass = [pscustomobject]@{ CimClassName = 'MSFT_TaskEventTrigger' }; Enabled = $true; StartBoundary = ''; EndBoundary = ''; Repetition = $null }) }
+}
+foreach ($case in $wrongSchedules.Keys) {
+    $task.Triggers = Get-TestWeekdayTriggers
+    & $wrongSchedules[$case]
+    $result = Get-CWTaskAssessment @assessment -RequireTask
+    Assert-Environment (-not $result.RequirementMet -and 'WrongSchedule' -in $result.Issues) ($case + ' must fail validation')
+}
+$task.Triggers = Get-TestWeekdayTriggers
 
 $task.Settings.Enabled = $false
 $result = Get-CWTaskAssessment @assessment
