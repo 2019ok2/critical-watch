@@ -1,8 +1,7 @@
-#Requires -Version 5.1
-# Another program that holds a file open: an editor, a backup or a virus scanner. Opens Path
-# with the given access and sharing, writes the outcome to Result ("opened" or "failed
-# <Windows error code>"), then keeps the file open until Release exists or HoldMilliseconds
-# pass.
+﻿#Requires -Version 5.1
+# エディター、バックアップ、ウイルス対策ソフトのように、ファイルを開き続ける別のプログラム。
+# 指定したアクセスと共有で Path を開き、結果を Result に書く（"opened" か "failed <Windows の
+# エラーコード>"）。その後、Release ができるか HoldMilliseconds が過ぎるまで、ファイルを開いておく。
 param(
     [Parameter(Mandatory = $true)][string]$Path,
     [Parameter(Mandatory = $true)][ValidateSet('Read', 'Write', 'ReadWrite')][string]$Access,

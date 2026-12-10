@@ -1,30 +1,30 @@
-# Helpers shared by the tests. A failed check throws, which stops the test script.
-# Programs that hold files open run as real processes (docs/design.md R5).
+﻿# テストで共通に使う補助。確かめが失敗すると例外を投げ、テストのスクリプトを止める。
+# ファイルを開き続けるプログラムは、実際のプロセスとして動かす（docs/design.md R5）。
 $script:CWRepositoryRoot = Split-Path -Parent $PSScriptRoot
 $script:CWEngine = [Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
-# Test folders stay after the run, so a failure can be looked at.
+# テストのフォルダーは実行の後も残し、失敗を後から調べられるようにする。
 $script:CWTestRoot = Join-Path ([IO.Path]::GetTempPath()) 'CriticalWatchTests'
 
 function Assert-CWTrue {
     param([AllowNull()]$Condition, [Parameter(Mandatory = $true)][string]$Message)
-    if (-not $Condition) { throw ('FAILED: ' + $Message) }
+    if (-not $Condition) { throw ('失敗: ' + $Message) }
 }
 
 function Assert-CWEqual {
-    # Compares the text of both values, case-sensitively.
+    # 両方の値を文字列にして、大文字と小文字を区別して比べる。
     param([AllowNull()]$Expected, [AllowNull()]$Actual, [Parameter(Mandatory = $true)][string]$Message)
     if ([string]$Expected -cne [string]$Actual) {
-        throw ('FAILED: ' + $Message + [Environment]::NewLine + '  expected: ' + [string]$Expected + [Environment]::NewLine + '  actual:   ' + [string]$Actual)
+        throw ('失敗: ' + $Message + [Environment]::NewLine + '  期待: ' + [string]$Expected + [Environment]::NewLine + '  実際: ' + [string]$Actual)
     }
 }
 
 function Assert-CWThrows {
-    # Runs Script and returns the exception it threw. Fails if it threw nothing.
+    # Script を実行し、投げた例外を返す。何も投げなければ失敗にする。
     param([Parameter(Mandatory = $true)][scriptblock]$Script, [Parameter(Mandatory = $true)][string]$Message)
     $caught = $null
     try { & $Script | Out-Null }
     catch { $caught = $_.Exception }
-    if ($null -eq $caught) { throw ('FAILED (nothing was thrown): ' + $Message) }
+    if ($null -eq $caught) { throw ('失敗（例外が起きなかった）: ' + $Message) }
     return $caught
 }
 
@@ -41,7 +41,7 @@ function ConvertTo-CWArgument {
 }
 
 function Start-CWHelperProcess {
-    # Runs a helper script in its own process of the same PowerShell engine.
+    # 補助のスクリプトを、同じ PowerShell のエンジンの別のプロセスで動かす。
     param([Parameter(Mandatory = $true)][string]$Script, [Parameter(Mandatory = $true)][Collections.IDictionary]$Parameters)
     $parts = New-Object 'Collections.Generic.List[string]'
     foreach ($part in @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (ConvertTo-CWArgument $Script))) { $parts.Add($part) }
@@ -58,30 +58,30 @@ function Start-CWHelperProcess {
 }
 
 function Wait-CWFileText {
-    # The text a helper process writes to Path, once it is there.
+    # 補助のプロセスが Path に書いた文字列。書かれるまで待つ。
     param([Parameter(Mandatory = $true)][string]$Path, [Diagnostics.Process]$Process, [int]$TimeoutMilliseconds = 60000)
     $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMilliseconds)
     while ($true) {
-        # Look whether the helper has ended before looking at the file: a helper writes the file
-        # and then ends, so the file may appear between the two looks.
+        # ファイルを見る前に、補助が終わったかを見る。補助はファイルを書いてから終わるので、
+        # 2回見る間にファイルが現れることがある。
         $ended = $null -ne $Process -and $Process.HasExited
         $text = $null
         if ([IO.File]::Exists($Path)) {
-            # The helper may still be writing the file.
+            # 補助が、まだファイルを書いているかもしれない。
             try { $text = [IO.File]::ReadAllText($Path) }
             catch [IO.IOException] { $text = $null }
         }
         if ($text) { return $text.Trim() }
-        if ($ended) { throw ('The helper process ended without writing ' + $Path + ' (exit code ' + $Process.ExitCode + ').') }
-        if ([DateTime]::UtcNow -ge $deadline) { throw ('Timed out waiting for ' + $Path) }
+        if ($ended) { throw ('補助のプロセスが、' + $Path + ' を書かずに終わりました（終了コード ' + $Process.ExitCode + '）。') }
+        if ([DateTime]::UtcNow -ge $deadline) { throw ('待ちきれませんでした: ' + $Path) }
         Start-Sleep -Milliseconds 20
     }
 }
 
 function Start-CWHolder {
-    # Another program holding Path open, such as an editor, a backup or a virus scanner
-    # (tests/helpers/Hold-File.ps1). Returns once that program has opened the file or failed
-    # to; Result is "opened" or "failed <Windows error code>".
+    # エディター、バックアップ、ウイルス対策ソフトのように、Path を開き続ける別のプログラム
+    # （tests/helpers/Hold-File.ps1）。そのプログラムがファイルを開いたか、開けなかったときに戻る。
+    # Result は "opened" か "failed <Windows のエラーコード>"。
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][ValidateSet('Read', 'Write', 'ReadWrite')][string]$Access,
@@ -100,12 +100,12 @@ function Start-CWHolder {
 function Stop-CWHolder {
     param([Parameter(Mandatory = $true)]$Holder)
     [IO.File]::WriteAllText($Holder.Release, 'release')
-    if (-not $Holder.Process.WaitForExit(30000)) { $Holder.Process.Kill(); throw 'The file holder did not stop.' }
+    if (-not $Holder.Process.WaitForExit(30000)) { $Holder.Process.Kill(); throw 'ファイルを開き続けるプロセスが止まりませんでした。' }
 }
 
 function Start-CWGrabber {
-    # A program that opens every new file under Root at once, as a virus scanner does
-    # (tests/helpers/Grab-NewFiles.ps1). Returns once it is watching.
+    # ウイルス対策ソフトのように、Root の下の新しいファイルをすぐに開くプログラム
+    # （tests/helpers/Grab-NewFiles.ps1）。見張りを始めたら戻る。
     param([Parameter(Mandatory = $true)][string]$Root)
     $control = New-CWTestFolder 'grabber'
     $grabber = [pscustomobject]@{ Process = $null; Stop = (Join-Path $control 'stop.txt'); Count = (Join-Path $control 'count.txt') }
@@ -118,10 +118,10 @@ function Start-CWGrabber {
 }
 
 function Stop-CWGrabber {
-    # Stops the grabber and returns how many files it opened.
+    # 新しいファイルを開くプログラムを止め、開いたファイルの数を返す。
     param([Parameter(Mandatory = $true)]$Grabber)
     [IO.File]::WriteAllText($Grabber.Stop, 'stop')
     $count = [int](Wait-CWFileText -Path $Grabber.Count -Process $null)
-    if (-not $Grabber.Process.WaitForExit(30000)) { $Grabber.Process.Kill(); throw 'The grabber did not stop.' }
+    if (-not $Grabber.Process.WaitForExit(30000)) { $Grabber.Process.Kill(); throw '新しいファイルを開くプロセスが止まりませんでした。' }
     return $count
 }

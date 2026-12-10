@@ -1,7 +1,7 @@
-#Requires -Version 5.1
-# The store (docs/design.md 4.2, R1, R5): new files only, reads that wait for a writer and
-# never disturb others, the progress log, ids, and JSON that reads the same on both engines.
-# Other programs that hold files are real processes.
+﻿#Requires -Version 5.1
+# 保存（docs/design.md 4.2、R1、R5）: 新しいファイルを作るだけにすること、書き手を待ち、
+# 他のプログラムを妨げない読み取り、進行ログ、ID、両方のエンジンで同じに読める JSON。
+# ファイルを開き続ける他のプログラムは、実際のプロセスで動かす。
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'Assert.ps1')
@@ -13,72 +13,84 @@ $japanese = -join [char[]](0x65E5, 0x672C, 0x8A9E)
 $invariant = [Globalization.CultureInfo]::InvariantCulture
 $now = [DateTimeOffset]::Parse('2026-12-09T03:00:00.123Z', $invariant)
 
-# Writing new files.
+# 新しいファイルを書く。
 $plain = Join-Path $root 'nested\plain.txt'
 Write-CWNewFile -Path $plain -Text ('a' + $japanese)
-Assert-CWEqual 97 ([IO.File]::ReadAllBytes($plain)[0]) 'Without -Bom the file starts with its text.'
-Assert-CWEqual ('a' + $japanese) (Read-CWText -Path $plain) 'The text reads back, in a folder made for it.'
+Assert-CWEqual 97 ([IO.File]::ReadAllBytes($plain)[0]) '-Bom が無ければ、ファイルは文字列から始まる。'
+Assert-CWEqual ('a' + $japanese) (Read-CWText -Path $plain) '文字列を読み直せ、フォルダーも作られる。'
 $withBom = Join-Path $root 'bom.csv'
 Write-CWNewFile -Path $withBom -Text 'x' -Bom
-Assert-CWEqual '239,187,191,120' ([IO.File]::ReadAllBytes($withBom) -join ',') 'With -Bom the file starts with the UTF-8 BOM.'
-Assert-CWEqual 'x' (Read-CWText -Path $withBom) 'Reading leaves the BOM out.'
-$failure = Assert-CWThrows { Write-CWNewFile -Path $plain -Text 'other' } 'Writing a file that exists fails.'
-Assert-CWEqual 80 (Get-CWIOErrorCode $failure) 'The failure says that the file exists.'
-Assert-CWEqual ('a' + $japanese) (Read-CWText -Path $plain) 'The existing file is unchanged.'
+Assert-CWEqual '239,187,191,120' ([IO.File]::ReadAllBytes($withBom) -join ',') '-Bom があれば、ファイルは UTF-8 の BOM から始まる。'
+Assert-CWEqual 'x' (Read-CWText -Path $withBom) '読むときは BOM を除く。'
+$failure = Assert-CWThrows { Write-CWNewFile -Path $plain -Text 'other' } '既にあるファイルへの書き込みは失敗する。'
+Assert-CWEqual 80 (Get-CWIOErrorCode $failure) '失敗は、ファイルが既にあることを示す。'
+Assert-CWEqual ('a' + $japanese) (Read-CWText -Path $plain) '既にあるファイルは変わらない。'
 
-# A writer that still holds a file: the read waits, then reads; or gives up loudly.
+# ファイルをまだ開いている書き手: 読み取りは待ってから読む。待ちきれなければ、はっきり失敗する。
 $held = Join-Path $root 'held.json'
 Write-CWNewFile -Path $held -Text '{"held":true}'
 $holder = Start-CWHolder -Path $held -Access Write -Share None -HoldMilliseconds 1500
-Assert-CWEqual 'opened' $holder.Result 'The helper holds the file as a writer does.'
+Assert-CWEqual 'opened' $holder.Result '補助が、書き手と同じようにファイルを開いている。'
 $watch = [Diagnostics.Stopwatch]::StartNew()
-Assert-CWEqual '{"held":true}' (Read-CWText -Path $held -WaitMilliseconds 30000) 'The read waits for the writer, then reads.'
-Assert-CWTrue ($watch.ElapsedMilliseconds -ge 300) 'The read did wait.'
+Assert-CWEqual '{"held":true}' (Read-CWText -Path $held -WaitMilliseconds 30000) '読み取りは、書き手を待ってから読む。'
+Assert-CWTrue ($watch.ElapsedMilliseconds -ge 300) '読み取りが待った。'
 Stop-CWHolder $holder
 $holder = Start-CWHolder -Path $held -Access Write -Share None
-$failure = Assert-CWThrows { Read-CWText -Path $held -WaitMilliseconds 300 } 'A read gives up when the writer keeps the file.'
-Assert-CWEqual 32 (Get-CWIOErrorCode $failure) 'The failure is a sharing violation.'
+$failure = Assert-CWThrows { Read-CWText -Path $held -WaitMilliseconds 300 } '書き手がファイルを離さなければ、読み取りはあきらめる。'
+Assert-CWEqual 32 (Get-CWIOErrorCode $failure) '失敗は共有違反。'
 Stop-CWHolder $holder
 
-# A program that reads a file and does not share deleting (an editor, a backup, a scanner)
-# stops neither new files nor reads.
+# ファイルを読み、削除を共有しないプログラム（エディター、バックアップ、ウイルス対策ソフト）
+# がいても、新しいファイルの作成も読み取りも止まらない。
 $holder = Start-CWHolder -Path $held -Access Read -Share Read
-Assert-CWEqual 'opened' $holder.Result 'The helper reads the file and shares only reading.'
+Assert-CWEqual 'opened' $holder.Result '補助がファイルを読み、読み取りだけを共有している。'
 Write-CWNewFile -Path (Join-Path $root 'next.json') -Text '{}'
-Assert-CWEqual '{"held":true}' (Read-CWText -Path $held -WaitMilliseconds 0) 'The held file reads at once.'
+Assert-CWEqual '{"held":true}' (Read-CWText -Path $held -WaitMilliseconds 0) '開かれているファイルも、すぐに読める。'
 Stop-CWHolder $holder
 
-# A scanner that opens each new file at once does not disturb writing and reading new files
-# (the situation of experiment C).
+# 新しいファイルをすぐに開くウイルス対策ソフトがいても、新しいファイルの書き込みと読み取りは
+# 妨げられない（実験 C の状況）。
 $scanned = Join-Path $root 'scanned'
 [void][IO.Directory]::CreateDirectory($scanned)
 $grabber = Start-CWGrabber -Root $scanned
 for ($i = 0; $i -lt 30; $i++) {
     $path = Join-Path $scanned ('{0:D3}.json' -f $i)
     Write-CWNewFile -Path $path -Text ('{"n":' + $i + '}')
-    Assert-CWEqual ('{"n":' + $i + '}') (Read-CWText -Path $path) 'A new file reads back while the scanner has it open.'
+    Assert-CWEqual ('{"n":' + $i + '}') (Read-CWText -Path $path) 'ウイルス対策ソフトが開いている間も、新しいファイルを読み直せる。'
 }
 $grabbed = Stop-CWGrabber $grabber
-Assert-CWTrue ($grabbed -gt 0) 'The scanner opened the new files.'
+Assert-CWTrue ($grabbed -gt 0) 'ウイルス対策ソフトが、新しいファイルを開いた。'
+# 書かれたばかりの新しいファイルをすぐにロックするウイルス対策ソフト: ファイルの作成は
+# すぐに続き、ロックされたファイルの読み取りは、ウイルス対策ソフトが離すまで待つ。
+$scannedFile = Join-Path $root 'locked.json'
+Write-CWNewFile -Path $scannedFile -Text '{"locked":true}'
+$holder = Start-CWHolder -Path $scannedFile -Access Read -Share None -HoldMilliseconds 1500
+Assert-CWEqual 'opened' $holder.Result '補助が、ウイルス対策ソフトのように新しいファイルをロックしている。'
+$watch = [Diagnostics.Stopwatch]::StartNew()
+Write-CWNewFile -Path (Join-Path $root 'after-lock.json') -Text '{}'
+Assert-CWTrue ($watch.ElapsedMilliseconds -lt 500) '次のファイルは、すぐに作られる。'
+Assert-CWEqual '{"locked":true}' (Read-CWText -Path $scannedFile) '読み取りは、ウイルス対策ソフトを待ってから読む。'
+Assert-CWTrue ($watch.ElapsedMilliseconds -ge 300) '読み取りが待った。'
+Stop-CWHolder $holder
 
-# JSON reads the same on both engines.
+# JSON は、両方のエンジンで同じに読める。
 $value = ConvertFrom-CWJson -Text '{"t":"2026-12-09T03:00:00Z","n":9.8,"i":3,"a":[1,"x"],"o":{"k":true},"Key":"upper"}'
-Assert-CWTrue ($value -is [Collections.IDictionary]) 'An object becomes a dictionary.'
-Assert-CWTrue ($value['t'] -is [string]) 'Date-like text stays text.'
-Assert-CWEqual '2026-12-09T03:00:00Z' $value['t'] 'Text is kept exactly.'
-Assert-CWTrue ([double]$value['n'] -eq 9.8) 'A fraction reads as its value.'
-Assert-CWTrue ([long]$value['i'] -eq 3) 'An integer reads as its value.'
-Assert-CWEqual 2 $value['a'].Count 'An array keeps its items.'
-Assert-CWTrue ($value['o']['k'] -eq $true) 'A nested object keeps its values.'
-Assert-CWTrue (-not $value.ContainsKey('key')) 'Keys are case-sensitive.'
+Assert-CWTrue ($value -is [Collections.IDictionary]) 'オブジェクトは辞書になる。'
+Assert-CWTrue ($value['t'] -is [string]) '日付の形の文字列は、文字列のまま。'
+Assert-CWEqual '2026-12-09T03:00:00Z' $value['t'] '文字列はそのまま保たれる。'
+Assert-CWTrue ([double]$value['n'] -eq 9.8) '小数は、その値として読める。'
+Assert-CWTrue ([long]$value['i'] -eq 3) '整数は、その値として読める。'
+Assert-CWEqual 2 $value['a'].Count '配列は項目を保つ。'
+Assert-CWTrue ($value['o']['k'] -eq $true) '入れ子のオブジェクトは値を保つ。'
+Assert-CWTrue (-not $value.ContainsKey('key')) 'キーは大文字と小文字を区別する。'
 $back = ConvertFrom-CWJson -Text (ConvertTo-CWJson @{ s = 'a"b<>&' + $japanese; n = 9.8; l = @(1, 2); e = @(); d = @{ x = $null } })
-Assert-CWEqual ('a"b<>&' + $japanese) $back['s'] 'Text survives a round trip.'
-Assert-CWTrue ([double]$back['n'] -eq 9.8) 'A fraction survives a round trip.'
-Assert-CWEqual '1 2' $back['l'] 'An array survives a round trip.'
-Assert-CWEqual 0 @($back['e']).Count 'An empty array survives a round trip.'
-Assert-CWTrue ($back['d'].ContainsKey('x') -and $null -eq $back['d']['x']) 'A null survives a round trip.'
+Assert-CWEqual ('a"b<>&' + $japanese) $back['s'] '文字列は、書いて読み直しても変わらない。'
+Assert-CWTrue ([double]$back['n'] -eq 9.8) '小数は、書いて読み直しても変わらない。'
+Assert-CWEqual '1 2' $back['l'] '配列は、書いて読み直しても変わらない。'
+Assert-CWEqual 0 @($back['e']).Count '空の配列は、書いて読み直しても変わらない。'
+Assert-CWTrue ($back['d'].ContainsKey('x') -and $null -eq $back['d']['x']) 'null は、書いて読み直しても変わらない。'
 
-# Saved files that a stopped writer left incomplete are told apart.
+# 止まった書き手が書きかけで残した保存ファイルを、見分ける。
 $cases = [ordered]@{
     'ok'        = @('{"a":1}', $true, '')
     'empty'     = @('', $false, 'Empty')
@@ -91,54 +103,54 @@ foreach ($case in $cases.GetEnumerator()) {
     $path = Join-Path $root ($case.Key + '.json')
     Write-CWNewFile -Path $path -Text $case.Value[0]
     $read = Read-CWJsonFile -Path $path
-    Assert-CWEqual $case.Value[1] $read.Ok ('Read-CWJsonFile says whether ' + $case.Key + ' is usable.')
-    Assert-CWEqual $case.Value[2] $read.Reason ('Read-CWJsonFile says why ' + $case.Key + ' is not usable.')
+    Assert-CWEqual $case.Value[1] $read.Ok ('Read-CWJsonFile が、' + $case.Key + ' を使えるかどうかを示す。')
+    Assert-CWEqual $case.Value[2] $read.Reason ('Read-CWJsonFile が、' + $case.Key + ' を使えない理由を示す。')
 }
 
-# Ids.
+# 実行ID と操作ID。
 $operations = Join-Path (New-CWTestFolder 'Operations') 'settings'
-Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T030000123Z-[0-9a-f]{8}$') 'An operation id is the time and random digits.'
+Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T030000123Z-[0-9a-f]{8}$') '操作ID は、時刻と乱数からなる。'
 $ids = @{}
 for ($i = 0; $i -lt 100; $i++) { $ids[(New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now)] = $true }
-Assert-CWEqual 100 $ids.Count 'Operation ids made at the same moment differ.'
+Assert-CWEqual 100 $ids.Count '同時に作った操作ID は、互いに違う。'
 Write-CWNewFile -Path (Join-Path $operations '20261209T030000123Z-ffffffff.json') -Text '{}'
-Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T030000124Z-') 'An operation in the same millisecond as the latest one comes after it.'
+Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T030000124Z-') '最新の操作と同じミリ秒の操作は、その後になる。'
 Write-CWNewFile -Path (Join-Path $operations '20261209T040000000Z-00000000.json') -Text '{}'
-Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T040000001Z-') 'An operation comes after a later one: the clock went back.'
+Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T040000001Z-') '時計が戻っても、操作は、より後の時刻の操作の後になる。'
 Write-CWNewFile -Path (Join-Path $operations '20261209T050000000Z-00000000.csv') -Text ''
-Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T040000001Z-') 'Only operations of the same kind count.'
+Assert-CWTrue ((New-CWOperationId -Folder $operations -Extension '.json' -NowUtc $now) -cmatch '^20261209T040000001Z-') '同じ種類の操作だけを数える。'
 $data = New-CWTestFolder 'Ids'
-Assert-CWEqual '20261209T030000123Z' (New-CWRunId -DataDirectory $data -NowUtc $now) 'The first run id is the start time.'
+Assert-CWEqual '20261209T030000123Z' (New-CWRunId -DataDirectory $data -NowUtc $now) '最初の実行ID は、開始の時刻。'
 Write-CWNewFile -Path (Join-Path $data 'logs\20261209T040000000Z.log') -Text ''
-Assert-CWEqual '20261209T040000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) 'A run id comes after a later log: the clock went back.'
+Assert-CWEqual '20261209T040000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) '時計が戻っても、実行ID は、より後の時刻の進行ログの後になる。'
 Write-CWNewFile -Path (Join-Path $data 'runs\20261209T050000000Z.json') -Text '{}'
-Assert-CWEqual '20261209T050000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) 'A run id comes after a later run.'
+Assert-CWEqual '20261209T050000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) '実行ID は、より後の時刻の収集の記録の後になる。'
 Write-CWNewFile -Path (Join-Path $data 'runs\notes.json') -Text '{}'
 Write-CWNewFile -Path (Join-Path $data 'runs\29991231T000000000Z.json.bak') -Text '{}'
-Assert-CWEqual '20261209T050000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) 'Other files in the folders are not runs.'
-Assert-CWEqual '20261209T050000000Z' ((Get-CWStoredIds -Folder (Join-Path $data 'runs') -Extension '.json' -Pattern '^[0-9]{8}T[0-9]{9}Z$') -join ',') 'Only files named by the pattern are listed.'
-Assert-CWEqual 0 (Get-CWStoredIds -Folder (Join-Path $data 'none') -Extension '.json' -Pattern '.').Length 'A missing folder has no files.'
+Assert-CWEqual '20261209T050000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) 'フォルダーにあるほかのファイルは、収集の回ではない。'
+Assert-CWEqual '20261209T050000000Z' ((Get-CWStoredIds -Folder (Join-Path $data 'runs') -Extension '.json' -Pattern '^[0-9]{8}T[0-9]{9}Z$') -join ',') '決まった形の名前のファイルだけを並べる。'
+Assert-CWEqual 0 (Get-CWStoredIds -Folder (Join-Path $data 'none') -Extension '.json' -Pattern '.').Length '無いフォルダーには、ファイルが無い。'
 
-# The progress log: others read it while it is written, nothing can stop the writes.
+# 進行ログ: 書いている間も他のプログラムが読め、何も書き込みを止められない。
 $logPath = Join-Path $root 'logs\run.log'
 $log = Open-CWLog -Path $logPath
 try {
-    Write-CWLogLine -Writer $log -Message 'started' -NowUtc $now
-    Assert-CWEqual ('2026-12-09T03:00:00.123Z started' + [Environment]::NewLine) (Read-CWText -Path $logPath -WaitMilliseconds 0) 'Others read the log while it is written.'
+    Write-CWLogLine -Writer $log -Message '開始' -NowUtc $now
+    Assert-CWEqual ('2026-12-09T03:00:00.123Z 開始' + [Environment]::NewLine) (Read-CWText -Path $logPath -WaitMilliseconds 0) '書いている間も、他のプログラムが進行ログを読める。'
     $holder = Start-CWHolder -Path $logPath -Access Read -Share Read
-    Assert-CWEqual 'failed 32' $holder.Result 'A program that would stop the writes cannot open the log.'
+    Assert-CWEqual 'failed 32' $holder.Result '書き込みを止めるような開き方では、進行ログを開けない。'
     Stop-CWHolder $holder
     $holder = Start-CWHolder -Path $logPath -Access Read -Share ReadWrite
-    Assert-CWEqual 'opened' $holder.Result 'A program that lets the writes go on can read the log.'
-    Write-CWLogLine -Writer $log -Message 'still writing' -NowUtc $now
+    Assert-CWEqual 'opened' $holder.Result '書き込みを妨げない開き方なら、進行ログを読める。'
+    Write-CWLogLine -Writer $log -Message 'まだ書いている' -NowUtc $now
     Stop-CWHolder $holder
-    $failure = Assert-CWThrows { Open-CWLog -Path $logPath } 'A second log with the same name fails.'
-    Assert-CWEqual 80 (Get-CWIOErrorCode $failure) 'The failure says that the log exists.'
+    $failure = Assert-CWThrows { Open-CWLog -Path $logPath } '同じ名前の2つ目の進行ログは失敗する。'
+    Assert-CWEqual 80 (Get-CWIOErrorCode $failure) '失敗は、進行ログが既にあることを示す。'
 }
 finally { $log.Dispose() }
-Assert-CWEqual ('2026-12-09T03:00:00.123Z started' + [Environment]::NewLine + '2026-12-09T03:00:00.123Z still writing' + [Environment]::NewLine) (Read-CWText -Path $logPath) 'The log keeps every line.'
+Assert-CWEqual ('2026-12-09T03:00:00.123Z 開始' + [Environment]::NewLine + '2026-12-09T03:00:00.123Z まだ書いている' + [Environment]::NewLine) (Read-CWText -Path $logPath) '進行ログは、すべての行を保つ。'
 
-# The source rules: the checker finds what it looks for, and the store keeps the rules.
+# ソースの規則: 検査が探すものを見つけること、保存の部品が規則を守ること。
 $rules = Join-Path $root 'rules'
 [void][IO.Directory]::CreateDirectory($rules)
 $broken = Join-Path $rules 'Other.ps1'
@@ -151,14 +163,47 @@ Write-CWNewFile -Path $broken -Text (@(
         '$ErrorActionPreference = ''Continue'''
         '$info.Delete()'
     ) -join [Environment]::NewLine)
-Assert-CWEqual 7 (Get-CWRuleViolations -Path $broken).Length 'The checker finds each broken rule.'
+Assert-CWEqual 7 (Get-CWRuleViolations -Path $broken).Length '検査は、破られた規則をそれぞれ見つける。'
 $brokenStore = Join-Path $rules 'Store.ps1'
 Write-CWNewFile -Path $brokenStore -Text (@(
         '[IO.File]::Open($p, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)'
         '[IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)'
         '[IO.File]::Replace($a, $b, $null)'
     ) -join [Environment]::NewLine)
-Assert-CWEqual 3 (Get-CWRuleViolations -Path $brokenStore).Length 'The checker holds the store to new files and reads.'
-Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Store.ps1')) -join [Environment]::NewLine) 'The store keeps the source rules.'
+Assert-CWEqual 3 (Get-CWRuleViolations -Path $brokenStore).Length '検査は、保存の部品に、新しいファイルの作成と読み取りだけを認める。'
+Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Store.ps1')) -join [Environment]::NewLine) '保存の部品は、ソースの規則を守る。'
 
-Write-Output ('PASS Test-Store on PowerShell ' + $PSVersionTable.PSVersion)
+# R10 の検査: 日本語の無いコメントを、行のコメントもブロックのコメントも行末のコメントも見つけ、
+# #Requires と、# だけの空の行は数えない。BOM の無いファイルの日本語を見つける。
+$english = Join-Path $rules 'Comments.ps1'
+Write-CWNewFile -Bom -Path $english -Text (@(
+        '#Requires -Version 5.1'
+        ('# ' + $japanese)
+        '#'
+        '# An English comment'
+        '<# An English block #>'
+        '$x = 1 # An English note'
+    ) -join [Environment]::NewLine)
+Assert-CWEqual 3 (Get-CWTextRuleViolations -Path $english).Length '検査は、日本語の無いコメントをそれぞれ見つける。'
+# 例外の文、出力の文、テストの確かめの文の英語を見つけ、データの文字列と、確かめの文より前の
+# 引数は数えない。
+$sentences = Join-Path $rules 'Sentences.ps1'
+Write-CWNewFile -Bom -Path $sentences -Text (@(
+        'throw ''An English failure.'''
+        ('throw (''' + $japanese + ': '' + $x)')
+        'Write-Output "An English line for $name"'
+        'Assert-CWTrue $true ''An English check.'''
+        ('Assert-CWTrue $true ''' + $japanese + '''')
+        ('Assert-CWEqual ''Ended CVE-2026-0001'' $x ''' + $japanese + '''')
+        '$data = ''An example flaw.'''
+    ) -join [Environment]::NewLine)
+Assert-CWEqual 3 (Get-CWTextRuleViolations -Path $sentences -Test).Length '検査は、日本語の無い例外の文、出力の文、確かめの文をそれぞれ見つける。'
+Assert-CWEqual 2 (Get-CWTextRuleViolations -Path $sentences).Length '部品のファイルでは、Assert- で始まる関数の最後の引数を、確かめの文として扱わない。'
+$withoutBom = Join-Path $rules 'WithoutBom.ps1'
+Write-CWNewFile -Path $withoutBom -Text ('$x = ''' + $japanese + '''')
+Assert-CWEqual 1 (Get-CWTextRuleViolations -Path $withoutBom).Length '検査は、BOM の無いファイルの日本語を見つける。'
+$withBomScript = Join-Path $rules 'WithBom.ps1'
+Write-CWNewFile -Bom -Path $withBomScript -Text ('$x = ''' + $japanese + '''')
+Assert-CWEqual 0 (Get-CWTextRuleViolations -Path $withBomScript).Length 'BOM のあるファイルの日本語は、違反にならない。'
+
+Write-Output ('合格 Test-Store（PowerShell ' + $PSVersionTable.PSVersion + '）')

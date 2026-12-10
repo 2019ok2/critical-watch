@@ -1,27 +1,27 @@
-# Store: the only way the system reads and writes its data files (docs/design.md 4.2).
-# A write creates a new file and writes its whole content. Nothing is changed, replaced,
-# deleted or renamed, because Windows refuses those while another program holds the file,
-# and creating a new file is never stopped that way. A read never stops another program.
+﻿# 保存: このシステムが、データのファイルを読み書きする唯一の手段（docs/design.md 4.2）。
+# 書くときは、新しいファイルを作って中身をすべて書く。変更、置き換え、削除、名前の変更はしない。
+# 他のプログラムがファイルを開いていると、Windows はそれらを拒むが、新しいファイルの作成は
+# そうして止められることが無いため。読むときは、他のプログラムを止めない。
 
 $script:CWUtf8 = New-Object Text.UTF8Encoding($false)
 $script:CWInvariant = [Globalization.CultureInfo]::InvariantCulture
 $script:CWTimeFormat = 'yyyyMMddTHHmmssfffZ'
-# A run id is the UTC time the run started; an operation id adds random digits so that
-# people working at the same moment never pick the same name.
+# 実行ID は、収集を始めた UTC の時刻。操作ID は、それに乱数を加え、同時に操作した人が
+# 同じ名前を選ばないようにする。
 $script:CWRunIdPattern = '^[0-9]{8}T[0-9]{9}Z$'
 $script:CWOperationIdPattern = '^[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}$'
-# Windows error codes in the low word of IOException.HResult.
+# IOException.HResult の下位ワードにある、Windows のエラーコード。
 $script:CWSharingViolation = 32
 $script:CWLockViolation = 33
 
 if ($PSVersionTable.PSVersion.Major -ge 6 -and -not (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
-    throw 'PowerShell 7.5 or later is required: ConvertFrom-Json must keep date-like text as strings (-DateKind String).'
+    throw 'PowerShell 7.5 以降が必要です。ConvertFrom-Json で、日付の形の文字列を文字列のまま読む（-DateKind String）ためです。'
 }
 if ($PSVersionTable.PSVersion.Major -lt 6) { Add-Type -AssemblyName System.Web.Extensions }
 
 function Get-CWIOErrorCode {
-    # The Windows error code of an IOException, also when PowerShell has wrapped it: an
-    # exception from a .NET method reaches callers inside a MethodInvocationException.
+    # IOException の Windows のエラーコード。PowerShell が包んだ場合も取り出す。.NET の
+    # メソッドからの例外は、MethodInvocationException に包まれて呼び出し側に届く。
     param($Exception)
     for ($current = $Exception; $null -ne $current; $current = $current.InnerException) {
         if ($current -is [IO.IOException]) { return ($current.HResult -band 0xFFFF) }
@@ -35,15 +35,15 @@ function Format-CWTime {
 }
 
 function ConvertFrom-CWTimeId {
-    # The time at the start of a run id or an operation id.
+    # 実行ID か操作ID の先頭にある時刻。
     param([Parameter(Mandatory = $true)][string]$Id)
-    if ($Id -cnotmatch $script:CWRunIdPattern -and $Id -cnotmatch $script:CWOperationIdPattern) { throw ('Not a run or operation id: ' + $Id) }
+    if ($Id -cnotmatch $script:CWRunIdPattern -and $Id -cnotmatch $script:CWOperationIdPattern) { throw ('実行ID でも操作ID でもありません: ' + $Id) }
     return [DateTimeOffset]::ParseExact($Id.Substring(0, 19), $script:CWTimeFormat, $script:CWInvariant, [Globalization.DateTimeStyles]::AssumeUniversal)
 }
 
 function Get-CWTimeAfter {
-    # NowUtc as the time of a new id, or one millisecond after the time of Latest when the clock
-    # is not past it: a new id comes after every id already saved, even if the clock goes back.
+    # 新しい ID の時刻としての NowUtc。時計が Latest の時刻を過ぎていなければ、Latest の
+    # 1ミリ秒後にする。時計が戻っても、新しい ID は保存済みのどの ID よりも後になる。
     param([string]$Latest, [Parameter(Mandatory = $true)][DateTimeOffset]$NowUtc)
     $time = Format-CWTime $NowUtc
     if ($Latest -and [string]::CompareOrdinal($time, $Latest.Substring(0, 19)) -le 0) { $time = Format-CWTime ((ConvertFrom-CWTimeId $Latest).AddMilliseconds(1)) }
@@ -51,8 +51,8 @@ function Get-CWTimeAfter {
 }
 
 function Get-CWStoredIds {
-    # The ids of one kind of file in a folder, in order. A file with another name is not
-    # one of the system's files and is left alone.
+    # フォルダーにある、ある種類のファイルの ID を、順に並べたもの。ほかの名前のファイルは、
+    # このシステムのファイルではないので、触れない。
     param(
         [Parameter(Mandatory = $true)][string]$Folder,
         [Parameter(Mandatory = $true)][string]$Extension,
@@ -73,9 +73,8 @@ function Get-CWStoredIds {
 }
 
 function New-CWRunId {
-    # The start time of a new run, later than every run already started. Each run leaves its
-    # log first, and only one collector runs at a time, so run ids keep the order in which
-    # runs started even if the clock goes back.
+    # 新しい収集を始める時刻。始めたどの収集よりも後になる。各回は最初に進行ログを作り、収集は
+    # 一度に1つしか動かないので、時計が戻っても、実行ID は収集を始めた順を保つ。
     param([Parameter(Mandatory = $true)][string]$DataDirectory, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
     $latest = $null
     foreach ($kind in @{ logs = '.log'; runs = '.json' }.GetEnumerator()) {
@@ -86,9 +85,8 @@ function New-CWRunId {
 }
 
 function New-CWOperationId {
-    # The time of an operation and random digits, so that people working at the same moment
-    # never pick the same name. It comes after every operation already saved in Folder, so the
-    # latest operation is the one in force (settings, reviews) even if the clock goes back.
+    # 操作の時刻と乱数。同時に操作した人が、同じ名前を選ばないようにする。Folder に保存済みの
+    # どの操作よりも後になるので、時計が戻っても、最新の操作が有効になる（設定、確認状態）。
     param(
         [Parameter(Mandatory = $true)][string]$Folder,
         [Parameter(Mandatory = $true)][string]$Extension,
@@ -105,9 +103,9 @@ function New-CWOperationId {
 }
 
 function Write-CWNewFile {
-    # Creates the file and writes its whole content; fails if the file already exists. While
-    # it writes, no one else can open the file, so a reader waits (Read-CWText) and, after a
-    # crash, finds the file incomplete.
+    # ファイルを作り、中身をすべて書く。ファイルが既にあれば失敗する。書いている間は誰も
+    # ファイルを開けないので、読む側は待つ（Read-CWText）。途中で止まった後は、書きかけの
+    # ファイルとして見つかる。
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text,
@@ -127,10 +125,11 @@ function Write-CWNewFile {
 }
 
 function Read-CWText {
-    # Reads a whole file and lets others read, write and delete it meanwhile. A writer that
-    # still has the file open makes the open fail with a sharing violation: try again until
-    # WaitMilliseconds have passed, then fail.
-    param([Parameter(Mandatory = $true)][string]$Path, [ValidateRange(0, 600000)][int]$WaitMilliseconds = 5000)
+    # ファイル全体を読む。読んでいる間も、他のプログラムの読み書きと削除を妨げない。書き手が
+    # まだファイルを開いているときや、ウイルス対策ソフトが新しいファイルを調べる間ロックして
+    # いるときは、共有違反で開けない。WaitMilliseconds が過ぎるまで開き直し、過ぎたら失敗にする。
+    # 調査はすぐに終わる。待つ時間より長くロックするプログラムは、待ち続けずに知らせる。
+    param([Parameter(Mandatory = $true)][string]$Path, [ValidateRange(0, 600000)][int]$WaitMilliseconds = 60000)
     $deadline = [DateTime]::UtcNow.AddMilliseconds($WaitMilliseconds)
     $stream = $null
     while ($null -eq $stream) {
@@ -146,13 +145,13 @@ function Read-CWText {
 }
 
 function ConvertFrom-CWJson {
-    # The same values on both engines: objects become dictionaries with case-sensitive keys,
-    # arrays become arrays, and text stays text. PowerShell 7 would otherwise turn date-like
-    # text into dates. Numbers are integers or fractions of engine-specific types: cast them
-    # where they are used. Test a key with ContainsKey, which both engines' dictionaries have.
-    # Invalid JSON throws ArgumentException.
+    # 両方のエンジンで同じ値にする。オブジェクトは、キーの大文字と小文字を区別する辞書に、配列は
+    # 配列に、文字列は文字列のままにする。そうしないと、PowerShell 7 は日付の形の文字列を日付に
+    # してしまう。数は、エンジンによって型の違う整数か小数になるので、使うところで型を変える。
+    # キーは、両方のエンジンの辞書にある ContainsKey で確かめる。最上位の一覧は、1件でも0件でも
+    # 一覧のまま。正しくない JSON は ArgumentException を投げる。
     param([Parameter(Mandatory = $true)][string]$Text)
-    if ($PSVersionTable.PSVersion.Major -ge 6) { return , (ConvertFrom-Json -InputObject $Text -AsHashtable -DateKind String -ErrorAction Stop) }
+    if ($PSVersionTable.PSVersion.Major -ge 6) { return , (ConvertFrom-Json -InputObject $Text -AsHashtable -DateKind String -NoEnumerate -ErrorAction Stop) }
     $serializer = New-Object Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
     $serializer.RecursionLimit = 1000
@@ -160,8 +159,8 @@ function ConvertFrom-CWJson {
 }
 
 function ConvertTo-CWJson {
-    # Compact JSON of dictionaries, arrays, strings, numbers and booleans. Saved data never
-    # holds other objects, so both engines write the same values.
+    # 辞書、配列、文字列、数、真偽値だけからなる、詰めた JSON。保存するデータにほかの
+    # オブジェクトは入らないので、両方のエンジンが同じ値を書く。
     param([Parameter(Mandatory = $true)][AllowNull()]$Value)
     if ($PSVersionTable.PSVersion.Major -ge 6) { return (ConvertTo-Json -InputObject $Value -Depth 100 -Compress) }
     $serializer = New-Object Web.Script.Serialization.JavaScriptSerializer
@@ -171,10 +170,10 @@ function ConvertTo-CWJson {
 }
 
 function Read-CWJsonFile {
-    # A saved file. One that is empty or not JSON was left incomplete by a writer that
-    # stopped (docs/design.md 4.2): the caller reports it and does not use it. After a power
-    # failure, Windows may show the unwritten part of a file as zero bytes.
-    param([Parameter(Mandatory = $true)][string]$Path, [ValidateRange(0, 600000)][int]$WaitMilliseconds = 5000)
+    # 保存したファイル。空のファイルや JSON でないファイルは、途中で止まった書き手が書きかけで
+    # 残したもの（docs/design.md 4.2）。呼び出し側は知らせて、使わない。停電の後は、書かれて
+    # いない部分を、Windows が0のバイトとして見せることがある。
+    param([Parameter(Mandatory = $true)][string]$Path, [ValidateRange(0, 600000)][int]$WaitMilliseconds = 60000)
     $text = Read-CWText -Path $Path -WaitMilliseconds $WaitMilliseconds
     if ([string]::IsNullOrWhiteSpace($text.Replace([string][char]0, ''))) { return [pscustomobject]@{ Path = $Path; Ok = $false; Value = $null; Reason = 'Empty' } }
     try { $value = ConvertFrom-CWJson -Text $text }
@@ -184,8 +183,8 @@ function Read-CWJsonFile {
 }
 
 function Open-CWLog {
-    # A run's progress log. It is created at the start and kept open until the run ends, so
-    # no other program can stop the writes; others may read it meanwhile.
+    # 収集の進行ログ。収集を始めるときに作り、終わるまで開いたままにするので、他のプログラムに
+    # 書き込みを止められない。その間も、他のプログラムは読める。
     param([Parameter(Mandatory = $true)][string]$Path)
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
     $stream = [IO.File]::Open($Path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::Read)

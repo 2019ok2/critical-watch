@@ -1,8 +1,8 @@
-#Requires -Version 5.1
-# A program that opens every new file under Root soon after it appears, as a virus scanner,
-# an indexer or a sync client does. It reads, shares reading and writing but not deleting,
-# and keeps each file open for HoldMilliseconds. Writes Ready once it is watching, runs until
-# Stop exists, then writes to Count how many files it opened.
+﻿#Requires -Version 5.1
+# ウイルス対策ソフト、索引作成、同期ソフトのように、Root の下に現れた新しいファイルを
+# すぐに開くプログラム。読み取りで開き、読み書きは共有するが削除は共有せず、各ファイルを
+# HoldMilliseconds の間開いておく。見張りを始めたら Ready を書き、Stop ができるまで動き、
+# 開いたファイルの数を Count に書く。
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Stop,
@@ -24,7 +24,7 @@ while (-not [IO.File]::Exists($Stop)) {
     $handle = $null
     $deadline = [DateTime]::UtcNow.AddMilliseconds(100)
     while ($null -eq $handle -and [DateTime]::UtcNow -lt $deadline) {
-        # The writer may still have the file open; a scanner keeps trying for a moment.
+        # 書き手がまだファイルを開いているかもしれない。ウイルス対策ソフトは少しの間、開き直し続ける。
         try { $handle = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) }
         catch [IO.IOException] { Start-Sleep -Milliseconds 5 }
     }

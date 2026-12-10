@@ -1,6 +1,6 @@
-#Requires -Version 5.1
-# Settings (docs/design.md 7.3): the defaults, saving and reading the latest settings, and the
-# checks that keep settings that break the rules from being used or saved.
+﻿#Requires -Version 5.1
+# 設定（docs/design.md 7.3）: 既定の設定、保存と最新の設定の読み取り、規則に合わない設定を
+# 使わず保存もしないための確かめ。
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'Assert.ps1')
@@ -17,112 +17,112 @@ function Get-CWTargetNames {
     return (@($Settings.Targets | ForEach-Object { $_.Name }) -join '|')
 }
 
-# The defaults are in force until the first save.
+# 最初に保存するまでは、既定の設定が有効。
 $data = New-CWTestFolder 'Settings'
 $read = Read-CWSettings -DataDirectory $data
-Assert-CWEqual $defaultPath $read.Path 'The defaults come from config\settings.json.'
-Assert-CWTrue ($null -eq $read.Id -and $null -eq $read.SavedBy) 'No one saved the defaults.'
+Assert-CWEqual $defaultPath $read.Path '既定の設定は config\settings.json から読む。'
+Assert-CWTrue ($null -eq $read.Id -and $null -eq $read.SavedBy) '既定の設定には、保存した人がいない。'
 $settings = $read.Settings
-Assert-CWEqual 'RHEL|Amazon Linux|MySQL' (Get-CWTargetNames $settings) 'The default products.'
-Assert-CWEqual 0 $settings.Targets[0].Sources.Length 'RHEL is looked for in every source.'
-Assert-CWEqual 'OracleMySQL' ($settings.Targets[2].Sources -join ',') 'MySQL is looked for in Oracle only.'
-Assert-CWEqual 'NVD,RedHat,AmazonLinux2023,OracleMySQL,CISAKEV' ($settings.Sources -join ',') 'Every source is used.'
-Assert-CWTrue ($settings.ScoreChange.Notify -is [bool] -and $settings.ScoreChange.Notify) 'Score changes are notified.'
-Assert-CWEqual 'Both' $settings.ScoreChange.Direction 'Changes both up and down are notified.'
-Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) 'The smallest difference is exactly 0.1 on both engines.'
-Assert-CWTrue ($settings.ScoreChange.NotifyNewScorer -is [bool] -and $settings.ScoreChange.NotifyNewScorer) 'A score from a new scorer is notified.'
-Assert-CWTrue ($settings.InitialLookbackDays -is [int] -and $settings.InitialLookbackDays -eq 1) 'The first collection looks back one day.'
+Assert-CWEqual 'RHEL|Amazon Linux|MySQL' (Get-CWTargetNames $settings) '既定の製品。'
+Assert-CWEqual 0 $settings.Targets[0].Sources.Length 'RHEL は、すべての取得元で探す。'
+Assert-CWEqual 'OracleMySQL' ($settings.Targets[2].Sources -join ',') 'MySQL は、Oracle だけで探す。'
+Assert-CWEqual 'NVD,RedHat,AmazonLinux2023,OracleMySQL,CISAKEV' ($settings.Sources -join ',') 'すべての取得元を使う。'
+Assert-CWTrue ($settings.ScoreChange.Notify -is [bool] -and $settings.ScoreChange.Notify) 'スコアの変化を通知する。'
+Assert-CWEqual 'Both' $settings.ScoreChange.Direction '上がる変化も下がる変化も通知する。'
+Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) '差の下限は、両方のエンジンでちょうど 0.1。'
+Assert-CWTrue ($settings.ScoreChange.NotifyNewScorer -is [bool] -and $settings.ScoreChange.NotifyNewScorer) '新しい採点者のスコアを通知する。'
+Assert-CWTrue ($settings.InitialLookbackDays -is [int] -and $settings.InitialLookbackDays -eq 1) '最初の収集は、1日さかのぼる。'
 
-# A save is in force from then on and says who saved it.
+# 保存した設定は、そこから有効になり、保存した人が記録される。
 $settings.ScoreChange.Direction = 'Up'
 $settings.ScoreChange.MinimumDifference = [decimal]0.5
 $settings.Targets = @($settings.Targets | Where-Object { $_.Name -ne 'MySQL' })
 $first = Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\first' -NowUtc $now
-Assert-CWTrue ($first.Id -cmatch '^20261209T030000000Z-[0-9a-f]{8}$') 'A save is named by its time.'
+Assert-CWTrue ($first.Id -cmatch '^20261209T030000000Z-[0-9a-f]{8}$') '保存したファイルの名前は、その時刻になる。'
 $read = Read-CWSettings -DataDirectory $data
-Assert-CWEqual $first.Id $read.Id 'The saved settings are in force.'
-Assert-CWEqual 'TEST\first' $read.SavedBy 'The settings say who saved them.'
-Assert-CWEqual 'Up' $read.Settings.ScoreChange.Direction 'A changed choice is kept.'
-Assert-CWTrue ($read.Settings.ScoreChange.MinimumDifference -eq 0.5) 'A changed number is kept.'
-Assert-CWEqual 'RHEL|Amazon Linux' (Get-CWTargetNames $read.Settings) 'A removed product stays removed.'
-Assert-CWEqual 'SavedBy,Settings' (@((ConvertFrom-CWJson -Text (Read-CWText -Path $first.Path)).Keys) -join ',') 'A saved file holds who saved it and the settings.'
+Assert-CWEqual $first.Id $read.Id '保存した設定が有効になる。'
+Assert-CWEqual 'TEST\first' $read.SavedBy '設定に、保存した人が記録される。'
+Assert-CWEqual 'Up' $read.Settings.ScoreChange.Direction '変えた選択が保たれる。'
+Assert-CWTrue ($read.Settings.ScoreChange.MinimumDifference -eq 0.5) '変えた数が保たれる。'
+Assert-CWEqual 'RHEL|Amazon Linux' (Get-CWTargetNames $read.Settings) '外した製品は、外れたまま。'
+Assert-CWEqual 'SavedBy,Settings' (@((ConvertFrom-CWJson -Text (Read-CWText -Path $first.Path)).Keys) -join ',') '保存したファイルは、保存した人と設定を持つ。'
 
-# The last save is in force even if the clock went back.
+# 時計が戻っても、最後の保存が有効。
 $settings.ScoreChange.Direction = 'Both'
 $second = Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\second' -NowUtc $now.AddHours(-1)
-Assert-CWTrue ([string]::CompareOrdinal($second.Id, $first.Id) -gt 0) 'A save comes after the last one even if the clock went back.'
-Assert-CWEqual 'TEST\second' (Read-CWSettings -DataDirectory $data).SavedBy 'The last save is in force.'
-Write-CWNewFile -Path (Join-Path $data 'settings\notes.json') -Text 'not settings'
-Assert-CWEqual 'TEST\second' (Read-CWSettings -DataDirectory $data).SavedBy 'Other files in the folder are not settings.'
+Assert-CWTrue ([string]::CompareOrdinal($second.Id, $first.Id) -gt 0) '時計が戻っても、保存は前の保存の後になる。'
+Assert-CWEqual 'TEST\second' (Read-CWSettings -DataDirectory $data).SavedBy '最後の保存が有効。'
+Write-CWNewFile -Path (Join-Path $data 'settings\notes.json') -Text '設定ではない'
+Assert-CWEqual 'TEST\second' (Read-CWSettings -DataDirectory $data).SavedBy 'フォルダーにあるほかのファイルは、設定ではない。'
 
-# Settings that break the rules are not saved.
+# 規則に合わない設定は保存しない。
 $settings.ScoreChange.MinimumDifference = [decimal]0.05
-$failure = Assert-CWThrows { Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\third' -NowUtc $now } 'Settings that break the rules are not saved.'
-Assert-CWTrue ($failure.Message.Contains('MinimumDifference')) ('The failure names the item: ' + $failure.Message)
+$failure = Assert-CWThrows { Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\third' -NowUtc $now } '規則に合わない設定は保存しない。'
+Assert-CWTrue ($failure.Message.Contains('MinimumDifference')) ('失敗は、項目の名前を示す: ' + $failure.Message)
 $settings.ScoreChange.MinimumDifference = [decimal]0.1
-[void](Assert-CWThrows { Save-CWSettings -DataDirectory $data -Settings $settings -By ' ' -NowUtc $now } 'Settings are not saved without who saves them.')
-Assert-CWEqual 2 (Get-CWStoredIds -Folder (Join-Path $data 'settings') -Extension '.json' -Pattern $script:CWOperationIdPattern).Length 'No file was made for them.'
+[void](Assert-CWThrows { Save-CWSettings -DataDirectory $data -Settings $settings -By ' ' -NowUtc $now } '保存する人が無ければ、設定は保存しない。')
+Assert-CWEqual 2 (Get-CWStoredIds -Folder (Join-Path $data 'settings') -Extension '.json' -Pattern $script:CWOperationIdPattern).Length 'そのためのファイルは作られない。'
 
-# Latest settings that cannot be read stop the reader: neither older settings nor the defaults
-# are used instead. A new save puts settings in force again.
+# 最新の設定が読めなければ、読み取りは止まる。前の設定も既定の設定も、代わりには使わない。
+# 新しく保存すれば、また設定が有効になる。
 $data = New-CWTestFolder 'SettingsCut'
 [void](Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\good' -NowUtc $now)
 Write-CWNewFile -Path (Join-Path $data 'settings\20261209T060000000Z-00000000.json') -Text '{"SavedBy":"TEST\\cut","Settings":{'
-$failure = Assert-CWThrows { Read-CWSettings -DataDirectory $data } 'Settings that cannot be read stop the reader.'
-Assert-CWTrue ($failure.Message.Contains('20261209T060000000Z-00000000.json') -and $failure.Message.Contains('InvalidJson')) ('The failure names the file and why: ' + $failure.Message)
+$failure = Assert-CWThrows { Read-CWSettings -DataDirectory $data } '読めない設定では、読み取りが止まる。'
+Assert-CWTrue ($failure.Message.Contains('20261209T060000000Z-00000000.json') -and $failure.Message.Contains('InvalidJson')) ('失敗は、ファイルと理由を示す: ' + $failure.Message)
 $again = Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\again' -NowUtc $now
-Assert-CWTrue ($again.Id -cmatch '^20261209T060000001Z-') 'The new save comes after the file that cannot be read.'
-Assert-CWEqual 'TEST\again' (Read-CWSettings -DataDirectory $data).SavedBy 'The new save is in force.'
+Assert-CWTrue ($again.Id -cmatch '^20261209T060000001Z-') '新しい保存は、読めないファイルの後になる。'
+Assert-CWEqual 'TEST\again' (Read-CWSettings -DataDirectory $data).SavedBy '新しい保存が有効になる。'
 
 $data = New-CWTestFolder 'SettingsWrong'
 [void](Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\good' -NowUtc $now)
 Write-CWNewFile -Path (Join-Path $data 'settings\20261209T060000000Z-00000000.json') -Text (Read-CWText -Path $first.Path).Replace('"Up"', '"Down"')
-$failure = Assert-CWThrows { Read-CWSettings -DataDirectory $data } 'Settings that break the rules stop the reader.'
-Assert-CWTrue ($failure.Message.Contains('20261209T060000000Z-00000000.json') -and $failure.Message.Contains('Both or Up')) ('The failure names the file and the item: ' + $failure.Message)
+$failure = Assert-CWThrows { Read-CWSettings -DataDirectory $data } '規則に合わない設定では、読み取りが止まる。'
+Assert-CWTrue ($failure.Message.Contains('20261209T060000000Z-00000000.json') -and $failure.Message.Contains('Both か Up ではありません')) ('失敗は、ファイルと項目を示す: ' + $failure.Message)
 
 $brokenDefault = Join-Path (New-CWTestFolder 'SettingsDefault') 'settings.json'
 Write-CWNewFile -Path $brokenDefault -Text ''
-$failure = Assert-CWThrows { Read-CWSettings -DataDirectory (New-CWTestFolder 'SettingsNone') -DefaultPath $brokenDefault } 'Defaults that cannot be read stop the reader.'
-Assert-CWTrue ($failure.Message.Contains('Empty')) ('The failure says why: ' + $failure.Message)
+$failure = Assert-CWThrows { Read-CWSettings -DataDirectory (New-CWTestFolder 'SettingsNone') -DefaultPath $brokenDefault } '既定の設定が読めなければ、読み取りが止まる。'
+Assert-CWTrue ($failure.Message.Contains('Empty')) ('失敗は理由を示す: ' + $failure.Message)
 
-# Each rule. The settings go through JSON, as files and the screen give them.
+# 規則ごとに確かめる。設定は、ファイルや画面から来るときと同じく、JSON を通す。
 $defaultText = Read-CWText -Path $defaultPath
 function Assert-CWRejected {
     param([Parameter(Mandatory = $true)][scriptblock]$Change, [Parameter(Mandatory = $true)][string]$Reason)
     $value = ConvertFrom-CWJson -Text $defaultText
     & $Change $value
     $value = ConvertFrom-CWJson -Text (ConvertTo-CWJson $value)
-    $failure = Assert-CWThrows { ConvertTo-CWSettings -Value $value -Label 'case' } ('Settings are rejected: ' + $Reason)
-    Assert-CWTrue ($failure.Message.StartsWith('case: ') -and $failure.Message.Contains($Reason)) ('The failure gives the reason "' + $Reason + '": ' + $failure.Message)
+    $failure = Assert-CWThrows { ConvertTo-CWSettings -Value $value -Label '試す設定' } ('設定が拒まれる: ' + $Reason)
+    Assert-CWTrue ($failure.Message.StartsWith('試す設定: ') -and $failure.Message.Contains($Reason)) ('失敗は理由「' + $Reason + '」を示す: ' + $failure.Message)
 }
-Assert-CWRejected { param($s) $s['Extra'] = 1 } 'unknown item: Extra'
-Assert-CWRejected { param($s) [void]$s.Remove('Sources') } 'missing Sources'
-Assert-CWRejected { param($s) $s['Targets'] = @() } 'at least one product'
-Assert-CWRejected { param($s) $s['Targets'][1]['Name'] = 'rhel' } 'repeats rhel'
-Assert-CWRejected { param($s) $s['Targets'][0]['Name'] = ' ' } 'Targets[0].Name must be text'
-Assert-CWRejected { param($s) $s['Targets'][0]['Extra'] = 1 } 'Targets[0] has an unknown item: Extra'
-Assert-CWRejected { param($s) $s['Targets'][0]['Sources'] = @('Nvd') } 'unknown source: Nvd'
-Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = @('(') } 'invalid regular expression ('
-Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = @() } 'at least one pattern'
-Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = '^RHEL' } 'Targets[0].Patterns must be a list'
-Assert-CWRejected { param($s) $s['Sources'] = @() } 'at least one source'
-Assert-CWRejected { param($s) $s['Sources'] = @('NVD', 'NVD') } 'names NVD twice'
-Assert-CWRejected { param($s) $s['ScoreChange']['Direction'] = 'both' } 'Both or Up'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 0.05 } 'steps of 0.1'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 0 } 'from 0.1 to 10'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 10.5 } 'from 0.1 to 10'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = '0.1' } 'must be a number'
-Assert-CWRejected { param($s) $s['ScoreChange']['Notify'] = 'true' } 'true or false'
-Assert-CWRejected { param($s) $s['ScoreChange']['Extra'] = $true } 'ScoreChange has an unknown item: Extra'
-Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 0 } 'from 1 to 365'
-Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 366 } 'from 1 to 365'
-Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 1.5 } 'from 1 to 365'
-$failure = Assert-CWThrows { ConvertTo-CWSettings -Value (ConvertFrom-CWJson -Text $defaultText.Replace('"Targets"', '"targets"')) -Label 'case' } 'Names are case-sensitive.'
-Assert-CWTrue ($failure.Message.Contains('unknown item: targets')) ('The failure names the item: ' + $failure.Message)
+Assert-CWRejected { param($s) $s['Extra'] = 1 } '知らない項目があります: Extra'
+Assert-CWRejected { param($s) [void]$s.Remove('Sources') } '項目がありません: Sources'
+Assert-CWRejected { param($s) $s['Targets'] = @() } '製品が1つもありません'
+Assert-CWRejected { param($s) $s['Targets'][1]['Name'] = 'rhel' } '重なっています: rhel'
+Assert-CWRejected { param($s) $s['Targets'][0]['Name'] = ' ' } 'Targets[0].Name が文字列でないか、空です'
+Assert-CWRejected { param($s) $s['Targets'][0]['Extra'] = 1 } 'Targets[0] に知らない項目があります: Extra'
+Assert-CWRejected { param($s) $s['Targets'][0]['Sources'] = @('Nvd') } '知らない取得元があります: Nvd'
+Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = @('(') } '正しくない正規表現があります: ('
+Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = @() } 'パターンが1つもありません'
+Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = '^RHEL' } 'Targets[0].Patterns が一覧ではありません'
+Assert-CWRejected { param($s) $s['Sources'] = @() } '取得元が1つもありません'
+Assert-CWRejected { param($s) $s['Sources'] = @('NVD', 'NVD') } 'に NVD が2回あります'
+Assert-CWRejected { param($s) $s['ScoreChange']['Direction'] = 'both' } 'Both か Up ではありません'
+Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 0.05 } '0.1 刻み'
+Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 0 } '0.1 から 10 まで'
+Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 10.5 } '0.1 から 10 まで'
+Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = '0.1' } 'が数ではありません'
+Assert-CWRejected { param($s) $s['ScoreChange']['Notify'] = 'true' } 'true か false ではありません'
+Assert-CWRejected { param($s) $s['ScoreChange']['Extra'] = $true } 'ScoreChange に知らない項目があります: Extra'
+Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 0 } '1 から 365 までの整数ではありません'
+Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 366 } '1 から 365 までの整数ではありません'
+Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 1.5 } '1 から 365 までの整数ではありません'
+$failure = Assert-CWThrows { ConvertTo-CWSettings -Value (ConvertFrom-CWJson -Text $defaultText.Replace('"Targets"', '"targets"')) -Label '試す設定' } '名前は大文字と小文字を区別する。'
+Assert-CWTrue ($failure.Message.Contains('知らない項目があります: targets')) ('失敗は、項目の名前を示す: ' + $failure.Message)
 $rangeEnds = ConvertFrom-CWJson -Text $defaultText.Replace('"MinimumDifference": 0.1', '"MinimumDifference": 10').Replace('"InitialLookbackDays": 1', '"InitialLookbackDays": 365')
-$ends = ConvertTo-CWSettings -Value $rangeEnds -Label 'case'
-Assert-CWTrue ($ends.ScoreChange.MinimumDifference -eq 10 -and $ends.InitialLookbackDays -eq 365) 'The ends of the ranges are allowed.'
+$ends = ConvertTo-CWSettings -Value $rangeEnds -Label '試す設定'
+Assert-CWTrue ($ends.ScoreChange.MinimumDifference -eq 10 -and $ends.InitialLookbackDays -eq 365) '範囲の両端の値は認める。'
 
-Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')) -join [Environment]::NewLine) 'The settings keep the source rules.'
+Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')) -join [Environment]::NewLine) '設定の部品は、ソースの規則を守る。'
 
-Write-Output ('PASS Test-Settings on PowerShell ' + $PSVersionTable.PSVersion)
+Write-Output ('合格 Test-Settings（PowerShell ' + $PSVersionTable.PSVersion + '）')

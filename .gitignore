@@ -1,17 +1,14 @@
-# Collected data and review decisions of each installation
+# 今の版（旧実装）が、使った PC に作った収集データと確認状態の記録
 data/
 
-# Environment diagnostics contain the computer and account name
+# 今の版の環境診断の結果。PC 名とアカウント名を含む
 environment-report.json
 
-# Temporary files from atomic writes
-*.tmp
+# 公開元から保存した応答と、試験の結果。大きいので Git に入れない
+output/
 
-# Past records kept locally, not published
+# 手元に残した過去の記録。公開しない
 _archive/
 
-# Local notification settings; replaces config/notify.json and survives git pull
-config/notify.local.json
-
-# Each person's editor settings; not part of Critical Watch
+# 各自のエディターの設定。Critical Watch の一部ではない
 .vscode/
