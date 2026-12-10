@@ -25,7 +25,7 @@ function Get-Without {
     # Drop が選んだ項目を除いた項目。パイプラインは使わない。Windows PowerShell 5.1 では、
     # その出力がオブジェクトに包まれ、JSON に書けなくなるため。
     param([object[]]$Items, [scriptblock]$Drop)
-    $kept = New-Object 'Collections.Generic.List[object]'
+    $kept = [Collections.Generic.List[object]]::new()
     foreach ($item in $Items) { if (-not (& $Drop $item)) { $kept.Add($item) } }
     return , $kept.ToArray()
 }
@@ -256,6 +256,31 @@ $a = Invoke-Step $ready (New-Observed @{ NVD = @{ 'CVE-2026-0021' = (New-Obs 9.8
 $noRedHat = New-TestSettings { param($d) $d['Sources'] = Get-Without $d['Sources'] { param($t) $t -ceq 'RedHat' } }
 $b = Invoke-Step $a.State (New-Observed @{ NVD = @{ 'CVE-2026-0021' = (New-Obs 9.8) } }) 8 -With $noRedHat
 Assert-CWEqual 0 @($b.Events).Count '取得元を外しても、出来事は作らない。'
+
+# 22. 判定の前に外す記録は、判定しても残さない記録だけ。スコア、深刻度、KEV の境目ごとに、
+# 「重大か高になり得る」が、判定の「重大か高」と一致する。
+$cases = [ordered]@{
+    'スコア 6.9' = (New-Obs 6.9); 'スコア 7.0' = (New-Obs 7.0); 'スコア 8.9' = (New-Obs 8.9); 'スコア 9.0' = (New-Obs 9.0)
+    '深刻度 Low' = (New-Obs -Rating 'Low'); '深刻度 Moderate' = (New-Obs -Rating 'Moderate'); '深刻度 Medium' = (New-Obs -Rating 'Medium')
+    '深刻度 High' = (New-Obs -Rating 'High'); '深刻度 Important' = (New-Obs -Rating 'Important'); '深刻度 Critical' = (New-Obs -Rating 'Critical')
+    '知らない深刻度' = (New-Obs -Rating 'Severe'); 'KEV' = (New-Obs -Kev '2026-12-01'); '行だけ' = (New-Obs -Rows @((New-Row $rhelCpe 'Affected')))
+}
+foreach ($name in $cases.Keys) {
+    $sources = (ConvertFrom-CWJson -Text (ConvertTo-CWJson ([ordered]@{ NVD = [ordered]@{ Content = $cases[$name]; FirstSeen = (Get-RunId 7); LastChecked = (Get-RunId 7); RowsChecked = (Get-RunId 7) } })))
+    $judged = Get-CWRecordJudgment -Sources $sources -Settings $settings
+    Assert-CWEqual ($judged.Critical -or $judged.High) (Test-CWMayBeKept $sources) ('重大か高になり得るかが、判定と一致する: ' + $name)
+}
+$rows = @((New-Row $rhelCpe 'Affected'))
+$a = Invoke-Step $ready (New-Observed @{ NVD = @{
+            'CVE-2026-0221' = (New-Obs 6.9 -Rows $rows); 'CVE-2026-0222' = (New-Obs 7.0 -Rows $rows); 'CVE-2026-0223' = (New-Obs -Rating 'Moderate' -Rows $rows)
+            'CVE-2026-0224' = (New-Obs -Rating 'Important' -Rows $rows); 'CVE-2026-0225' = (New-Obs -Rows $rows)
+        } }) 7
+Assert-CWEqual 'CVE-2026-0222,CVE-2026-0224' ((Get-CWSortedKeys $a.State.Records) -join ',') '監視製品の記録のうち、7.0 以上か Important のものだけを残す。'
+Assert-CWEqual 0 @($a.Events).Count '高だけの記録では、出来事を作らない。'
+# 残さなかった記録が後で重大になれば、初めて知るものとして、そのときの行と一緒に知らせる。
+$b = Invoke-Step $a.State (New-Observed @{ NVD = @{ 'CVE-2026-0225' = (New-Obs 9.8 -Rows $rows) } }) 8
+Assert-CWEqual 'CVE-2026-0225' ((@($b.Events) | ForEach-Object { $_.Key }) -join ',') '残さなかった記録も、重大になれば知らせる。'
+Assert-CWEqual 'Affected' $b.Events[0].Now.Relations['RHEL'].Value '知らせるときに、製品との関係が付く。'
 
 Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Judge.ps1')) -join [Environment]::NewLine) '判定の部品は、ソースの規則を守る。'
 

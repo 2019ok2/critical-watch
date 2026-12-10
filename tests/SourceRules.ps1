@@ -19,7 +19,7 @@ function Get-CWRuleViolations {
     $parseErrors = $null
     $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$parseErrors)
     if ($parseErrors.Count -gt 0) { throw ('構文として読めません: ' + $Path + ': ' + $parseErrors[0].Message) }
-    $found = New-Object 'Collections.Generic.List[string]'
+    $found = [Collections.Generic.List[string]]::new()
     $report = {
         param($Node, [string]$Rule)
         $found.Add(('{0}:{1} {2}: {3}' -f [IO.Path]::GetFileName($Path), $Node.Extent.StartLineNumber, $Rule, $Node.Extent.Text.Split("`n")[0].Trim()))
@@ -78,7 +78,7 @@ function Get-CWTextRuleViolations {
     # 文字コードで読むので、日本語を含むファイルには BOM が要る。
     param([Parameter(Mandatory = $true)][string]$Path, [switch]$Test)
     $name = [IO.Path]::GetFileName($Path)
-    $found = New-Object 'Collections.Generic.List[string]'
+    $found = [Collections.Generic.List[string]]::new()
     $bytes = [IO.File]::ReadAllBytes($Path)
     $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
     if (-not $hasBom) {
@@ -101,7 +101,7 @@ function Get-CWTextRuleViolations {
         }
     }
     # 人が読む文の置き場所: 例外の文、出力の文、テストの確かめの文。
-    $places = New-Object 'Collections.Generic.List[object]'
+    $places = [Collections.Generic.List[object]]::new()
     foreach ($throw in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.ThrowStatementAst] }, $true)) {
         if ($null -ne $throw.Pipeline) { $places.Add($throw.Pipeline) }
     }

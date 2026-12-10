@@ -54,7 +54,7 @@ function Get-CWSourceLabel([string]$Source) {
 
 function Get-CWSourceLabels {
     param([AllowNull()]$Sources)
-    $labels = New-Object 'Collections.Generic.List[string]'
+    $labels = [Collections.Generic.List[string]]::new()
     foreach ($source in (Get-CWItems $Sources)) { $labels.Add((Get-CWSourceLabel ([string]$source))) }
     return ($labels.ToArray() -join '、')
 }
@@ -124,7 +124,7 @@ function Format-CWLevelChange {
     }
     $from = 'スコアなし'
     if ($Before.Count -gt 0) {
-        $parts = New-Object 'Collections.Generic.List[string]'
+        $parts = [Collections.Generic.List[string]]::new()
         foreach ($item in $Before) { $parts.Add((Format-CWBasisItem $item)) }
         $from = $parts.ToArray() -join '・'
     }
@@ -159,7 +159,7 @@ function Format-CWRelationRows {
     for ($i = 0; $i -lt $shown; $i++) {
         $row = $Rows[$i]
         $source = [string]$row['Source']
-        if (-not $bySource.Contains($source)) { $bySource[$source] = New-Object 'Collections.Generic.List[string]' }
+        if (-not $bySource.Contains($source)) { $bySource[$source] = [Collections.Generic.List[string]]::new() }
         $text = [string]$row['Name']
         if ($row['Scope']) { $text += '（' + [string]$row['Scope'] + '）' }
         $status = [string]$row['Status']
@@ -167,7 +167,7 @@ function Format-CWRelationRows {
         else { $text += 'は「' + $status + '」' }
         $bySource[$source].Add($text)
     }
-    $groups = New-Object 'Collections.Generic.List[string]'
+    $groups = [Collections.Generic.List[string]]::new()
     foreach ($source in $bySource.Keys) { $groups.Add((Get-CWSourceLabel $source) + ' の記載: ' + ($bySource[$source].ToArray() -join '、')) }
     $text = $groups.ToArray() -join '。'
     if ($Rows.Count -gt $shown) { $text += '、ほか ' + ($Rows.Count - $shown) + '行' }
@@ -192,7 +192,7 @@ function Format-CWRelation {
         if ($others.Count -gt 1) { $listed += ' ほか' + ($others.Count - 1) + '件' }
         return $Product.Name + ': 監視製品との関係を示す記載なし（記載: ' + $listed + '）'
     }
-    $notes = New-Object 'Collections.Generic.List[string]'
+    $notes = [Collections.Generic.List[string]]::new()
     $text = '関係あり'
     switch ($value) {
         'Affected' { $notes.Add('影響を確認') }
@@ -214,7 +214,7 @@ function Format-CWReasonLine {
     param([Parameter(Mandatory = $true)]$Reason, [Parameter(Mandatory = $true)]$Now, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
     $label = $script:CWReasonLabels[[string]$Reason.Name]
     $products = (Get-CWItems $Reason['Products'])
-    $parts = New-Object 'Collections.Generic.List[string]'
+    $parts = [Collections.Generic.List[string]]::new()
     switch ([string]$Reason.Name) {
         { $_ -ceq 'New' -or $_ -ceq 'FirstSeen' } {
             if (-not $Reason['Published']) { return $null }
@@ -272,7 +272,7 @@ function Get-CWLinkText {
     # 記録を持つ取得元ごとの、その記録へのリンク。決まった形の URL で作る（5.8）。
     param([Parameter(Mandatory = $true)][string]$Key, [AllowNull()]$Links)
     $isCve = $Key -cmatch '^CVE-[0-9]{4}-[0-9]{4,}$'
-    $parts = New-Object 'Collections.Generic.List[string]'
+    $parts = [Collections.Generic.List[string]]::new()
     if ($null -eq $Links) { return '' }
     foreach ($source in $script:CWLinkOrder) {
         if (-not (Test-CWKey $Links $source)) { continue }
@@ -330,12 +330,12 @@ function New-CWEventMessage {
         [Collections.IDictionary]$Queries = @{}, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
     )
     $now = $Event.Now
-    $labels = New-Object 'Collections.Generic.List[string]'
+    $labels = [Collections.Generic.List[string]]::new()
     foreach ($reason in (Get-CWItems $Event.Reasons)) { $labels.Add($script:CWReasonLabels[[string]$reason.Name]) }
     $query = $null
     if (Test-CWKey $Queries $Event.Key) { $query = [string]$Queries[$Event.Key] }
     foreach ($withDescription in @($true, $false)) {
-        $body = New-Object 'Collections.Generic.List[object]'
+        $body = [Collections.Generic.List[object]]::new()
         $color = 'Attention'
         if ([string]$Event.Kind -ceq 'Ended') { $color = $null }
         $body.Add((New-CWCardLine -Text (($labels.ToArray() -join '・') + '  ' + $Event.Key) -Bold -Size 'Large' -Color $color))
@@ -343,7 +343,7 @@ function New-CWEventMessage {
             $line = Format-CWReasonLine -Reason $reason -Now $now -Zone $Zone
             if ($line) { $body.Add((New-CWCardLine -Text $line)) }
         }
-        $basis = New-Object 'Collections.Generic.List[string]'
+        $basis = [Collections.Generic.List[string]]::new()
         foreach ($item in (Get-CWItems $now.Basis)) { $basis.Add((Format-CWBasisItem $item)) }
         if ($basis.Count -gt 0) { $body.Add((New-CWCardLine -Text ($basis.ToArray() -join '・'))) }
         else { $body.Add((New-CWCardLine -Text ('今の値: ' + (Format-CWLevel $now)))) }
@@ -364,7 +364,7 @@ function New-CWEventMessage {
 
 function Get-CWStartItemLine {
     param([Parameter(Mandatory = $true)]$Item)
-    $parts = New-Object 'Collections.Generic.List[string]'
+    $parts = [Collections.Generic.List[string]]::new()
     $score = Get-CWBestScore $Item.Now
     $rating = Get-CWBestRating $Item.Now
     if ($null -ne $score) { $parts.Add('CVSS ' + (Format-CWScoreValue $score.Score)) }
@@ -388,14 +388,14 @@ function New-CWStartMessage {
     )
     if ($Start.First) { $scope = '初めての収集で' }
     else {
-        $scopes = New-Object 'Collections.Generic.List[string]'
+        $scopes = [Collections.Generic.List[string]]::new()
         if ((Get-CWItems $Start.Sources).Count -gt 0) { $scopes.Add((Get-CWSourceLabels $Start.Sources) + ' を使い始めた') }
         if ((Get-CWItems $Start.Products).Count -gt 0) { $scopes.Add(((Get-CWItems $Start.Products) -join '、') + ' を加えた') }
         $scope = ($scopes.ToArray() -join '。') + '。'
     }
     $headline = '監視の開始  ' + $scope + '重大 ' + $Start.Count + '件（うち KEV ' + $Start.KevCount + '件）'
-    $checked = New-Object 'Collections.Generic.List[string]'
-    $unchecked = New-Object 'Collections.Generic.List[string]'
+    $checked = [Collections.Generic.List[string]]::new()
+    $unchecked = [Collections.Generic.List[string]]::new()
     foreach ($entry in $Coverage) {
         $label = Get-CWSourceLabel ([string]$entry.Source)
         if (-not $entry['Read']) { $unchecked.Add($label + ' は取得できず'); continue }
@@ -409,7 +409,7 @@ function New-CWStartMessage {
     $items = (Get-CWItems $Start.Items)
     $build = {
         param([int]$Shown)
-        $body = New-Object 'Collections.Generic.List[object]'
+        $body = [Collections.Generic.List[object]]::new()
         $body.Add((New-CWCardLine -Text $headline -Bold -Size 'Large' -Color 'Attention'))
         if ($Coverage.Count -gt 0) {
             $checkedText = 'なし'
@@ -454,7 +454,7 @@ function New-CWProblemMessage {
     if ($script:CWTeamsProblemTypes -cnotcontains $type) { throw ('Teams には ' + $type + ' を知らせません（docs/design.md 5.8）。') }
     $subject = Get-CWProblemSubject $Problem
     $since = Format-CWShownTime -Time $Problem.Since -Zone $Zone
-    $body = New-Object 'Collections.Generic.List[object]'
+    $body = [Collections.Generic.List[object]]::new()
     if ([string]$Problem.State -ceq 'Raised') {
         $body.Add((New-CWCardLine -Text ('発生  ' + $script:CWProblemLabels[$type] + ': ' + $subject) -Bold -Size 'Large' -Color 'Warning'))
         $line = $since + ' から。'
@@ -483,19 +483,19 @@ function New-CWReportMessage {
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $scheduled = ConvertTo-CWShownTime -Time $Report.Scheduled -Zone $Zone
-    $body = New-Object 'Collections.Generic.List[object]'
+    $body = [Collections.Generic.List[object]]::new()
     $headline = '定期報告  ' + $scheduled.ToString('yyyy-MM-dd', $script:CWShownInvariant) + '（' + $script:CWWeekdayLabels[[int]$scheduled.DayOfWeek] + '）' + $scheduled.ToString('HH:mm', $script:CWShownInvariant) + ' の予定'
     $body.Add((New-CWCardLine -Text $headline -Bold -Size 'Large'))
     if ($Report.Late) {
         $body.Add((New-CWCardLine -Text ($scheduled.ToString('HH:mm', $script:CWShownInvariant) + ' の予定の収集が無く、' + (Format-CWShownTime -Time $Report.RunId -Zone $Zone -Format 'HH:mm') + ' の収集で作った')))
     }
     $sources = (Get-CWItems $Report.Sources)
-    $failed = New-Object 'Collections.Generic.List[object]'
+    $failed = [Collections.Generic.List[object]]::new()
     foreach ($entry in $sources) { if ($entry.FailedSince) { $failed.Add($entry) } }
     $reasons = (Get-CWItems $Report.EventReasons)
     if ($failed.Count -eq 0) { $summary = '使っている' + $sources.Count + 'つの取得元をすべて確かめた。通知の対象の更新は' + $reasons.Count + '件' }
     else {
-        $names = New-Object 'Collections.Generic.List[string]'
+        $names = [Collections.Generic.List[string]]::new()
         foreach ($entry in $failed) { $names.Add((Get-CWSourceLabel ([string]$entry.Source))) }
         $summary = ($sources.Count - $failed.Count).ToString() + 'つの取得元を確かめた。確かめた範囲で更新は' + $reasons.Count + '件。' + ($names.ToArray() -join '、') + ' は取得できず'
     }
@@ -503,7 +503,7 @@ function New-CWReportMessage {
     $from = '監視の開始から'
     if ($Report.PreviousScheduled) { $from = (Format-CWShownTime -Time $Report.PreviousScheduled -Zone $Zone) + ' の報告から' }
     $body.Add((New-CWCardLine -Text ('期間: ' + $from + '。収集 ' + $Report.Runs + '回。確認を終えた時刻 ' + (Format-CWShownTime -Time $Report.FinishedAt -Zone $Zone))))
-    $counts = New-Object 'Collections.Generic.List[string]'
+    $counts = [Collections.Generic.List[string]]::new()
     foreach ($name in $script:CWReasonOrder) {
         $count = @($reasons | Where-Object { $_ -ceq $name }).Count
         if ($count -gt 0) { $counts.Add($script:CWReasonLabels[$name] + ' ' + $count) }
@@ -511,7 +511,7 @@ function New-CWReportMessage {
     $eventsText = '出来事: ' + $reasons.Count + '件'
     if ($counts.Count -gt 0) { $eventsText += '（' + ($counts.ToArray() -join '、') + '）' }
     $body.Add((New-CWCardLine -Text ($eventsText + '。未確認 ' + $Report.Unreviewed + '件')))
-    $times = New-Object 'Collections.Generic.List[string]'
+    $times = [Collections.Generic.List[string]]::new()
     foreach ($entry in $sources) {
         $when = 'なし'
         if ($entry.LastSuccess) {
@@ -525,7 +525,7 @@ function New-CWReportMessage {
     $body.Add((New-CWCardLine -Text ('最後に成功した時刻: ' + ($times.ToArray() -join '、'))))
     $unchecked = 'なし'
     if ($failed.Count -gt 0) {
-        $parts = New-Object 'Collections.Generic.List[string]'
+        $parts = [Collections.Generic.List[string]]::new()
         foreach ($entry in $failed) { $parts.Add((Get-CWSourceLabel ([string]$entry.Source)) + ' は ' + (Format-CWShownTime -Time $entry.FailedSince -Zone $Zone) + ' から取得できず') }
         $unchecked = $parts.ToArray() -join '、'
     }
@@ -536,7 +536,7 @@ function New-CWReportMessage {
     $open = 'なし'
     $problems = (Get-CWItems $Report.Problems)
     if ($problems.Count -gt 0) {
-        $parts = New-Object 'Collections.Generic.List[string]'
+        $parts = [Collections.Generic.List[string]]::new()
         foreach ($problem in $problems) { $parts.Add($script:CWProblemLabels[[string]$problem.Type] + ': ' + (Get-CWProblemSubject $problem) + '（' + (Format-CWShownTime -Time $problem.Since -Zone $Zone) + ' から）') }
         $open = $parts.ToArray() -join '、'
     }
@@ -550,7 +550,7 @@ function New-CWReportMessage {
 
 function Get-CWToastEventLine {
     param([Parameter(Mandatory = $true)]$Event)
-    $labels = New-Object 'Collections.Generic.List[string]'
+    $labels = [Collections.Generic.List[string]]::new()
     $level = Format-CWShortLevel $Event.Now
     foreach ($reason in (Get-CWItems $Event.Reasons)) {
         $labels.Add($script:CWReasonLabels[[string]$reason.Name])
@@ -566,7 +566,7 @@ function New-CWRunToast {
     # 1回の収集の記録についての Windows 通知（5.8）: タイトルに件数、続けて Teams と同じ順で
     # 先頭の2件。その回に記録について知らせることが無ければ $null。
     param([AllowEmptyCollection()][object[]]$Events = @(), $Start)
-    $entries = New-Object 'Collections.Generic.List[string]'
+    $entries = [Collections.Generic.List[string]]::new()
     if ($Events.Count -gt 0) {
         if ($null -ne $Start) { $entries.Add('監視の開始 重大 ' + $Start.Count + '件（うち KEV ' + $Start.KevCount + '件）') }
         $kev = 0
@@ -581,7 +581,7 @@ function New-CWRunToast {
         foreach ($item in (Get-CWItems $Start.Items)) { $entries.Add((Get-CWStartItemLine $item)) }
     }
     else { return $null }
-    $lines = New-Object 'Collections.Generic.List[string]'
+    $lines = [Collections.Generic.List[string]]::new()
     for ($i = 0; $i -lt [Math]::Min(2, $entries.Count); $i++) { $lines.Add($entries[$i]) }
     if ($entries.Count -gt 2) { $lines[1] = $lines[1] + ' ほか' + ($entries.Count - 2) + '件' }
     return [ordered]@{ Title = $title; Lines = $lines.ToArray() }

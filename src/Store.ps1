@@ -58,7 +58,7 @@ function Get-CWStoredIds {
         [Parameter(Mandatory = $true)][string]$Extension,
         [Parameter(Mandatory = $true)][string]$Pattern
     )
-    $ids = New-Object 'Collections.Generic.List[string]'
+    $ids = [Collections.Generic.List[string]]::new()
     if ([IO.Directory]::Exists($Folder)) {
         foreach ($path in [IO.Directory]::GetFiles($Folder)) {
             $name = [IO.Path]::GetFileName($path)
@@ -95,7 +95,7 @@ function New-CWOperationId {
     $ids = Get-CWStoredIds -Folder $Folder -Extension $Extension -Pattern $script:CWOperationIdPattern
     $latest = $null
     if ($ids.Length -gt 0) { $latest = $ids[$ids.Length - 1] }
-    $bytes = New-Object byte[] 4
+    $bytes = [byte[]]::new(4)
     $random = [Security.Cryptography.RandomNumberGenerator]::Create()
     try { $random.GetBytes($bytes) }
     finally { $random.Dispose() }

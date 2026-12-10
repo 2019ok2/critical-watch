@@ -62,7 +62,7 @@ function Get-CardLines {
     $attachment = $value['attachments'][0]
     Assert-CWEqual 'application/vnd.microsoft.card.adaptive' $attachment['contentType'] 'カードは Adaptive Card。'
     Assert-CWEqual '1.4' $attachment['content']['version'] '今の版が送るのと同じ、版 1.4。'
-    $lines = New-Object 'Collections.Generic.List[string]'
+    $lines = [Collections.Generic.List[string]]::new()
     foreach ($block in $attachment['content']['body']) {
         if ($block['type'] -ceq 'RichTextBlock') { $lines.Add([string]$block['inlines'][0]['text']) }
         else { $lines.Add('LINKS ' + [string]$block['text']) }
@@ -292,10 +292,10 @@ $records.NVD['CVE-2026-50005'] = (New-Obs 8.9)
 $records.RedHat['CVE-2026-50005'] = (New-Obs -Rating 'Important')
 for ($i = 10; $i -lt 35; $i++) { $records.NVD[('CVE-2026-500{0:00}' -f $i)] = (New-Obs 9.1) }
 $run = Invoke-Step $ready (New-Observed $records) (Get-RunId 10)
-$expected = New-Object 'Collections.Generic.List[string]'
+$expected = [Collections.Generic.List[string]]::new()
 foreach ($key in @('CVE-2026-50001', 'CVE-2026-50002', 'CVE-2026-50003', 'CVE-2026-50004')) { $expected.Add($key) }
 for ($i = 10; $i -lt 35; $i++) { $expected.Add(('CVE-2026-500{0:00}' -f $i)) }
-$headlines = New-Object 'Collections.Generic.List[string]'
+$headlines = [Collections.Generic.List[string]]::new()
 foreach ($event in $run.Events) {
     $lines = Get-CardLines (New-CWEventMessage -Event $event -Settings $settings -Zone $tokyo)
     $headlines.Add(($lines[0] -split '  ')[1])

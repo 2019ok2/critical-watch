@@ -21,6 +21,8 @@ while (-not [IO.File]::Exists($Stop)) {
     $change = $watcher.WaitForChanged([IO.WatcherChangeTypes]'Created, Changed', 200)
     if ($change.TimedOut) { continue }
     $path = Join-Path $Root $change.Name
+    # 中にファイルができると、フォルダーの更新も知らされる。開くのはファイルだけ。
+    if ([IO.Directory]::Exists($path)) { continue }
     $handle = $null
     $deadline = [DateTime]::UtcNow.AddMilliseconds(100)
     while ($null -eq $handle -and [DateTime]::UtcNow -lt $deadline) {

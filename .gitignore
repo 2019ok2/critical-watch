@@ -12,3 +12,6 @@ _archive/
 
 # 各自のエディターの設定。Critical Watch の一部ではない
 .vscode/
+
+# 作り直しの版が作る、収集の記録と設定（既定のデータのフォルダー）
+records/

@@ -36,7 +36,7 @@ function ConvertTo-CWSettingsList {
 
 function ConvertTo-CWSourceNames {
     param($Value, [Parameter(Mandatory = $true)][string]$Where)
-    $names = New-Object 'Collections.Generic.List[string]'
+    $names = [Collections.Generic.List[string]]::new()
     foreach ($item in (ConvertTo-CWSettingsList $Value $Where)) {
         if ($item -isnot [string] -or $script:CWSourceNames -cnotcontains $item) { throw ($Where + ' に知らない取得元があります: ' + $item + '（取得元は ' + ($script:CWSourceNames -join '、') + '）') }
         if ($names.Contains($item)) { throw ($Where + ' に ' + $item + ' が2回あります') }
@@ -53,15 +53,15 @@ function ConvertTo-CWSettings {
         Assert-CWSettingsObject $Value @('Targets', 'Sources', 'ScoreChange', 'InitialLookbackDays') '設定'
         $targetList = ConvertTo-CWSettingsList $Value['Targets'] 'Targets'
         if ($targetList.Count -eq 0) { throw 'Targets に製品が1つもありません。' }
-        $targets = New-Object 'Collections.Generic.List[object]'
-        $names = New-Object 'Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $targets = [Collections.Generic.List[object]]::new()
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         for ($i = 0; $i -lt $targetList.Count; $i++) {
             $where = 'Targets[' + $i + ']'
             $target = $targetList[$i]
             Assert-CWSettingsObject $target @('Name', 'Sources', 'Patterns') $where
             $name = ConvertTo-CWSettingsText $target['Name'] ($where + '.Name')
             if (-not $names.Add($name)) { throw ($where + '.Name が重なっています: ' + $name) }
-            $patterns = New-Object 'Collections.Generic.List[string]'
+            $patterns = [Collections.Generic.List[string]]::new()
             foreach ($pattern in (ConvertTo-CWSettingsList $target['Patterns'] ($where + '.Patterns'))) {
                 $text = ConvertTo-CWSettingsText $pattern ($where + '.Patterns')
                 try { [void][regex]::new($text) }
@@ -98,7 +98,7 @@ function ConvertTo-CWSettings {
 function ConvertTo-CWSettingsData {
     # 辞書と一覧にした設定。保存し、画面に送る形。
     param([Parameter(Mandatory = $true)]$Settings)
-    $targets = New-Object 'Collections.Generic.List[object]'
+    $targets = [Collections.Generic.List[object]]::new()
     foreach ($target in $Settings.Targets) { $targets.Add([ordered]@{ Name = $target.Name; Sources = @($target.Sources); Patterns = @($target.Patterns) }) }
     $change = $Settings.ScoreChange
     return [ordered]@{
