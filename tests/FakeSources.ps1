@@ -211,7 +211,8 @@ function Get-FakeResponse {
     foreach ($prefix in $World.Down) {
         if ($url.StartsWith($prefix, [StringComparison]::Ordinal)) {
             $World.Requests.Add($name + '=x')
-            throw ($url + ': HTTP 503、HTTP 503、HTTP 503')
+            $failure = $url + ': HTTP 503、HTTP 503、HTTP 503'
+            throw $failure
         }
     }
     $stamp = @{ LastModified = $null; ETag = $null }

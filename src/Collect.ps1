@@ -7,8 +7,8 @@
 # 調査の記録を選び（7.1）、判定し直す要があるかを決め（8章）、運用の問題（5.6）と、届ける
 # メッセージ（5.7）を作る。メッセージは判定の記録に保存するだけで、Teams にはまだ送らない。
 # 通信、時計、待ち時間は、呼び出し側が渡せる。テストは、偽の取得元と固定した時計で動かす（R8）。
-# src/Store.ps1、Names.ps1、Settings.ps1、Judge.ps1、Messages.ps1、Http.ps1、Observations.ps1、
-# Investigate.ps1 と、src/sources/、src/investigations/ のすべてが要る。
+# 要る部品: src/Store.ps1、Names.ps1、Settings.ps1、Judge.ps1、Messages.ps1、Http.ps1、
+# Observations.ps1、Investigate.ps1 と、src/sources/、src/investigations/ のすべて。
 
 # 判定の記録として認めるのに要る項目（4.2）。
 $script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Completed', 'Since', 'Changed', 'Seen', 'SeenRows', 'Problems')

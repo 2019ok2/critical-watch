@@ -162,8 +162,8 @@ function New-CWHttpStep {
 }
 
 function Get-CWHttpServerLog {
-    # 偽のサーバーが受けた要求の一覧（Method、Url、UserAgent、AcceptEncoding、IfModifiedSince、
-    # IfNoneMatch、Body）。
+    # 偽のサーバーが受けた要求の一覧（Method、Url、UserAgent、AcceptEncoding、
+    # IfModifiedSince、IfNoneMatch、Body を持つ）。
     param([Parameter(Mandatory = $true)]$Server)
     $client = [Net.WebClient]::new()
     try { return , (ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString($client.DownloadData($Server.Base + '/__log')))) }

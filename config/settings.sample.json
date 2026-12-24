@@ -5,7 +5,7 @@
     { "Name": "MySQL", "Except": [] }
   ],
   "Software": [
-    { "Name": "nginx", "Except": [] }
+    { "Name": "Apache Tomcat", "Except": [] }
   ],
   "ScoreChange": {
     "Notify": true,
