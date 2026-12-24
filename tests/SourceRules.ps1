@@ -60,7 +60,7 @@ function Get-CWRuleViolations {
         }
         $allowed = switch -Regex ($type) {
             'File$' { @('Open', 'Exists') }
-            'Directory$' { @('GetFiles', 'CreateDirectory', 'Exists') }
+            'Directory$' { @('GetFiles', 'GetDirectories', 'CreateDirectory', 'Exists') }
             'FileMode$' { @('CreateNew', 'Open') }
             default { @() }
         }

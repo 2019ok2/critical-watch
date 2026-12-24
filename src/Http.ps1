@@ -1,7 +1,13 @@
-﻿# 通信（docs/design.md 7.1「取得のしかた」）: このシステムが、取得元から応答を受け取る唯一の手段。
-# HTTPS の GET だけを使う。2xx が成功で、404 は「記録なし」としてそのまま返す。それ以外の応答と、
-# 応答が無いことは、理由を問わず、待ってから試し直す。応答はバイト列で受け取り、UTF-8 として読む。
-# .NET の HttpClient を使う。両方の PowerShell で同じ動きになり、404 を例外にせずに受け取れる。
+﻿# 通信（docs/design.md 7.1「取得のしかた」「変わっていなければ受け取らない」）: このシステムが、
+# 取得元から応答を受け取る唯一の手段。
+# HTTPS の GET だけを使う。2xx が成功。調査が、前に受け取った応答の更新時刻か印を渡したときは、
+# 要求に付け、取得元が「変わっていない」（304）と答えたら、失敗ではなく、そのまま返す。それ以外の
+# 応答と、応答が無いことは、理由を問わず、待ってから試し直す。すべて失敗したら、例外を投げる。
+# 応答はバイト列で受け取り、UTF-8 として読む。圧縮は gzip だけを求め、圧縮された応答は、
+# 受け取った後で、この部品が解く。Red Hat のファイル（圧縮なしで約500 MB）だけは、解かずに、
+# gzip のままのバイト列で返す（KeepGzip）。
+# .NET の HttpClient を使う。両方の PowerShell で同じ動きになり、成功でない応答を例外にせずに
+# 受け取れる。追加の部品は要らない。
 
 $script:CWHttpUserAgent = 'CriticalWatch'
 $script:CWHttpClient = $null
@@ -14,16 +20,35 @@ if ($PSVersionTable.PSVersion.Major -lt 6) {
 
 function Get-CWHttpClient {
     # 1つのプロセスで1つだけ作って使い回す。プロキシは Windows の既定の設定に従う。待つ時間は
-    # 要求ごとに決めるので、ここでは決めない。
+    # 要求ごとに決めるので、ここでは決めない。圧縮を解くことは、.NET に任せない。任せると、
+    # Red Hat のファイルを、解かずに受け取れない。
     if ($null -eq $script:CWHttpClient) {
         $handler = [Net.Http.HttpClientHandler]::new()
-        $handler.AutomaticDecompression = [Net.DecompressionMethods]'GZip, Deflate'
+        $handler.AutomaticDecompression = [Net.DecompressionMethods]::None
         $client = [Net.Http.HttpClient]::new($handler)
         $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
         [void]$client.DefaultRequestHeaders.UserAgent.TryParseAdd($script:CWHttpUserAgent)
+        [void]$client.DefaultRequestHeaders.AcceptEncoding.TryParseAdd('gzip')
         $script:CWHttpClient = $client
     }
     return $script:CWHttpClient
+}
+
+function Expand-CWHttpGzip {
+    # gzip で圧縮されたバイト列を解いたバイト列。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][byte[]]$Bytes)
+    $plain = [IO.MemoryStream]::new()
+    $gzip = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new($Bytes, $false), [IO.Compression.CompressionMode]::Decompress)
+    try {
+        $buffer = [byte[]]::new(81920)
+        while ($true) {
+            $count = $gzip.Read($buffer, 0, $buffer.Length)
+            if ($count -le 0) { break }
+            $plain.Write($buffer, 0, $count)
+        }
+    }
+    finally { $gzip.Dispose() }
+    return , $plain.ToArray()
 }
 
 function ConvertFrom-CWHttpBytes {
@@ -34,62 +59,125 @@ function ConvertFrom-CWHttpBytes {
     return $text
 }
 
+function Get-CWHttpHeader {
+    # 応答のヘッダーの値を、取得元が書いたまま。無ければ $null。次の要求に、そのまま付けるため。
+    param([Parameter(Mandatory = $true)]$Headers, [Parameter(Mandatory = $true)][string]$Name)
+    $values = $null
+    if (-not $Headers.TryGetValues($Name, [ref]$values)) { return $null }
+    foreach ($value in $values) { if ($value) { return [string]$value } }
+    return $null
+}
+
+function Format-CWHttpLimit {
+    # 使える時間を、「5分」「3秒」のように示す。
+    param([Parameter(Mandatory = $true)][double]$Seconds)
+    if ($Seconds -ge 60 -and ($Seconds % 60) -eq 0) { return ([string][int]($Seconds / 60) + '分') }
+    return ([string]$Seconds + '秒')
+}
+
 function Invoke-CWHttpGet {
-    # Url の応答。@{ Status; Text }。
-    # Status 200 台: Text が応答の文。
-    # Status 404:    記録なし。試し直さない。Text は $null。
-    # Status 0:      LimitSeconds（この呼び出しの全体に使える秒数。待ち時間を含む）が尽きた。
+    # Url の応答。@{ Status; Text; LastModified; ETag }。KeepGzip のときは、Text の代わりに Bytes。
+    # Status 200 台: Text が応答の文。圧縮された応答は、解いてから読む。KeepGzip のときは、
+    #                解かずに、gzip のままのバイト列を Bytes で返す。LastModified と ETag は、
+    #                応答に付いていた更新時刻と印（無ければ $null）。
+    # Status 304:    IfModifiedSince か IfNoneMatch を付けた要求に、取得元が「変わっていない」と
+    #                答えた。本文は無い。
     # それ以外の応答と、応答が無いことは、WaitSeconds の秒数を順に待って試し直す。すべて失敗
-    # したら、試行ごとの結果を並べた例外を投げる。
+    # したら、試行ごとの結果を並べた例外を投げる。gzip のほかの圧縮の応答と、解けない gzip も、
+    # 失敗。KeepGzip のときは、gzip でない応答も失敗で、その本文は受け取らない。
+    # TimeoutSeconds は、1回の試行で、要求を送ってから本文を受け取り終えるまでに待つ秒数。
+    # LimitSeconds は、この呼び出しの全体に使える秒数（待ち時間を含む）。尽きたら、例外を投げる。
     param(
         [Parameter(Mandatory = $true)][string]$Url,
         [ValidateRange(1, 600)][int]$TimeoutSeconds = 60,
         [AllowEmptyCollection()][int[]]$WaitSeconds = @(5, 10),
-        [double]$LimitSeconds = -1
+        [double]$LimitSeconds = -1,
+        [switch]$KeepGzip,
+        [AllowNull()][AllowEmptyString()][string]$IfModifiedSince,
+        [AllowNull()][AllowEmptyString()][string]$IfNoneMatch
     )
     $uri = [Uri]$Url
     if ($uri.Scheme -cne 'https' -and -not ($uri.Scheme -ceq 'http' -and $uri.IsLoopback)) { throw ('HTTPS の URL ではありません: ' + $Url) }
-    $outOfTime = [ordered]@{ Status = 0; Text = $null }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $failures = [Collections.Generic.List[string]]::new()
-    for ($attempt = 0; $attempt -le $WaitSeconds.Length; $attempt++) {
+    $outOfTime = $false
+    for ($attempt = 0; $attempt -le $WaitSeconds.Length -and -not $outOfTime; $attempt++) {
         if ($attempt -gt 0) {
             $wait = $WaitSeconds[$attempt - 1]
-            if ($LimitSeconds -ge 0 -and ($clock.Elapsed.TotalSeconds + $wait) -ge $LimitSeconds) { return $outOfTime }
+            if ($LimitSeconds -ge 0 -and ($clock.Elapsed.TotalSeconds + $wait) -ge $LimitSeconds) { $outOfTime = $true; break }
             if ($wait -gt 0) { Start-Sleep -Seconds $wait }
         }
         $timeout = [double]$TimeoutSeconds
         if ($LimitSeconds -ge 0) {
             $left = $LimitSeconds - $clock.Elapsed.TotalSeconds
-            if ($left -le 0) { return $outOfTime }
+            if ($left -le 0) { $outOfTime = $true; break }
             if ($left -lt $timeout) { $timeout = $left }
         }
+        $started = $clock.Elapsed.TotalSeconds
         $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($timeout))
+        $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
+        # 取得元が書いた値を、そのまま返す。書き方を変えると、同じ内容でも「変わった」と答える
+        # 取得元があるため。
+        if ($IfModifiedSince) { [void]$request.Headers.TryAddWithoutValidation('If-Modified-Since', $IfModifiedSince) }
+        if ($IfNoneMatch) { [void]$request.Headers.TryAddWithoutValidation('If-None-Match', $IfNoneMatch) }
         $response = $null
+        $failure = $null
+        $late = $false
         try {
-            $response = (Get-CWHttpClient).GetAsync($uri, $cancel.Token).GetAwaiter().GetResult()
+            # 先に、応答のコードとヘッダーだけを受け取る。gzip でない Red Hat のファイル
+            # （約500 MB）の本文を、メモリーに入れないため。
+            $response = (Get-CWHttpClient).SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseHeadersRead, $cancel.Token).GetAwaiter().GetResult()
             $status = [int]$response.StatusCode
-            if ($status -eq 404) { return [ordered]@{ Status = 404; Text = $null } }
-            if ($status -ge 200 -and $status -lt 300) {
-                $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
-                return [ordered]@{ Status = $status; Text = (ConvertFrom-CWHttpBytes $bytes) }
+            if ($status -eq 304 -and ($IfModifiedSince -or $IfNoneMatch)) { return [ordered]@{ Status = 304 } }
+            $packing = @($response.Content.Headers.ContentEncoding) -join ', '
+            if ($status -lt 200 -or $status -ge 300) { $failure = 'HTTP ' + $status }
+            elseif ($KeepGzip -and $packing -ne 'gzip') { $failure = 'gzip でない応答' }
+            elseif ($packing -ne '' -and $packing -ne 'gzip') { $failure = '知らない圧縮（' + $packing + '）' }
+            else {
+                $result = [ordered]@{
+                    Status       = $status
+                    LastModified = (Get-CWHttpHeader $response.Content.Headers 'Last-Modified')
+                    ETag         = (Get-CWHttpHeader $response.Headers 'ETag')
+                }
+                # 本文を受け取る。待つのは、この試行の残りの時間まで。.NET の取り消しは、ヘッダーを
+                # 受け取った後の読み取りには届かないことがあるので、待つ時間をここで数える。
+                $body = [IO.MemoryStream]::new()
+                $copy = $response.Content.CopyToAsync($body)
+                $rest = [Math]::Max(0, $timeout - ($clock.Elapsed.TotalSeconds - $started))
+                if (-not $copy.Wait([TimeSpan]::FromSeconds($rest))) { $late = $true }
+                elseif ($KeepGzip) { $result['Bytes'] = $body.ToArray(); return $result }
+                else {
+                    $bytes = $body.ToArray()
+                    if ($packing -eq 'gzip') {
+                        try { $bytes = Expand-CWHttpGzip $bytes }
+                        catch { $failure = '壊れた gzip（' + $_.Exception.GetBaseException().Message + '）' }
+                    }
+                    if ($null -eq $failure) { $result['Text'] = ConvertFrom-CWHttpBytes $bytes; return $result }
+                }
             }
-            $failures.Add('HTTP ' + $status)
         }
         catch {
             # 理由を問わず、試し直す。待つ時間を過ぎたときは、.NET が要求を取り消す。
             # 取り消しの例外の形は .NET の版で違うので、取り消したかどうかで見分ける。
-            $reason = $_.Exception.GetBaseException()
-            if ($cancel.IsCancellationRequested) {
-                if ($LimitSeconds -ge 0 -and $clock.Elapsed.TotalSeconds -ge $LimitSeconds) { return $outOfTime }
-                $failures.Add('応答なし（' + [Math]::Round($timeout) + '秒待った）')
-            }
-            else { $failures.Add('応答なし（' + $reason.Message + '）') }
+            if ($cancel.IsCancellationRequested) { $late = $true }
+            else { $failure = '応答なし（' + $_.Exception.GetBaseException().Message + '）' }
         }
         finally {
+            # 本文を受け取っている途中の応答は、ここで閉じると、接続ごと打ち切られる。
             if ($null -ne $response) { $response.Dispose() }
+            $request.Dispose()
             $cancel.Dispose()
         }
+        if ($late) {
+            if ($LimitSeconds -ge 0 -and $clock.Elapsed.TotalSeconds -ge $LimitSeconds) { $outOfTime = $true; break }
+            $failure = '応答なし（' + [Math]::Round($timeout) + '秒待った）'
+        }
+        $failures.Add($failure)
+    }
+    if ($outOfTime) {
+        $text = $Url + ': 合わせて' + (Format-CWHttpLimit $LimitSeconds) + 'で受け取り終えなかった'
+        if ($failures.Count -gt 0) { $text += '（' + ($failures.ToArray() -join '、') + '）' }
+        throw $text
     }
     throw ($Url + ': ' + ($failures.ToArray() -join '、'))
 }

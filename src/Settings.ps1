@@ -1,157 +1,323 @@
-﻿# 設定（docs/design.md 7.3）: 何を監視し、どう通知するか。保存のたびに、すべての項目を書いた
-# 新しいファイルを settings\ に作り、最新のものが有効になる。最初に保存するまでは、
-# config\settings.json の既定の設定が有効。読めない設定や、下の規則に合わない設定を、前の設定や
-# 既定の設定に置き換えることはしない。呼び出し側が止まって知らせる（docs/design.md 9章）。
-# src/Store.ps1 が要る。
+﻿# 設定（docs/design.md 7.3）: 何を監視し、どう通知するか。1つのファイル（config\settings.json）に、
+# 人が書く。このシステムは、読むだけで、書かない。
+# 人が書くのは、名前だけ。使う取得元と、製品名への当て方は、プログラムが持つ（下の表と、
+# src/Names.ps1）。
+# ファイルは、全体が通ったときだけ使う。1か所でも通らなければ、そのファイルは使わない。
+# 通る項目だけを使うことも、既定の値に切り替えることもしない。通らなかったときは、場所と理由を
+# 返す。前に通った設定で続けるかどうかは、呼び出し側（収集）が決める（8章）。
+# JSON は、この部品が自分で読む。2つの PowerShell は、書き間違い（同じ項目が2回ある、余分な
+# 「,」、コメントなど）の受け方が違い、黙って通すものがあるため。場所は、行の番号で示す。
+# src/Store.ps1（ファイルの読み取り）と src/Names.ps1 が要る。
 
-$script:CWDefaultSettingsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\settings.json'
-$script:CWSourceNames = @('NVD', 'RedHat', 'AmazonLinux2023', 'OracleMySQL', 'CISAKEV')
+$script:CWSettingsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\settings.json'
+# 基本の製品（7.3 の表）: 設定に書ける名前と、その製品の行を持つ取得元。
+$script:CWBasicProducts = @(
+    [ordered]@{ Name = 'RHEL 8'; Source = 'RedHat' }
+    [ordered]@{ Name = 'Amazon Linux 2023'; Source = 'AmazonLinux2023' }
+    [ordered]@{ Name = 'MySQL'; Source = 'OracleMySQL' }
+)
+# 調査を行う順（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトがあるときだけ。
+$script:CWSourceOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')
+$script:CWSettingsInvariant = [Globalization.CultureInfo]::InvariantCulture
+$script:CWSettingsNumber = [regex]::new('\G-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+
+function Get-CWSettingsPlace {
+    # Text の Index 文字目がある行を、「3行目」のように示す。
+    param([Parameter(Mandatory = $true)]$State, [int]$Index = -1)
+    if ($Index -lt 0) { $Index = $State.Index }
+    $line = 1
+    $limit = [Math]::Min($Index, $State.Text.Length)
+    for ($i = 0; $i -lt $limit; $i++) { if ($State.Text[$i] -eq "`n") { $line++ } }
+    return ([string]$line + '行目')
+}
+
+function Skip-CWSettingsSpace {
+    param([Parameter(Mandatory = $true)]$State)
+    while ($State.Index -lt $State.Text.Length -and " `t`r`n".IndexOf($State.Text[$State.Index]) -ge 0) { $State.Index++ }
+}
+
+function Assert-CWSettingsNoComment {
+    # 今の場所が「/」なら、コメントとして断る。JSON には、コメントが無い。
+    param([Parameter(Mandatory = $true)]$State)
+    if ($State.Index -lt $State.Text.Length -and $State.Text[$State.Index] -eq '/') { throw ((Get-CWSettingsPlace $State) + ': コメントは書けません（JSON には、コメントがありません）。') }
+}
+
+function Read-CWSettingsString {
+    # " で始まる文字列。閉じの " の次まで進む。
+    param([Parameter(Mandatory = $true)]$State)
+    $start = $State.Index
+    $text = $State.Text
+    $builder = [Text.StringBuilder]::new()
+    $State.Index++
+    while ($true) {
+        if ($State.Index -ge $text.Length -or $text[$State.Index] -eq "`n" -or $text[$State.Index] -eq "`r") { throw ((Get-CWSettingsPlace $State $start) + ': 文字列が、「"」で閉じていません。') }
+        $char = $text[$State.Index]
+        $State.Index++
+        if ($char -eq '"') { return $builder.ToString() }
+        if ($char -ne '\') { [void]$builder.Append($char); continue }
+        if ($State.Index -ge $text.Length) { throw ((Get-CWSettingsPlace $State $start) + ': 文字列が、「"」で閉じていません。') }
+        $escape = $text[$State.Index]
+        $State.Index++
+        switch -CaseSensitive ([string]$escape) {
+            '"' { [void]$builder.Append('"') }
+            '\' { [void]$builder.Append('\') }
+            '/' { [void]$builder.Append('/') }
+            'b' { [void]$builder.Append([char]8) }
+            'f' { [void]$builder.Append([char]12) }
+            'n' { [void]$builder.Append("`n") }
+            'r' { [void]$builder.Append("`r") }
+            't' { [void]$builder.Append("`t") }
+            'u' {
+                $hex = ''
+                if ($State.Index + 4 -le $text.Length) { $hex = $text.Substring($State.Index, 4) }
+                if ($hex -cnotmatch '^[0-9A-Fa-f]{4}$') { throw ((Get-CWSettingsPlace $State) + ': 文字列の中の「\u」の後ろが、4桁の16進数ではありません。') }
+                [void]$builder.Append([char][Convert]::ToInt32($hex, 16))
+                $State.Index += 4
+            }
+            default { throw ((Get-CWSettingsPlace $State) + ': 文字列の中に、使えない「\' + $escape + '」があります。「\」そのものは「\\」と書きます。') }
+        }
+    }
+}
+
+function Read-CWSettingsValue {
+    # JSON の値を1つ読む。オブジェクトは、項目の名前の大文字と小文字を区別する、並びを保つ辞書に、
+    # 一覧は配列にする。
+    param([Parameter(Mandatory = $true)]$State)
+    Skip-CWSettingsSpace $State
+    $text = $State.Text
+    if ($State.Index -ge $text.Length) { throw ((Get-CWSettingsPlace $State) + ': 値が要るところで、ファイルが終わっています。') }
+    $char = $text[$State.Index]
+    if ($char -eq '{') {
+        $start = $State.Index
+        $State.Index++
+        $map = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+        Skip-CWSettingsSpace $State
+        if ($State.Index -lt $text.Length -and $text[$State.Index] -eq '}') { $State.Index++; return , $map }
+        while ($true) {
+            Skip-CWSettingsSpace $State
+            Assert-CWSettingsNoComment $State
+            if ($State.Index -ge $text.Length) { throw ((Get-CWSettingsPlace $State $start) + ': 「{」が、「}」で閉じていません。') }
+            if ($text[$State.Index] -eq '}') { throw ((Get-CWSettingsPlace $State) + ': 「,」の後ろに、項目がありません。最後の項目の後ろには「,」を書きません。') }
+            if ($text[$State.Index] -ne '"') { throw ((Get-CWSettingsPlace $State) + ': 項目の名前が、「"」で始まっていません（「' + $text[$State.Index] + '」がある）。') }
+            $place = Get-CWSettingsPlace $State
+            $name = Read-CWSettingsString $State
+            if ($map.Contains($name)) { throw ($place + ': 同じ項目が2回あります: ' + $name) }
+            Skip-CWSettingsSpace $State
+            if ($State.Index -ge $text.Length -or $text[$State.Index] -ne ':') { throw ((Get-CWSettingsPlace $State) + ': 項目の名前 ' + $name + ' の後ろに、「:」がありません。') }
+            $State.Index++
+            $map[$name] = Read-CWSettingsValue $State
+            Skip-CWSettingsSpace $State
+            Assert-CWSettingsNoComment $State
+            if ($State.Index -ge $text.Length) { throw ((Get-CWSettingsPlace $State $start) + ': 「{」が、「}」で閉じていません。') }
+            if ($text[$State.Index] -eq ',') { $State.Index++; continue }
+            if ($text[$State.Index] -eq '}') { $State.Index++; return , $map }
+            throw ((Get-CWSettingsPlace $State) + ': 項目 ' + $name + ' の後ろに、「,」か「}」がありません（「' + $text[$State.Index] + '」がある）。')
+        }
+    }
+    if ($char -eq '[') {
+        $start = $State.Index
+        $State.Index++
+        $items = [Collections.Generic.List[object]]::new()
+        Skip-CWSettingsSpace $State
+        if ($State.Index -lt $text.Length -and $text[$State.Index] -eq ']') { $State.Index++; return , $items.ToArray() }
+        while ($true) {
+            Skip-CWSettingsSpace $State
+            if ($State.Index -ge $text.Length) { throw ((Get-CWSettingsPlace $State $start) + ': 「[」が、「]」で閉じていません。') }
+            if ($text[$State.Index] -eq ']') { throw ((Get-CWSettingsPlace $State) + ': 「,」の後ろに、値がありません。最後の値の後ろには「,」を書きません。') }
+            $items.Add((Read-CWSettingsValue $State))
+            Skip-CWSettingsSpace $State
+            Assert-CWSettingsNoComment $State
+            if ($State.Index -ge $text.Length) { throw ((Get-CWSettingsPlace $State $start) + ': 「[」が、「]」で閉じていません。') }
+            if ($text[$State.Index] -eq ',') { $State.Index++; continue }
+            if ($text[$State.Index] -eq ']') { $State.Index++; return , $items.ToArray() }
+            throw ((Get-CWSettingsPlace $State) + ': 値の後ろに、「,」か「]」がありません（「' + $text[$State.Index] + '」がある）。')
+        }
+    }
+    if ($char -eq '"') { return (Read-CWSettingsString $State) }
+    foreach ($word in @(@('true', $true), @('false', $false), @('null', $null))) {
+        if ([string]::CompareOrdinal($text, $State.Index, $word[0], 0, $word[0].Length) -eq 0) { $State.Index += $word[0].Length; return $word[1] }
+    }
+    $number = $script:CWSettingsNumber.Match($text, $State.Index)
+    if ($number.Success -and $number.Length -gt 0) {
+        $State.Index += $number.Length
+        if ($number.Groups[2].Success -or $number.Groups[3].Success) { return [decimal]::Parse($number.Value, [Globalization.NumberStyles]::Float, $script:CWSettingsInvariant) }
+        $whole = [long]::Parse($number.Value, $script:CWSettingsInvariant)
+        if ($whole -ge [int]::MinValue -and $whole -le [int]::MaxValue) { return [int]$whole }
+        return $whole
+    }
+    Assert-CWSettingsNoComment $State
+    if ($char -eq "'") { throw ((Get-CWSettingsPlace $State) + ': 文字列は、「''」ではなく「"」で囲みます。') }
+    throw ((Get-CWSettingsPlace $State) + ': 値が要るところに、「' + $char + '」があります。')
+}
+
+function ConvertFrom-CWSettingsJson {
+    # 設定ファイルの文を、JSON として厳しく読む。読めなければ、行の番号と理由を示して例外を投げる。
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $state = [pscustomobject]@{ Text = $Text.TrimStart([char]0xFEFF); Index = 0 }
+    Skip-CWSettingsSpace $state
+    if ($state.Index -ge $state.Text.Length) { throw 'ファイルが空です。' }
+    $value = Read-CWSettingsValue $state
+    Skip-CWSettingsSpace $state
+    Assert-CWSettingsNoComment $state
+    if ($state.Index -lt $state.Text.Length) { throw ((Get-CWSettingsPlace $state) + ': 設定の後ろに、余分な文字があります（「' + $state.Text[$state.Index] + '」）。') }
+    return , $value
+}
 
 function Assert-CWSettingsObject {
-    # 決めた名前だけをちょうど持つ JSON のオブジェクト。名前は大文字と小文字を区別する。
-    param($Value, [Parameter(Mandatory = $true)][string[]]$Names, [Parameter(Mandatory = $true)][string]$Where)
-    if ($Value -isnot [Collections.IDictionary]) { throw ($Where + ' がオブジェクトではありません。') }
-    $keys = @($Value.Keys)
-    foreach ($key in $keys) { if ($Names -cnotcontains $key) { throw ($Where + ' に知らない項目があります: ' + $key) } }
-    foreach ($name in $Names) { if ($keys -cnotcontains $name) { throw ($Where + ' に項目がありません: ' + $name) } }
-}
-
-function ConvertTo-CWSettingsText {
-    param($Value, [Parameter(Mandatory = $true)][string]$Where)
-    if ($Value -isnot [string] -or [string]::IsNullOrWhiteSpace($Value)) { throw ($Where + ' が文字列でないか、空です。') }
-    return $Value
-}
-
-function ConvertTo-CWSettingsFlag {
-    param($Value, [Parameter(Mandatory = $true)][string]$Where)
-    if ($Value -isnot [bool]) { throw ($Where + ' が true か false ではありません。') }
-    return $Value
+    # 決めた名前だけを持つ JSON のオブジェクト。名前は大文字と小文字を区別する。Optional の名前は、
+    # 無くてもよい。
+    param($Value, [Parameter(Mandatory = $true)][string[]]$Names, [string[]]$Optional = @(), [Parameter(Mandatory = $true)][string]$Where)
+    if ($Value -isnot [Collections.IDictionary]) { throw ($Where + ' が、「{ }」で囲んだ項目の集まりではありません。') }
+    $keys = [Collections.Generic.List[string]]::new()
+    foreach ($key in $Value.Keys) { $keys.Add([string]$key) }
+    foreach ($key in $keys) { if ($Names -cnotcontains $key -and $Optional -cnotcontains $key) { throw ($Where + ' に、知らない項目があります: ' + $key + '（書ける項目は ' + (($Names + $Optional) -join '、') + '）') } }
+    foreach ($name in $Names) { if (-not $keys.Contains($name)) { throw ($Where + ' に、項目がありません: ' + $name) } }
 }
 
 function ConvertTo-CWSettingsList {
     param($Value, [Parameter(Mandatory = $true)][string]$Where)
-    if ($Value -isnot [Array]) { throw ($Where + ' が一覧ではありません。') }
-    return , $Value
+    if ($null -eq $Value -or $Value -is [string] -or $Value -is [Collections.IDictionary] -or $Value -isnot [Collections.IEnumerable]) { throw ($Where + ' が、「[ ]」で囲んだ一覧ではありません。') }
+    $items = [Collections.Generic.List[object]]::new()
+    foreach ($item in $Value) { $items.Add($item) }
+    return , $items.ToArray()
 }
 
-function ConvertTo-CWSourceNames {
+function ConvertTo-CWSettingsName {
+    # 名前: 空でない文字列で、英数字を1つ以上含む。前後の空白は除く。
     param($Value, [Parameter(Mandatory = $true)][string]$Where)
+    if ($Value -isnot [string]) { throw ($Where + ' が、文字列ではありません。') }
+    $name = $Value.Trim()
+    if ((ConvertTo-CWNameWords $name).Length -eq 0) { throw ($Where + ' に、英数字が1つもありません: 「' + $Value + '」') }
+    return $name
+}
+
+function ConvertTo-CWSettingsFlag {
+    param($Value, [Parameter(Mandatory = $true)][string]$Where)
+    if ($Value -isnot [bool]) { throw ($Where + ' が、true か false ではありません。') }
+    return $Value
+}
+
+function ConvertTo-CWSettingsExcept {
+    # 除く名前の一覧。無ければ、空の一覧。書かれた名前（Names）と、そろえた名前（Keys）。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Item, [Parameter(Mandatory = $true)][string]$Where)
     $names = [Collections.Generic.List[string]]::new()
-    foreach ($item in (ConvertTo-CWSettingsList $Value $Where)) {
-        if ($item -isnot [string] -or $script:CWSourceNames -cnotcontains $item) { throw ($Where + ' に知らない取得元があります: ' + $item + '（取得元は ' + ($script:CWSourceNames -join '、') + '）') }
-        if ($names.Contains($item)) { throw ($Where + ' に ' + $item + ' が2回あります') }
-        $names.Add($item)
+    $keys = [Collections.Generic.List[string]]::new()
+    # 辞書の型は、読み方によって違う（判定の記録から読み直した設定は、エンジンごとの型になる）。
+    if (@($Item.Keys) -ccontains 'Except') {
+        $list = ConvertTo-CWSettingsList $Item['Except'] ($Where + '.Except')
+        for ($i = 0; $i -lt $list.Length; $i++) {
+            $name = ConvertTo-CWSettingsName $list[$i] ($Where + '.Except[' + $i + ']')
+            $key = ConvertTo-CWNameWords $name
+            # 同じ名前を2回書いても、害は無い。1つとして扱う。
+            if ($keys.Contains($key)) { continue }
+            $names.Add($name)
+            $keys.Add($key)
+        }
     }
-    return , $names.ToArray()
+    return [ordered]@{ Names = $names.ToArray(); Keys = $keys.ToArray() }
 }
 
 function ConvertTo-CWSettings {
-    # JSON から読んだ設定（ConvertFrom-CWJson の結果）を確かめ、両方のエンジンで同じ型にして返す。
-    # 最初に見つけた問題で例外を投げ、Label と項目の名前を示す。
-    param([AllowNull()]$Value, [Parameter(Mandatory = $true)][string]$Label)
-    try {
-        Assert-CWSettingsObject $Value @('Targets', 'Sources', 'ScoreChange', 'InitialLookbackDays') '設定'
-        $targetList = ConvertTo-CWSettingsList $Value['Targets'] 'Targets'
-        if ($targetList.Count -eq 0) { throw 'Targets に製品が1つもありません。' }
-        $targets = [Collections.Generic.List[object]]::new()
-        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        for ($i = 0; $i -lt $targetList.Count; $i++) {
-            $where = 'Targets[' + $i + ']'
-            $target = $targetList[$i]
-            Assert-CWSettingsObject $target @('Name', 'Sources', 'Patterns') $where
-            $name = ConvertTo-CWSettingsText $target['Name'] ($where + '.Name')
-            if (-not $names.Add($name)) { throw ($where + '.Name が重なっています: ' + $name) }
-            $patterns = [Collections.Generic.List[string]]::new()
-            foreach ($pattern in (ConvertTo-CWSettingsList $target['Patterns'] ($where + '.Patterns'))) {
-                $text = ConvertTo-CWSettingsText $pattern ($where + '.Patterns')
-                try { [void][regex]::new($text) }
-                catch [ArgumentException] { throw ($where + '.Patterns に正しくない正規表現があります: ' + $text + ' : ' + $_.Exception.Message) }
-                $patterns.Add($text)
-            }
-            if ($patterns.Count -eq 0) { throw ($where + '.Patterns にパターンが1つもありません。') }
-            $targets.Add([pscustomobject]@{ Name = $name; Sources = (ConvertTo-CWSourceNames $target['Sources'] ($where + '.Sources')); Patterns = $patterns.ToArray() })
-        }
-        $sources = ConvertTo-CWSourceNames $Value['Sources'] 'Sources'
-        if ($sources.Length -eq 0) { throw 'Sources に取得元が1つもありません。' }
-        $change = $Value['ScoreChange']
-        Assert-CWSettingsObject $change @('Notify', 'Direction', 'MinimumDifference', 'NotifyNewScorer') 'ScoreChange'
-        $notify = ConvertTo-CWSettingsFlag $change['Notify'] 'ScoreChange.Notify'
-        if ($change['Direction'] -isnot [string] -or @('Both', 'Up') -cnotcontains $change['Direction']) { throw 'ScoreChange.Direction が Both か Up ではありません。' }
-        # エンジンによって、JSON の数を読む型が違う。decimal にすれば 0.1 がずれない。
-        $difference = $change['MinimumDifference']
-        if (-not ($difference -is [int] -or $difference -is [long] -or $difference -is [double] -or $difference -is [decimal])) { throw 'ScoreChange.MinimumDifference が数ではありません。' }
-        $difference = [decimal]$difference
-        if ($difference -lt 0.1 -or $difference -gt 10 -or $difference * 10 -ne [decimal]::Truncate($difference * 10)) { throw 'ScoreChange.MinimumDifference が、0.1 から 10 までの 0.1 刻みの数ではありません。' }
-        $newScorer = ConvertTo-CWSettingsFlag $change['NotifyNewScorer'] 'ScoreChange.NotifyNewScorer'
-        $days = $Value['InitialLookbackDays']
-        if (-not ($days -is [int] -or $days -is [long]) -or $days -lt 1 -or $days -gt 365) { throw 'InitialLookbackDays が、1 から 365 までの整数ではありません。' }
-        return [pscustomobject]@{
-            Targets             = $targets.ToArray()
-            Sources             = $sources
-            ScoreChange         = [pscustomobject]@{ Notify = $notify; Direction = $change['Direction']; MinimumDifference = $difference; NotifyNewScorer = $newScorer }
-            InitialLookbackDays = [int]$days
-        }
+    # 読んだ設定（ConvertFrom-CWSettingsJson の結果か、判定の記録に残した設定の中身）を確かめ、
+    # 使う形にして返す。最初に見つけた問題で、項目の場所と理由を示して例外を投げる。
+    # 返すもの: Products（基本の製品）、Software（個別に入れたソフト）、Targets（その両方。監視
+    # 製品）、ScoreChange。監視製品は @{ Name; Key = そろえた名前; Kind = Product か Software;
+    # Source = 基本の製品の取得元; Except = 書かれた除く名前; ExceptKeys = そろえた除く名前 }。
+    param([AllowNull()]$Value)
+    Assert-CWSettingsObject $Value @('Products', 'Software', 'ScoreChange') -Where '設定'
+    $taken = [Collections.Generic.List[string]]::new()
+    $products = [Collections.Generic.List[object]]::new()
+    $allowed = ($script:CWBasicProducts | ForEach-Object { $_.Name }) -join '、'
+    $list = ConvertTo-CWSettingsList $Value['Products'] 'Products'
+    for ($i = 0; $i -lt $list.Length; $i++) {
+        $where = 'Products[' + $i + ']'
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Except') -Where $where
+        $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
+        $key = ConvertTo-CWNameWords $name
+        $basic = $null
+        foreach ($entry in $script:CWBasicProducts) { if ((ConvertTo-CWNameWords $entry.Name) -ceq $key) { $basic = $entry } }
+        if ($null -eq $basic) { throw ($where + '.Name が、書ける名前ではありません: ' + $name + '（書ける名前は ' + $allowed + '。ほかのソフトは Software に書く）') }
+        if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
+        $taken.Add($key)
+        $except = ConvertTo-CWSettingsExcept $list[$i] $where
+        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Except = $except.Names; ExceptKeys = $except.Keys })
     }
-    catch { throw ($Label + ': ' + $_.Exception.Message) }
+    $software = [Collections.Generic.List[object]]::new()
+    $list = ConvertTo-CWSettingsList $Value['Software'] 'Software'
+    for ($i = 0; $i -lt $list.Length; $i++) {
+        $where = 'Software[' + $i + ']'
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Except') -Where $where
+        $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
+        $key = ConvertTo-CWNameWords $name
+        if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
+        $taken.Add($key)
+        $except = ConvertTo-CWSettingsExcept $list[$i] $where
+        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Except = $except.Names; ExceptKeys = $except.Keys })
+    }
+    if ($products.Count + $software.Count -eq 0) { throw 'Products と Software が、どちらも空です。監視するものを、1つ以上書きます。' }
+    $change = $Value['ScoreChange']
+    Assert-CWSettingsObject $change @('Notify', 'Direction', 'MinimumDifference', 'NotifyNewScorer') -Where 'ScoreChange'
+    $notify = ConvertTo-CWSettingsFlag $change['Notify'] 'ScoreChange.Notify'
+    if ($change['Direction'] -isnot [string] -or @('Both', 'Up') -cnotcontains $change['Direction']) { throw 'ScoreChange.Direction が、Both か Up ではありません。' }
+    # 読み方によって、数の型が違う。decimal にすれば 0.1 がずれない。
+    $difference = $change['MinimumDifference']
+    if (-not ($difference -is [int] -or $difference -is [long] -or $difference -is [double] -or $difference -is [decimal])) { throw 'ScoreChange.MinimumDifference が、数ではありません。' }
+    $difference = [decimal]$difference
+    if ($difference -lt 0.1 -or $difference -gt 10 -or $difference * 10 -ne [decimal]::Truncate($difference * 10)) { throw 'ScoreChange.MinimumDifference が、0.1 から 10 までの 0.1 刻みの数ではありません。' }
+    $newScorer = ConvertTo-CWSettingsFlag $change['NotifyNewScorer'] 'ScoreChange.NotifyNewScorer'
+    return [pscustomobject]@{
+        Products    = $products.ToArray()
+        Software    = $software.ToArray()
+        Targets     = ($products.ToArray() + $software.ToArray())
+        ScoreChange = [pscustomobject]@{ Notify = $notify; Direction = [string]$change['Direction']; MinimumDifference = $difference; NotifyNewScorer = $newScorer }
+    }
 }
 
 function ConvertTo-CWSettingsData {
-    # 辞書と一覧にした設定。保存し、画面に送る形。
+    # 辞書と一覧にした設定。判定の記録に残し、画面に送る形。ConvertTo-CWSettings で読み直せる。
     param([Parameter(Mandatory = $true)]$Settings)
-    $targets = [Collections.Generic.List[object]]::new()
-    foreach ($target in $Settings.Targets) { $targets.Add([ordered]@{ Name = $target.Name; Sources = @($target.Sources); Patterns = @($target.Patterns) }) }
+    $data = [ordered]@{ Products = @(); Software = @() }
+    foreach ($part in @('Products', 'Software')) {
+        $items = [Collections.Generic.List[object]]::new()
+        foreach ($item in $Settings.$part) { $items.Add([ordered]@{ Name = $item.Name; Except = @($item.Except) }) }
+        $data[$part] = $items.ToArray()
+    }
     $change = $Settings.ScoreChange
-    return [ordered]@{
-        Targets             = $targets.ToArray()
-        Sources             = @($Settings.Sources)
-        ScoreChange         = [ordered]@{ Notify = $change.Notify; Direction = $change.Direction; MinimumDifference = $change.MinimumDifference; NotifyNewScorer = $change.NotifyNewScorer }
-        InitialLookbackDays = $Settings.InitialLookbackDays
-    }
+    $data['ScoreChange'] = [ordered]@{ Notify = $change.Notify; Direction = $change.Direction; MinimumDifference = $change.MinimumDifference; NotifyNewScorer = $change.NotifyNewScorer }
+    return $data
 }
 
-function ConvertFrom-CWSettingsFile {
-    # 保存した設定のファイル: 保存した人と、設定。
-    param([AllowNull()]$Value, [Parameter(Mandatory = $true)][string]$Label)
-    try {
-        Assert-CWSettingsObject $Value @('SavedBy', 'Settings') 'ファイル'
-        $savedBy = ConvertTo-CWSettingsText $Value['SavedBy'] 'SavedBy'
-    }
-    catch { throw ($Label + ': ' + $_.Exception.Message) }
-    return [pscustomobject]@{ SavedBy = $savedBy; Settings = (ConvertTo-CWSettings -Value $Value['Settings'] -Label $Label) }
+function Get-CWSettingsText {
+    # 設定の中身を、1つの文にしたもの。2つの設定が同じかを比べるのに使う（8章）。
+    param([Parameter(Mandatory = $true)]$Settings)
+    return ConvertTo-CWJson (ConvertTo-CWSettingsData $Settings)
 }
 
-function Read-CWSettings {
-    # 有効な設定: 最新の保存した設定。最初に保存するまでは既定の設定。
-    param([Parameter(Mandatory = $true)][string]$DataDirectory, [string]$DefaultPath = $script:CWDefaultSettingsPath)
-    $folder = Join-Path $DataDirectory 'settings'
-    $ids = Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWOperationIdPattern
-    if ($ids.Length -eq 0) {
-        $read = Read-CWJsonFile -Path $DefaultPath
-        if (-not $read.Ok) { throw ($DefaultPath + ': 既定の設定を読めません（' + $read.Reason + '）。') }
-        return [pscustomobject]@{ Id = $null; Path = $DefaultPath; SavedBy = $null; Settings = (ConvertTo-CWSettings -Value $read.Value -Label $DefaultPath) }
+function Get-CWUsedSources {
+    # 設定が使う取得元を、調査を行う順に並べたもの（7.3、8章）。
+    param([Parameter(Mandatory = $true)]$Settings)
+    $used = [Collections.Generic.List[string]]::new()
+    foreach ($source in $script:CWSourceOrder) {
+        $use = $source -ceq 'CISAKEV'
+        if ($source -ceq 'NVD') { $use = @($Settings.Software).Count -gt 0 }
+        foreach ($product in $Settings.Products) { if ($product.Source -ceq $source) { $use = $true } }
+        if ($use) { $used.Add($source) }
     }
-    $id = $ids[$ids.Length - 1]
-    $path = Join-Path $folder ($id + '.json')
-    $read = Read-CWJsonFile -Path $path
-    if (-not $read.Ok) { throw ($path + ': 最新の設定を読めません（' + $read.Reason + '）。') }
-    $file = ConvertFrom-CWSettingsFile -Value $read.Value -Label $path
-    return [pscustomobject]@{ Id = $id; Path = $path; SavedBy = $file.SavedBy; Settings = $file.Settings }
+    return , $used.ToArray()
 }
 
-function Save-CWSettings {
-    # Settings（ConvertTo-CWSettings が返す形）を、保存済みのどれよりも後になる新しいファイルに
-    # 保存し、次の収集から有効にする。読み直したときに正しいと認められない設定は、保存しない。
-    param(
-        [Parameter(Mandatory = $true)][string]$DataDirectory,
-        [Parameter(Mandatory = $true)]$Settings,
-        [Parameter(Mandatory = $true)][string]$By,
-        [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow
-    )
-    $text = ConvertTo-CWJson ([ordered]@{ SavedBy = $By; Settings = (ConvertTo-CWSettingsData $Settings) })
-    [void](ConvertFrom-CWSettingsFile -Value (ConvertFrom-CWJson -Text $text) -Label '保存する設定')
-    $folder = Join-Path $DataDirectory 'settings'
-    $id = New-CWOperationId -Folder $folder -Extension '.json' -NowUtc $NowUtc
-    $path = Join-Path $folder ($id + '.json')
-    Write-CWNewFile -Path $path -Text $text
-    return [pscustomobject]@{ Id = $id; Path = $path }
+function Read-CWSettingsFile {
+    # 設定ファイルを読む。@{ Ok; Settings; Reason; Path }。通らなければ、Ok は $false で、Reason に
+    # 場所と理由が入る。例外は投げない。読むときは、他のプログラムの読み書きを妨げない（4.2）。
+    param([string]$Path = $script:CWSettingsPath, [ValidateRange(0, 600000)][int]$WaitMilliseconds = 60000)
+    $result = [pscustomobject]@{ Ok = $false; Settings = $null; Reason = $null; Path = $Path }
+    try { $text = Read-CWText -Path $Path -WaitMilliseconds $WaitMilliseconds }
+    catch [IO.FileNotFoundException] { $result.Reason = '設定ファイルがありません（見本の config\settings.sample.json を写して作る）'; return $result }
+    catch [IO.DirectoryNotFoundException] { $result.Reason = '設定ファイルがありません（見本の config\settings.sample.json を写して作る）'; return $result }
+    catch [IO.IOException] { $result.Reason = '設定ファイルを読めません（' + $_.Exception.Message + '）'; return $result }
+    catch [UnauthorizedAccessException] { $result.Reason = '設定ファイルを読めません（' + $_.Exception.Message + '）'; return $result }
+    try { $result.Settings = ConvertTo-CWSettings (ConvertFrom-CWSettingsJson -Text $text) }
+    catch { $result.Reason = $_.Exception.Message; return $result }
+    $result.Ok = $true
+    return $result
 }

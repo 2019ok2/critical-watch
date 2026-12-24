@@ -37,7 +37,7 @@ $rss = @'
 $urls = ConvertFrom-CWOracleRss -Text $rss
 Assert-CWEqual 'https://www.oracle.com/a/tech/docs/security-alerts/cspunov2026csaf.json|https://www.oracle.com/a/tech/docs/security-alerts/cpuoct2026csaf.json|https://www.oracle.com/docs/tech/security-alerts/cve-2022-21500csaf.json' ($urls -join '|') '文書の URL を、前後の空白と改行を除いて、載っている順に読む。'
 Assert-CWEqual 3 (ConvertFrom-CWOracleRss -Text ([string][char]0xFEFF + $rss)).Count '先頭に BOM があっても読める。'
-Assert-CWEqual 1 @(ConvertFrom-CWOracleRss -Text '<rss><channel><item><link>https://www.oracle.com/docs/tech/security-alerts/cpujan2026csaf.json</link></item></channel></rss>').Count '1件の RSS は、1件の一覧になる。'
+Assert-CWEqual 1 (ConvertFrom-CWOracleRss -Text '<rss><channel><item><link>https://www.oracle.com/docs/tech/security-alerts/cpujan2026csaf.json</link></item></channel></rss>').Count '1件の RSS は、1件の一覧になる。'
 
 Assert-ReadFails { ConvertFrom-CWOracleRss -Text '<html><body>Access Denied' } 'Oracle の文書の一覧が、XML として読めません: ' 'XML でない応答は失敗にする。'
 Assert-ReadFails { ConvertFrom-CWOracleRss -Text $rss.Substring(0, $rss.Length - 30) } 'Oracle の文書の一覧が、XML として読めません: ' '途中で切れた RSS は失敗にする。'

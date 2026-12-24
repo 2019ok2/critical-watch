@@ -1,6 +1,9 @@
 ﻿# NVD（docs/design.md 7.1）: CVE API 2.0 の、変更された CVE の1ページを読む。
 # 取得する URL: https://services.nvd.nist.gov/rest/json/cves/2.0
-# src/Store.ps1（JSON）と src/Observations.ps1 が要る。
+# 観測にするのは、個別に入れたソフトの名前（設定の Software）に当たった CVE だけ。名前は、
+# 届け出た組織が書いた製品（affected）と、NVD が脆弱とした CPE の、開発元と製品の部分に当てる。
+# どちらも無い記録は、説明文に当てる（7.1 の「個別に入れたソフト」）。
+# src/Store.ps1（JSON）、src/Observations.ps1、src/Names.ps1 が要る。
 
 $script:CWNvdUrl = 'https://services.nvd.nist.gov/rest/json/cves/2.0'
 $script:CWNvdPageSize = 2000
@@ -27,6 +30,89 @@ function Get-CWNvdScope {
     }
     if ($parts.Count -eq 0) { return $null }
     return ($parts.ToArray() -join ', ')
+}
+
+function Get-CWNvdVersions {
+    # 届け出た組織が書いた版の記載（versions）を、1つの文にする（">= 6.0.0, <= 6.0.46; 7.0.0"）。
+    # 記載が無ければ $null。影響ありでない状態（unaffected など）は、語を添える。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Product, [Parameter(Mandatory = $true)][string]$Where)
+    $versions = Get-CWJsonValue $Product 'versions' List $Where -Optional
+    if ($null -eq $versions) { return $null }
+    $parts = [Collections.Generic.List[string]]::new()
+    foreach ($entry in $versions) {
+        $entry = Get-CWJsonObject $entry ($Where + ': versions の項目')
+        $from = Get-CWJsonValue $entry 'version' Text ($Where + ': versions の項目') -Optional
+        $below = Get-CWJsonValue $entry 'lessThan' Text ($Where + ': versions の項目') -Optional
+        $upTo = Get-CWJsonValue $entry 'lessThanOrEqual' Text ($Where + ': versions の項目') -Optional
+        $status = Get-CWJsonValue $entry 'status' Text ($Where + ': versions の項目') -Optional
+        $text = ''
+        if ($below -or $upTo) {
+            $ends = [Collections.Generic.List[string]]::new()
+            # 始めが 0 や * の範囲は、上の端だけを書く。
+            if ($from -and @('0', '*') -cnotcontains $from) { $ends.Add('>= ' + $from) }
+            if ($below) { $ends.Add('< ' + $below) }
+            if ($upTo) { $ends.Add('<= ' + $upTo) }
+            $text = $ends.ToArray() -join ', '
+        }
+        elseif ($from) { $text = $from }
+        if (-not $text) { continue }
+        if ($status -and $status -cne 'affected') { $text += '（' + $status + '）' }
+        if (-not $parts.Contains($text)) { $parts.Add($text) }
+    }
+    if ($parts.Count -eq 0) { return $null }
+    return ($parts.ToArray() -join '; ')
+}
+
+function Get-CWNvdNames {
+    # CVE の記録の、名前を当てる文（そろえたもの）の一覧。届け出た組織が書いた製品と、NVD が脆弱
+    # とした CPE の、開発元と製品の部分。どちらも無ければ、英語の説明文。採点などのほかの項目は
+    # 読まない。たどる項目の形が想定と違えば、例外を投げる（呼び出し側が、記録の文の全体に当てる）。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Cve)
+    $names = [Collections.Generic.List[string]]::new()
+    $where = 'NVD の CVE'
+    foreach ($source in (Get-CWJsonValue $Cve 'affected' List $where -Optional)) {
+        $source = Get-CWJsonObject $source ($where + ': affected の項目')
+        foreach ($product in (Get-CWJsonValue $source 'affectedData' List ($where + ': affected の項目') -Optional)) {
+            $product = Get-CWJsonObject $product ($where + ': affectedData の項目')
+            $text = ''
+            foreach ($field in @('vendor', 'product', 'packageName')) {
+                $value = Get-CWJsonValue $product $field Text ($where + ': affectedData の項目') -Optional
+                if ($value) { $text += ' ' + $value }
+            }
+            $text = ConvertTo-CWNameWords $text
+            if ($text) { $names.Add($text) }
+        }
+    }
+    foreach ($configuration in (Get-CWJsonValue $Cve 'configurations' List $where -Optional)) {
+        $configuration = Get-CWJsonObject $configuration ($where + ': configurations の項目')
+        foreach ($node in (Get-CWJsonValue $configuration 'nodes' List ($where + ': configurations の項目') -Optional)) {
+            $node = Get-CWJsonObject $node ($where + ': nodes の項目')
+            foreach ($match in (Get-CWJsonValue $node 'cpeMatch' List ($where + ': nodes の項目'))) {
+                $match = Get-CWJsonObject $match ($where + ': cpeMatch の項目')
+                if (-not (Get-CWJsonValue $match 'vulnerable' Flag ($where + ': cpeMatch の項目'))) { continue }
+                $cpe = Get-CWCpeNames (Get-CWJsonValue $match 'criteria' Text ($where + ': cpeMatch の項目'))
+                if ($null -eq $cpe) { continue }
+                $text = ConvertTo-CWNameWords ($cpe.Vendor + ' ' + $cpe.Product)
+                if ($text) { $names.Add($text) }
+            }
+        }
+    }
+    if ($names.Count -eq 0) {
+        foreach ($description in (Get-CWJsonValue $Cve 'descriptions' List $where)) {
+            $description = Get-CWJsonObject $description ($where + ': descriptions の項目')
+            if ((Get-CWJsonValue $description 'lang' Text ($where + ': descriptions の項目')) -cne 'en') { continue }
+            $text = ConvertTo-CWNameWords (Get-CWJsonValue $description 'value' Text ($where + ': descriptions の項目'))
+            if ($text) { $names.Add($text) }
+        }
+    }
+    return , $names.ToArray()
+}
+
+function Test-CWNvdNames {
+    # Names（そろえた文の一覧）のどれかに、Phrases（そろえたソフトの名前）のどれかが当たるか。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Names, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Phrases)
+    foreach ($name in $Names) { foreach ($phrase in $Phrases) { if (Test-CWNamePhrase -Words $name -Phrase $phrase) { return $true } } }
+    return $false
 }
 
 function ConvertFrom-CWNvdCve {
@@ -70,16 +156,47 @@ function ConvertFrom-CWNvdCve {
         }
         $observation.Scores = $scores.ToArray()
     }
-    # configurations が無い応答は、製品について何も記載していない。その理由は応答に書かれていない。
+    # 行は2種類。届け出た組織が書いた製品（affected）と、NVD が脆弱とした CPE（configurations）。
+    # どちらも無い応答は、製品について何も記載していない。その理由は応答に書かれていない。
     # まだ分析されていない CVE も、Deferred や Rejected の CVE も、この形で来る（7.1）。
+    $rows = [Collections.Generic.List[object]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    $stated = $false
+    $affected = Get-CWJsonValue $Cve 'affected' List $where -Optional
+    if ($null -ne $affected) {
+        foreach ($source in $affected) {
+            $source = Get-CWJsonObject $source ($where + ': affected の項目')
+            foreach ($product in (Get-CWJsonValue $source 'affectedData' List ($where + ': affected の項目') -Optional)) {
+                $product = Get-CWJsonObject $product ($where + ': affectedData の項目')
+                $parts = [Collections.Generic.List[string]]::new()
+                $item = $null
+                foreach ($field in @('vendor', 'product', 'packageName')) {
+                    $value = Get-CWJsonValue $product $field Text ($where + ': affectedData の項目') -Optional
+                    if (-not $value -or -not $value.Trim()) { continue }
+                    $parts.Add($value.Trim())
+                    # 除くときの名前は、製品名。開発元の名前は付けない（7.1）。
+                    if ($field -cne 'vendor' -and $null -eq $item) { $item = $value.Trim() }
+                }
+                if ($null -eq $item) { continue }
+                $stated = $true
+                $name = $parts.ToArray() -join ' '
+                $scope = Get-CWNvdVersions $product ($where + ': affectedData の項目')
+                if ($seen.Add($name + '|' + [string]$scope)) { $rows.Add([ordered]@{ Name = $name; Item = $item; Scope = $scope; Status = 'Affected' }) }
+            }
+        }
+    }
     $configurations = Get-CWJsonValue $Cve 'configurations' List $where -Optional
     $observation.Rows = $null
     if ($null -ne $configurations) {
-        $rows = [Collections.Generic.List[object]]::new()
-        $seen = [Collections.Generic.HashSet[string]]::new()
+        # nodes の無い項目は、製品について何も記載していない。仕様では必須だが、実際の応答に
+        # 中身の無い項目（{}）がある（7.1）。nodes のある項目が1つも無ければ、記載なし。
+        if ($configurations.Count -eq 0) { $stated = $true }
         foreach ($configuration in $configurations) {
             $configuration = Get-CWJsonObject $configuration ($where + ': configurations の項目')
-            foreach ($node in (Get-CWJsonValue $configuration 'nodes' List ($where + ': configurations の項目'))) {
+            $nodes = Get-CWJsonValue $configuration 'nodes' List ($where + ': configurations の項目') -Optional
+            if ($null -eq $nodes) { continue }
+            $stated = $true
+            foreach ($node in $nodes) {
                 $node = Get-CWJsonObject $node ($where + ': nodes の項目')
                 foreach ($match in (Get-CWJsonValue $node 'cpeMatch' List ($where + ': nodes の項目'))) {
                     $match = Get-CWJsonObject $match ($where + ': cpeMatch の項目')
@@ -88,29 +205,59 @@ function ConvertFrom-CWNvdCve {
                     $scope = Get-CWNvdScope $match ($where + ': cpeMatch の項目')
                     # 影響を受けると記載された CPE だけを使う。ほかの CPE は、動く環境を示している（5.2）。
                     if (-not $vulnerable) { continue }
-                    if ($seen.Add($name + '|' + [string]$scope)) { $rows.Add([ordered]@{ Name = $name; Scope = $scope; Status = 'Affected' }) }
+                    $item = $null
+                    $cpe = Get-CWCpeNames $name
+                    if ($null -ne $cpe) { $item = $cpe.Product }
+                    if ($seen.Add($name + '|' + [string]$scope)) { $rows.Add([ordered]@{ Name = $name; Item = $item; Scope = $scope; Status = 'Affected' }) }
                 }
             }
         }
-        $observation.Rows = $rows.ToArray()
     }
+    if ($stated) { $observation.Rows = $rows.ToArray() }
     return $observation
 }
 
 function ConvertFrom-CWNvdPage {
-    # NVD CVE API 2.0 の1ページ: @{ Total; Start; Records = CVE -> 観測 }。
-    param([Parameter(Mandatory = $true)][string]$Text)
+    # NVD CVE API 2.0 の1ページ: @{ Total; Start; Count = ページの項目の数; Records = CVE -> 観測;
+    # Unread = 読めない記録 }。Names は、個別に入れたソフトの名前。観測にするのは、どれかの名前に
+    # 当たった CVE だけ（7.1）。項目は1つずつ読む。まず、名前を当てる項目だけを読み、当たった
+    # 記録だけを、すべての項目を確かめて読む。読めない記録（Unread）にするのは、名前に当たった
+    # ものだけ。名前を当てる項目の形が想定と違う記録は、記録の文の全体に名前を当て、当たれば
+    # 読めない記録にする。関係の無い CVE の形の崩れで、NVD の続きの位置を止めないため。
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Names)
     $page = Get-CWJsonObject (ConvertFrom-CWJson -Text $Text) 'NVD の応答'
     $items = Get-CWJsonValue $page 'vulnerabilities' List 'NVD の応答'
     $total = Get-CWJsonValue $page 'totalResults' Count 'NVD の応答'
     $start = Get-CWJsonValue $page 'startIndex' Count 'NVD の応答'
+    $phrases = [Collections.Generic.List[string]]::new()
+    foreach ($name in $Names) { $phrase = ConvertTo-CWNameWords $name; if ($phrase -and -not $phrases.Contains($phrase)) { $phrases.Add($phrase) } }
+    $phrases = $phrases.ToArray()
     $records = [ordered]@{}
+    $unread = [Collections.Generic.List[object]]::new()
     foreach ($item in $items) {
-        $item = Get-CWJsonObject $item 'NVD の vulnerabilities の項目'
-        $observation = ConvertFrom-CWNvdCve (Get-CWJsonValue $item 'cve' Object 'NVD の vulnerabilities の項目')
-        $key = [string]$item['cve']['id']
-        if ($records.Contains($key)) { throw ('NVD が、1ページに ' + $key + ' を2回返しました。') }
-        $records[$key] = $observation
+        $key = $null
+        $cve = $null
+        $hit = $false
+        try {
+            $item = Get-CWJsonObject $item 'NVD の vulnerabilities の項目'
+            $cve = Get-CWJsonValue $item 'cve' Object 'NVD の vulnerabilities の項目'
+            $id = Get-CWJsonValue $cve 'id' Text 'NVD の CVE'
+            if ($id -cmatch $script:CWCvePattern) { $key = $id }
+            $hit = Test-CWNvdNames -Names (Get-CWNvdNames $cve) -Phrases $phrases
+        }
+        catch {
+            # 名前を当てる項目を読めない。記録の文のどこかに名前が当たるときだけ、読めない記録にする。
+            if (Test-CWNvdNames -Names @((ConvertTo-CWNameWords (ConvertTo-CWJson $item))) -Phrases $phrases) { $unread.Add((New-CWUnread $key $_.Exception.Message)) }
+            continue
+        }
+        if (-not $hit) { continue }
+        try {
+            $observation = ConvertFrom-CWNvdCve $cve
+            if ($records.Contains($key)) { throw ('NVD が、1ページに ' + $key + ' を2回返しました。') }
+            $records[$key] = $observation
+        }
+        catch { $unread.Add((New-CWUnread $key $_.Exception.Message)) }
     }
-    return [ordered]@{ Total = [int]$total; Start = [int]$start; Records = $records }
+    Remove-CWUnreadRecords $records $unread.ToArray()
+    return [ordered]@{ Total = [int]$total; Start = [int]$start; Count = $items.Count; Records = $records; Unread = $unread.ToArray() }
 }

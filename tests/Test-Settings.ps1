@@ -1,127 +1,156 @@
 ﻿#Requires -Version 5.1
-# 設定（docs/design.md 7.3）: 既定の設定、保存と最新の設定の読み取り、規則に合わない設定を
-# 使わず保存もしないための確かめ。
+# 設定（docs/design.md 7.3）: 人が書いた1つのファイルを、厳しく読む。全体が通ったときだけ使い、
+# 通らないときは、場所と理由を返す。書き間違いの扱いの表を、1行ずつ確かめる。
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'Assert.ps1')
 . (Join-Path $PSScriptRoot 'SourceRules.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Store.ps1')
+. (Join-Path $script:CWRepositoryRoot 'src\Names.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')
 
-$invariant = [Globalization.CultureInfo]::InvariantCulture
-$now = [DateTimeOffset]::Parse('2026-12-09T03:00:00.000Z', $invariant)
-$defaultPath = Join-Path $script:CWRepositoryRoot 'config\settings.json'
-
-function Get-CWTargetNames {
-    param([Parameter(Mandatory = $true)]$Settings)
-    return (@($Settings.Targets | ForEach-Object { $_.Name }) -join '|')
+$sample = @'
+{
+  "Products": [
+    { "Name": "RHEL 8", "Except": ["webkit2gtk3", "firefox", "thunderbird"] },
+    { "Name": "Amazon Linux 2023" },
+    { "Name": "MySQL", "Except": ["MySQL Cluster", "MySQL Workbench"] }
+  ],
+  "Software": [
+    { "Name": "nginx", "Except": ["nginx-ui"] },
+    { "Name": "Zabbix" }
+  ],
+  "ScoreChange": {
+    "Notify": true,
+    "Direction": "Both",
+    "MinimumDifference": 0.1,
+    "NotifyNewScorer": true
+  }
+}
+'@
+$folder = New-CWTestFolder 'Settings'
+$script:CWFileNumber = 0
+function Read-Text([string]$Text) {
+    # 文をファイルに書いて、収集と同じ部品で読む。
+    $script:CWFileNumber++
+    $path = Join-Path $folder ('settings-' + $script:CWFileNumber + '.json')
+    Write-CWNewFile -Path $path -Text $Text
+    return (Read-CWSettingsFile -Path $path -WaitMilliseconds 0)
+}
+function Assert-Refused([string]$Text, [string[]]$Reason, [string]$What) {
+    $read = Read-Text $Text
+    Assert-CWTrue (-not $read.Ok -and $null -eq $read.Settings) ('通らない: ' + $What)
+    foreach ($part in $Reason) { Assert-CWTrue ($read.Reason.Contains($part)) ($What + ' の理由は「' + $part + '」を示す: ' + $read.Reason) }
 }
 
-# 最初に保存するまでは、既定の設定が有効。
-$data = New-CWTestFolder 'Settings'
-$read = Read-CWSettings -DataDirectory $data
-Assert-CWEqual $defaultPath $read.Path '既定の設定は config\settings.json から読む。'
-Assert-CWTrue ($null -eq $read.Id -and $null -eq $read.SavedBy) '既定の設定には、保存した人がいない。'
+# 1. 設計書の例は通る。
+$read = Read-Text $sample
+Assert-CWTrue $read.Ok ('設計書の例は通る: ' + $read.Reason)
 $settings = $read.Settings
-Assert-CWEqual 'RHEL|Amazon Linux|MySQL' (Get-CWTargetNames $settings) '既定の製品。'
-Assert-CWEqual 0 $settings.Targets[0].Sources.Length 'RHEL は、すべての取得元で探す。'
-Assert-CWEqual 'OracleMySQL' ($settings.Targets[2].Sources -join ',') 'MySQL は、Oracle だけで探す。'
-Assert-CWEqual 'NVD,RedHat,AmazonLinux2023,OracleMySQL,CISAKEV' ($settings.Sources -join ',') 'すべての取得元を使う。'
+Assert-CWEqual 'RHEL 8|Amazon Linux 2023|MySQL' (@($settings.Products | ForEach-Object { $_.Name }) -join '|') '基本の製品。'
+Assert-CWEqual 'RedHat|AmazonLinux2023|OracleMySQL' (@($settings.Products | ForEach-Object { $_.Source }) -join '|') '基本の製品の取得元は、プログラムが持つ。'
+Assert-CWEqual 'nginx|Zabbix' (@($settings.Software | ForEach-Object { $_.Name }) -join '|') '個別に入れたソフト。'
+Assert-CWEqual 'RHEL 8|Amazon Linux 2023|MySQL|nginx|Zabbix' (@($settings.Targets | ForEach-Object { $_.Name }) -join '|') '監視製品は、その両方。'
+Assert-CWEqual 'Product|Product|Product|Software|Software' (@($settings.Targets | ForEach-Object { $_.Kind }) -join '|') '監視製品の種類。'
+Assert-CWEqual 'webkit2gtk3|firefox|thunderbird' ($settings.Products[0].Except -join '|') '除く名前は、書かれたまま持つ。'
+Assert-CWEqual 'mysql cluster|mysql workbench' ($settings.Products[2].ExceptKeys -join '|') '除く名前の、そろえた形。'
+Assert-CWEqual 0 $settings.Products[1].Except.Length 'Except は省ける。'
+Assert-CWEqual 'nginx ui' ($settings.Software[0].ExceptKeys -join '|') 'ソフトの除く名前。'
 Assert-CWTrue ($settings.ScoreChange.Notify -is [bool] -and $settings.ScoreChange.Notify) 'スコアの変化を通知する。'
 Assert-CWEqual 'Both' $settings.ScoreChange.Direction '上がる変化も下がる変化も通知する。'
 Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) '差の下限は、両方のエンジンでちょうど 0.1。'
-Assert-CWTrue ($settings.ScoreChange.NotifyNewScorer -is [bool] -and $settings.ScoreChange.NotifyNewScorer) '新しい採点者のスコアを通知する。'
-Assert-CWTrue ($settings.InitialLookbackDays -is [int] -and $settings.InitialLookbackDays -eq 1) '最初の収集は、1日さかのぼる。'
+Assert-CWEqual 'NVD,CISAKEV,AmazonLinux2023,OracleMySQL,RedHat' ((Get-CWUsedSources $settings) -join ',') '使う取得元は、監視製品が決める。調査を行う順に並ぶ。'
 
-# 保存した設定は、そこから有効になり、保存した人が記録される。
-$settings.ScoreChange.Direction = 'Up'
-$settings.ScoreChange.MinimumDifference = [decimal]0.5
-$settings.Targets = @($settings.Targets | Where-Object { $_.Name -ne 'MySQL' })
-$first = Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\first' -NowUtc $now
-Assert-CWTrue ($first.Id -cmatch '^20261209T030000000Z-[0-9a-f]{8}$') '保存したファイルの名前は、その時刻になる。'
-$read = Read-CWSettings -DataDirectory $data
-Assert-CWEqual $first.Id $read.Id '保存した設定が有効になる。'
-Assert-CWEqual 'TEST\first' $read.SavedBy '設定に、保存した人が記録される。'
-Assert-CWEqual 'Up' $read.Settings.ScoreChange.Direction '変えた選択が保たれる。'
-Assert-CWTrue ($read.Settings.ScoreChange.MinimumDifference -eq 0.5) '変えた数が保たれる。'
-Assert-CWEqual 'RHEL|Amazon Linux' (Get-CWTargetNames $read.Settings) '外した製品は、外れたまま。'
-Assert-CWEqual 'SavedBy,Settings' (@((ConvertFrom-CWJson -Text (Read-CWText -Path $first.Path)).Keys) -join ',') '保存したファイルは、保存した人と設定を持つ。'
+# 2. 使う取得元: CISA KEV はいつも。NVD は、個別に入れたソフトがあるときだけ。
+$only = (Read-Text '{"Products":[{"Name":"RHEL 8"}],"Software":[],"ScoreChange":{"Notify":true,"Direction":"Up","MinimumDifference":10,"NotifyNewScorer":false}}').Settings
+Assert-CWEqual 'CISAKEV,RedHat' ((Get-CWUsedSources $only) -join ',') 'RHEL 8 だけなら、CISA KEV と Red Hat。'
+Assert-CWTrue ($only.ScoreChange.MinimumDifference -eq 10 -and $only.ScoreChange.Direction -ceq 'Up') '範囲の端の値は認める。'
+$soft = (Read-Text '{"Products":[],"Software":[{"Name":"Apache Tomcat"}],"ScoreChange":{"Notify":false,"Direction":"Both","MinimumDifference":0.5,"NotifyNewScorer":true}}').Settings
+Assert-CWEqual 'NVD,CISAKEV' ((Get-CWUsedSources $soft) -join ',') 'ソフトだけなら、NVD と CISA KEV。'
+Assert-CWEqual 'apache tomcat' $soft.Software[0].Key 'ソフトの名前の、そろえた形。'
 
-# 時計が戻っても、最後の保存が有効。
-$settings.ScoreChange.Direction = 'Both'
-$second = Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\second' -NowUtc $now.AddHours(-1)
-Assert-CWTrue ([string]::CompareOrdinal($second.Id, $first.Id) -gt 0) '時計が戻っても、保存は前の保存の後になる。'
-Assert-CWEqual 'TEST\second' (Read-CWSettings -DataDirectory $data).SavedBy '最後の保存が有効。'
-Write-CWNewFile -Path (Join-Path $data 'settings\notes.json') -Text '設定ではない'
-Assert-CWEqual 'TEST\second' (Read-CWSettings -DataDirectory $data).SavedBy 'フォルダーにあるほかのファイルは、設定ではない。'
-
-# 規則に合わない設定は保存しない。
-$settings.ScoreChange.MinimumDifference = [decimal]0.05
-$failure = Assert-CWThrows { Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\third' -NowUtc $now } '規則に合わない設定は保存しない。'
-Assert-CWTrue ($failure.Message.Contains('MinimumDifference')) ('失敗は、項目の名前を示す: ' + $failure.Message)
-$settings.ScoreChange.MinimumDifference = [decimal]0.1
-[void](Assert-CWThrows { Save-CWSettings -DataDirectory $data -Settings $settings -By ' ' -NowUtc $now } '保存する人が無ければ、設定は保存しない。')
-Assert-CWEqual 2 (Get-CWStoredIds -Folder (Join-Path $data 'settings') -Extension '.json' -Pattern $script:CWOperationIdPattern).Length 'そのためのファイルは作られない。'
-
-# 最新の設定が読めなければ、読み取りは止まる。前の設定も既定の設定も、代わりには使わない。
-# 新しく保存すれば、また設定が有効になる。
-$data = New-CWTestFolder 'SettingsCut'
-[void](Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\good' -NowUtc $now)
-Write-CWNewFile -Path (Join-Path $data 'settings\20261209T060000000Z-00000000.json') -Text '{"SavedBy":"TEST\\cut","Settings":{'
-$failure = Assert-CWThrows { Read-CWSettings -DataDirectory $data } '読めない設定では、読み取りが止まる。'
-Assert-CWTrue ($failure.Message.Contains('20261209T060000000Z-00000000.json') -and $failure.Message.Contains('InvalidJson')) ('失敗は、ファイルと理由を示す: ' + $failure.Message)
-$again = Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\again' -NowUtc $now
-Assert-CWTrue ($again.Id -cmatch '^20261209T060000001Z-') '新しい保存は、読めないファイルの後になる。'
-Assert-CWEqual 'TEST\again' (Read-CWSettings -DataDirectory $data).SavedBy '新しい保存が有効になる。'
-
-$data = New-CWTestFolder 'SettingsWrong'
-[void](Save-CWSettings -DataDirectory $data -Settings $settings -By 'TEST\good' -NowUtc $now)
-Write-CWNewFile -Path (Join-Path $data 'settings\20261209T060000000Z-00000000.json') -Text (Read-CWText -Path $first.Path).Replace('"Up"', '"Down"')
-$failure = Assert-CWThrows { Read-CWSettings -DataDirectory $data } '規則に合わない設定では、読み取りが止まる。'
-Assert-CWTrue ($failure.Message.Contains('20261209T060000000Z-00000000.json') -and $failure.Message.Contains('Both か Up ではありません')) ('失敗は、ファイルと項目を示す: ' + $failure.Message)
-
-$brokenDefault = Join-Path (New-CWTestFolder 'SettingsDefault') 'settings.json'
-Write-CWNewFile -Path $brokenDefault -Text ''
-$failure = Assert-CWThrows { Read-CWSettings -DataDirectory (New-CWTestFolder 'SettingsNone') -DefaultPath $brokenDefault } '既定の設定が読めなければ、読み取りが止まる。'
-Assert-CWTrue ($failure.Message.Contains('Empty')) ('失敗は理由を示す: ' + $failure.Message)
-
-# 規則ごとに確かめる。設定は、ファイルや画面から来るときと同じく、JSON を通す。
-$defaultText = Read-CWText -Path $defaultPath
-function Assert-CWRejected {
-    param([Parameter(Mandatory = $true)][scriptblock]$Change, [Parameter(Mandatory = $true)][string]$Reason)
-    $value = ConvertFrom-CWJson -Text $defaultText
-    & $Change $value
-    $value = ConvertFrom-CWJson -Text (ConvertTo-CWJson $value)
-    $failure = Assert-CWThrows { ConvertTo-CWSettings -Value $value -Label '試す設定' } ('設定が拒まれる: ' + $Reason)
-    Assert-CWTrue ($failure.Message.StartsWith('試す設定: ') -and $failure.Message.Contains($Reason)) ('失敗は理由「' + $Reason + '」を示す: ' + $failure.Message)
+# 3. 名前の書き方: RHEL-8 や rhel 8 は RHEL 8 と同じ。RHEL8 は違う名前。
+foreach ($name in @('RHEL-8', 'rhel 8', ' RHEL  8 ')) {
+    $read = Read-Text $sample.Replace('"RHEL 8"', '"' + $name + '"')
+    Assert-CWTrue ($read.Ok -and $read.Settings.Products[0].Name -ceq 'RHEL 8') ('「' + $name + '」は RHEL 8 と同じ: ' + $read.Reason)
 }
-Assert-CWRejected { param($s) $s['Extra'] = 1 } '知らない項目があります: Extra'
-Assert-CWRejected { param($s) [void]$s.Remove('Sources') } '項目がありません: Sources'
-Assert-CWRejected { param($s) $s['Targets'] = @() } '製品が1つもありません'
-Assert-CWRejected { param($s) $s['Targets'][1]['Name'] = 'rhel' } '重なっています: rhel'
-Assert-CWRejected { param($s) $s['Targets'][0]['Name'] = ' ' } 'Targets[0].Name が文字列でないか、空です'
-Assert-CWRejected { param($s) $s['Targets'][0]['Extra'] = 1 } 'Targets[0] に知らない項目があります: Extra'
-Assert-CWRejected { param($s) $s['Targets'][0]['Sources'] = @('Nvd') } '知らない取得元があります: Nvd'
-Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = @('(') } '正しくない正規表現があります: ('
-Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = @() } 'パターンが1つもありません'
-Assert-CWRejected { param($s) $s['Targets'][0]['Patterns'] = '^RHEL' } 'Targets[0].Patterns が一覧ではありません'
-Assert-CWRejected { param($s) $s['Sources'] = @() } '取得元が1つもありません'
-Assert-CWRejected { param($s) $s['Sources'] = @('NVD', 'NVD') } 'に NVD が2回あります'
-Assert-CWRejected { param($s) $s['ScoreChange']['Direction'] = 'both' } 'Both か Up ではありません'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 0.05 } '0.1 刻み'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 0 } '0.1 から 10 まで'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = 10.5 } '0.1 から 10 まで'
-Assert-CWRejected { param($s) $s['ScoreChange']['MinimumDifference'] = '0.1' } 'が数ではありません'
-Assert-CWRejected { param($s) $s['ScoreChange']['Notify'] = 'true' } 'true か false ではありません'
-Assert-CWRejected { param($s) $s['ScoreChange']['Extra'] = $true } 'ScoreChange に知らない項目があります: Extra'
-Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 0 } '1 から 365 までの整数ではありません'
-Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 366 } '1 から 365 までの整数ではありません'
-Assert-CWRejected { param($s) $s['InitialLookbackDays'] = 1.5 } '1 から 365 までの整数ではありません'
-$failure = Assert-CWThrows { ConvertTo-CWSettings -Value (ConvertFrom-CWJson -Text $defaultText.Replace('"Targets"', '"targets"')) -Label '試す設定' } '名前は大文字と小文字を区別する。'
-Assert-CWTrue ($failure.Message.Contains('知らない項目があります: targets')) ('失敗は、項目の名前を示す: ' + $failure.Message)
-$rangeEnds = ConvertFrom-CWJson -Text $defaultText.Replace('"MinimumDifference": 0.1', '"MinimumDifference": 10').Replace('"InitialLookbackDays": 1', '"InitialLookbackDays": 365')
-$ends = ConvertTo-CWSettings -Value $rangeEnds -Label '試す設定'
-Assert-CWTrue ($ends.ScoreChange.MinimumDifference -eq 10 -and $ends.InitialLookbackDays -eq 365) '範囲の両端の値は認める。'
+Assert-Refused $sample.Replace('"RHEL 8"', '"RHEL8"') @('Products[0].Name', 'RHEL8', 'RHEL 8、Amazon Linux 2023、MySQL') '空白の無い RHEL8'
+Assert-Refused $sample.Replace('"RHEL 8"', '"RHEL 9"') @('Products[0].Name', 'RHEL 9') '基本の製品に無い RHEL 9'
+
+# 4. 同じ設定は、同じ文になる。判定の記録に残した中身は、読み直せる。
+$text = Get-CWSettingsText $settings
+Assert-CWEqual $text (Get-CWSettingsText (Read-Text $sample.Replace('"RHEL 8"', '"rhel-8"')).Settings) '書き方が違っても、同じ設定は同じ文になる。'
+Assert-CWTrue ($text -cne (Get-CWSettingsText (Read-Text $sample.Replace('"firefox", ', '')).Settings)) 'Except が違えば、違う文になる。'
+$again = ConvertTo-CWSettings (ConvertFrom-CWJson -Text $text)
+Assert-CWEqual $text (Get-CWSettingsText $again) '記録に残した設定の中身を、読み直せる。'
+Assert-CWEqual 'RedHat' $again.Products[0].Source '読み直した設定も、取得元を持つ。'
+
+# 5. ファイルが無い。JSON として読めない。場所は、行の番号で示す。
+$read = Read-CWSettingsFile -Path (Join-Path $folder 'none.json') -WaitMilliseconds 0
+Assert-CWTrue (-not $read.Ok -and $read.Reason.Contains('設定ファイルがありません')) ('ファイルが無ければ通らない: ' + $read.Reason)
+$read = Read-CWSettingsFile -Path (Join-Path $folder 'no-folder\settings.json') -WaitMilliseconds 0
+Assert-CWTrue (-not $read.Ok -and $read.Reason.Contains('設定ファイルがありません')) ('フォルダーが無くても、同じ理由: ' + $read.Reason)
+Assert-Refused '' @('ファイルが空です') '空のファイル'
+Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" },', '{ "Name": "Amazon Linux 2023" }') @('5行目', '「,」か「]」がありません') '「,」の抜け'
+Assert-Refused $sample.Replace('"Name": "Zabbix" }', '"Name": "Zabbix }') @('9行目', '閉じていません') '閉じていない「"」'
+Assert-Refused $sample.Replace('{ "Name": "Zabbix" }', '{ "Name": "Zabbix" },') @('10行目', '最後の値の後ろには「,」を書きません') '一覧の最後の余分な「,」'
+Assert-Refused $sample.Replace('"NotifyNewScorer": true', '"NotifyNewScorer": true,') @('16行目', '最後の項目の後ろには「,」を書きません') '項目の最後の余分な「,」'
+Assert-Refused $sample.Replace('  "Software": [', "  // 個別に入れたソフト`n" + '  "Software": [') @('7行目', 'コメントは書けません') 'コメント'
+Assert-Refused $sample.Replace('"Direction": "Both"', "'Direction': 'Both'") @('13行目', '「"」で始まっていません') '「''」で囲んだ名前'
+Assert-Refused $sample.Replace('"Direction": "Both"', '"Direction": ''Both''') @('13行目', '「"」で囲みます') '「''」で囲んだ値'
+Assert-Refused $sample.Replace('"Notify": true,', '"Notify": true, "Notify": false,') @('12行目', '同じ項目が2回あります: Notify') '同じ項目が2回'
+Assert-Refused ($sample + '}') @('17行目', '余分な文字') '設定の後ろの余分な文字'
+Assert-Refused $sample.Substring(0, $sample.Length - 2) @('「{」が、「}」で閉じていません') '閉じていない「{」'
+Assert-Refused '[]' @('設定 が', '項目の集まりではありません') 'いちばん外が一覧'
+
+# 6. 知らない項目、無い項目、型の違い。理由に、項目の名前を書く。
+Assert-Refused $sample.Replace('"Products"', '"Product"') @('知らない項目があります: Product') '知らない項目 Product'
+Assert-Refused $sample.Replace('"Products"', '"products"') @('知らない項目があります: products') '小文字の products（名前は大文字と小文字を区別する）'
+Assert-Refused $sample.Replace('"Name": "nginx", "Except"', '"Name": "nginx", "Exept"') @('Software[0]', '知らない項目があります: Exept') '知らない項目 Exept'
+Assert-Refused $sample.Replace('{ "Name": "Zabbix" }', '{ "Except": ["x"] }') @('Software[1]', '項目がありません: Name') 'Name の無いソフト'
+Assert-Refused $sample.Replace('"Software": [', '"Sources": ["NVD"], "Software": [') @('知らない項目があります: Sources') '前の形の項目 Sources'
+Assert-Refused '{"Products":[{"Name":"RHEL 8"}],"ScoreChange":{"Notify":true,"Direction":"Both","MinimumDifference":0.1,"NotifyNewScorer":true}}' @('項目がありません: Software') 'Software が無い'
+Assert-Refused '{"Products":[{"Name":"RHEL 8"}],"Software":[]}' @('項目がありません: ScoreChange') 'ScoreChange が無い'
+Assert-Refused $sample.Replace('{ "Name": "Zabbix" }', '"Zabbix"') @('Software[1]', '項目の集まりではありません') '文字列で書いたソフト'
+Assert-Refused $sample.Replace('"Except": ["nginx-ui"]', '"Except": "nginx-ui"') @('Software[0].Except', '一覧ではありません') '一覧でない Except'
+Assert-Refused $sample.Replace('"Except": ["nginx-ui"]', '"Except": [1]') @('Software[0].Except[0]', '文字列ではありません') '文字列でない Except の名前'
+Assert-Refused $sample.Replace('"Name": "Zabbix"', '"Name": null') @('Software[1].Name', '文字列ではありません') 'null の名前'
+Assert-Refused $sample.Replace('"Notify": true', '"Notify": "true"') @('ScoreChange.Notify', 'true か false ではありません') '文字列の true'
+Assert-Refused $sample.Replace('"NotifyNewScorer": true', '"NotifyNewScorer": 1') @('ScoreChange.NotifyNewScorer', 'true か false ではありません') '数の 1'
+Assert-Refused $sample.Replace('"Both"', '"both"') @('ScoreChange.Direction', 'Both か Up ではありません') '小文字の both'
+Assert-Refused $sample.Replace('"MinimumDifference": 0.1', '"MinimumDifference": "0.1"') @('ScoreChange.MinimumDifference', '数ではありません') '文字列の数'
+foreach ($bad in @('0', '0.05', '10.5', '0.15', '-1')) { Assert-Refused $sample.Replace('"MinimumDifference": 0.1', '"MinimumDifference": ' + $bad) @('ScoreChange.MinimumDifference', '0.1 から 10 までの 0.1 刻み') ('差の下限 ' + $bad) }
+Assert-Refused $sample.Replace('"NotifyNewScorer": true', '"NotifyNewScorer": true, "Extra": 1') @('ScoreChange', '知らない項目があります: Extra') 'ScoreChange の知らない項目'
+
+# 7. 同じ名前が2回。どちらも空。英数字の無い名前。
+Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "rhel-8" }') @('Products[1].Name', '重なっています') '同じ基本の製品が2回'
+Assert-Refused $sample.Replace('{ "Name": "Zabbix" }', '{ "Name": "NGINX" }') @('Software[1].Name', '重なっています: NGINX') '同じソフトが2回'
+Assert-Refused $sample.Replace('{ "Name": "Zabbix" }', '{ "Name": "MySQL" }') @('Software[1].Name', '重なっています: MySQL') '基本の製品と同じ名前のソフト'
+Assert-Refused '{"Products":[],"Software":[],"ScoreChange":{"Notify":true,"Direction":"Both","MinimumDifference":0.1,"NotifyNewScorer":true}}' @('どちらも空です') 'Products と Software がどちらも空'
+Assert-Refused $sample.Replace('"Name": "Zabbix"', '"Name": "＊＊"') @('Software[1].Name', '英数字が1つもありません') '英数字の無いソフトの名前'
+Assert-Refused $sample.Replace('"nginx-ui"', '" - "') @('Software[0].Except[0]', '英数字が1つもありません') '英数字の無い Except の名前'
+$read = Read-Text $sample.Replace('["nginx-ui"]', '["nginx-ui", "NGINX UI", "njs"]')
+Assert-CWTrue ($read.Ok -and ($read.Settings.Software[0].ExceptKeys -join '|') -ceq 'nginx ui|njs') ('Except に同じ名前を2回書いても、1つとして扱う: ' + $read.Reason)
+
+# 8. BOM は、あっても無くてもよい。文字列の中の「\」の書き方。日本語の名前の一部。
+$read = Read-Text ([string][char]0xFEFF + $sample)
+Assert-CWTrue $read.Ok ('BOM があっても通る: ' + $read.Reason)
+$read = Read-Text $sample.Replace('"Zabbix"', '"Zabbix\u0020Server"')
+Assert-CWTrue ($read.Ok -and $read.Settings.Software[1].Name -ceq 'Zabbix Server') ('「\u」の書き方を読める: ' + $read.Reason)
+Assert-Refused $sample.Replace('"Zabbix"', '"C:\Zabbix"') @('9行目', '使えない「\Z」') '「\」をそのまま書いた名前'
+
+# 9. ほかのプログラムが開いたままでも読める（読み書きを妨げない開き方）。
+$held = Join-Path $folder 'held.json'
+Write-CWNewFile -Path $held -Text $sample
+$stream = [IO.File]::Open($held, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::ReadWrite)
+try { $read = Read-CWSettingsFile -Path $held -WaitMilliseconds 0 } finally { $stream.Dispose() }
+Assert-CWTrue $read.Ok ('エディターが開いたままでも読める: ' + $read.Reason)
+
+# 10. 見本は通る。
+$samplePath = Join-Path $script:CWRepositoryRoot 'config\settings.sample.json'
+$read = Read-CWSettingsFile -Path $samplePath -WaitMilliseconds 0
+Assert-CWTrue $read.Ok ('見本 config\settings.sample.json は通る: ' + $read.Reason)
+Assert-CWEqual (Join-Path $script:CWRepositoryRoot 'config\settings.json') $script:CWSettingsPath '設定ファイルの既定の場所。'
 
 Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')) -join [Environment]::NewLine) '設定の部品は、ソースの規則を守る。'
 

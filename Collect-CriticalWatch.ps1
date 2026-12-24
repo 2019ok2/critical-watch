@@ -1,26 +1,24 @@
 ﻿#Requires -Version 5.1
-# 収集の入口（docs/design.md 8章）。1回の収集をして、収集の記録を新しいファイルとして保存する。
+# 収集の入口（docs/design.md 8章）。1回の収集をする。設定ファイルを読み、取得元ごとの調査と、判定を
+# 順に行い、調査の記録、判定の記録、収集の記録を、新しいファイルとして保存する。
 # タスクの登録を作るまでは、人が手で動かす。同時に2つ動かさない（8章）。
-# メッセージは収集の記録に保存するだけで、Teams にはまだ送らない。
-# 終了コード（9章）: 0 は成功、2 は運用の問題がある、1 は取得を始められないか記録を保存できない。
+# メッセージは判定の記録に保存するだけで、Teams にはまだ送らない。
+# 終了コード（9章）: 0 は成功、2 は運用の問題が続いている、1 は判定に要る記録を読めないか、記録を
+# 保存できない。
 param(
     # データのフォルダー。既定は、クローンの中の records\（7.2）。
-    [string]$DataDirectory = (Join-Path $PSScriptRoot 'records')
+    [string]$DataDirectory = (Join-Path $PSScriptRoot 'records'),
+    # 設定ファイル。既定は、クローンの中の config\settings.json（7.3）。
+    [string]$SettingsPath = (Join-Path $PSScriptRoot 'config\settings.json'),
+    # 渡すと、その取得元の調査と、判定だけを行う（8章）。
+    [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')][string]$Source = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-. (Join-Path $PSScriptRoot 'src\Store.ps1')
-. (Join-Path $PSScriptRoot 'src\Settings.ps1')
-. (Join-Path $PSScriptRoot 'src\Judge.ps1')
-. (Join-Path $PSScriptRoot 'src\Messages.ps1')
-. (Join-Path $PSScriptRoot 'src\Observations.ps1')
-. (Join-Path $PSScriptRoot 'src\Csaf.ps1')
-foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\sources') -Filter '*.ps1' -File | Sort-Object Name)) { . $file.FullName }
-. (Join-Path $PSScriptRoot 'src\Http.ps1')
-. (Join-Path $PSScriptRoot 'src\Collect.ps1')
+. (Join-Path $PSScriptRoot 'src\Load.ps1')
 
 $folder = [IO.Path]::GetFullPath($DataDirectory)
-try { $result = Invoke-CWCollection -DataDirectory $folder -Echo }
+try { $result = Invoke-CWCollection -DataDirectory $folder -SettingsPath ([IO.Path]::GetFullPath($SettingsPath)) -Source $Source -Echo }
 catch {
     # 理由は、進行ログ（logs\<実行ID>.log）にも残っている。
     [Console]::Error.WriteLine('収集を終えられませんでした: ' + $_.Exception.Message)

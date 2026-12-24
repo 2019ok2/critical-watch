@@ -1,0 +1,16 @@
+{
+  "Products": [
+    { "Name": "RHEL 8", "Except": [] },
+    { "Name": "Amazon Linux 2023", "Except": [] },
+    { "Name": "MySQL", "Except": [] }
+  ],
+  "Software": [
+    { "Name": "nginx", "Except": [] }
+  ],
+  "ScoreChange": {
+    "Notify": true,
+    "Direction": "Both",
+    "MinimumDifference": 0.1,
+    "NotifyNewScorer": true
+  }
+}

@@ -106,6 +106,7 @@ foreach ($line in (Read-CWText -Path (Join-Path $Folder 'requests.ndjson')).Spli
     $text = Read-CWText -Path (Join-Path (Join-Path $Folder 'responses') ([string]$request['file']))
     if ($url.StartsWith('https://services.nvd.nist.gov/', [StringComparison]::Ordinal)) {
         $page = ConvertFrom-CWNvdPage -Text $text
+        Assert-CWEqual 0 @($page.Unread).Count ('保存した NVD のページに、読めない記録は無い: ' + $url)
         if ($null -ne $nvdTotal -and $nvdTotal -ne $page.Total) { throw 'NVD のページの総数が食い違っています。' }
         $nvdTotal = $page.Total
         foreach ($key in $page.Records.Keys) {
@@ -125,6 +126,7 @@ foreach ($line in (Read-CWText -Path (Join-Path $Folder 'requests.ndjson')).Spli
     }
     elseif ($url.StartsWith('https://access.redhat.com/hydra/rest/securitydata/cve.json?', [StringComparison]::Ordinal)) {
         $page = ConvertFrom-CWRedHatListPage -Text $text
+        Assert-CWEqual 0 @($page.Unread).Count ('保存した Red Hat の一覧のページに、読めない記録は無い: ' + $url)
         $query = [regex]::Replace($url, '&page=[0-9]+', '')
         if (-not $redHatQueries.ContainsKey($query)) { $redHatQueries[$query] = $false }
         if ($page.End) { $redHatQueries[$query] = $true }
@@ -136,11 +138,14 @@ foreach ($line in (Read-CWText -Path (Join-Path $Folder 'requests.ndjson')).Spli
         }
     }
     elseif ($url.EndsWith('/known_exploited_vulnerabilities.json', [StringComparison]::Ordinal)) {
-        $kev = ConvertFrom-CWKevCatalog -Text $text
+        $kevRead = ConvertFrom-CWKevCatalog -Text $text
+        Assert-CWEqual 0 @($kevRead.Unread).Count '保存した CISA KEV のカタログに、読めない記録は無い。'
+        $kev = $kevRead.Records
         foreach ($item in (ConvertFrom-CWJson -Text $text)['vulnerabilities']) { [void]$wasCritical.Add([string]$item['cveID']) }
     }
     elseif ($url -ceq $script:CWAlasUrl) {
         $alas = ConvertFrom-CWAlasList -Text $text
+        Assert-CWEqual 0 @($alas.Unread).Count '保存した ALAS の一覧に、読めない行は無い。'
         foreach ($row in [regex]::Matches($text, "<tr id='([^']+)'>(.*?)</tr>", [Text.RegularExpressions.RegexOptions]::Singleline)) {
             $alasRows++
             if ($row.Groups[2].Value.Contains('>Critical</td>')) { [void]$alasCritical.Add($row.Groups[1].Value); [void]$wasCritical.Add($row.Groups[1].Value) }
@@ -177,7 +182,9 @@ foreach ($document in $oracleUrls) {
     $documents.Add($oracleDocuments[$document])
 }
 Assert-CWEqual $oracleUrls.Count $oracleDocuments.Count '読んだ Oracle の文書は、一覧に載っているものだけ。'
-$oracle = Merge-CWOracleDocuments -Documents $documents.ToArray()
+$oracleMerged = Merge-CWOracleDocuments -Documents $documents.ToArray()
+Assert-CWEqual 0 @($oracleMerged.Unread).Count '保存した Oracle の文書に、読めない項目は無い。'
+$oracle = $oracleMerged.Records
 Assert-CWEqual (Get-SortedText $oracleListed) (Get-SortedText $oracle.Keys) 'Oracle の MySQL の CVE は、元の文書から数えたものと一致する。'
 $oracleRead = New-KeySet
 foreach ($key in $oracle.Keys) { foreach ($score in $oracle[$key].Scores) { if ($score.Score -ge 9) { [void]$oracleRead.Add([string]$key) } } }

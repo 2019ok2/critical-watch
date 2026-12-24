@@ -146,13 +146,24 @@ function Start-CWHttpServer {
 
 function New-CWHttpStep {
     # 偽のサーバーが返す応答1つ。Text は UTF-8 にして返す。Bytes を渡せば、そのバイト列を返す。
-    param([int]$Status = 200, [string]$Text = '', [byte[]]$Bytes, [switch]$Gzip, [int]$DelayMs = 0, [switch]$Abort)
+    # Gzip は、圧縮して返す。Encoding は、圧縮せずに、Content-Encoding にその値を付けて返す。
+    # FirstBytes は、本文をそのバイト数まで送ったところで、StallMs の間止まる。Cut を付けると、
+    # 止まった後、残りを送らずに接続を切る。LastModified と ETag は、応答に付ける更新時刻と印。
+    # 要求が同じ値を付けてきたら、偽のサーバーは、本文を送らずに 304 を返す。
+    param(
+        [int]$Status = 200, [string]$Text = '', [byte[]]$Bytes, [switch]$Gzip, [string]$Encoding = '', [int]$DelayMs = 0, [switch]$Abort,
+        [int]$FirstBytes = 0, [int]$StallMs = 0, [switch]$Cut, [string]$LastModified = '', [string]$ETag = ''
+    )
     if ($null -eq $Bytes) { $Bytes = [Text.Encoding]::UTF8.GetBytes($Text) }
-    return [ordered]@{ Status = $Status; Base64 = [Convert]::ToBase64String($Bytes); Gzip = [bool]$Gzip; DelayMs = $DelayMs; Abort = [bool]$Abort }
+    return [ordered]@{
+        Status = $Status; Base64 = [Convert]::ToBase64String($Bytes); Gzip = [bool]$Gzip; Encoding = $Encoding; DelayMs = $DelayMs; Abort = [bool]$Abort
+        FirstBytes = $FirstBytes; StallMs = $StallMs; Cut = [bool]$Cut; LastModified = $LastModified; ETag = $ETag
+    }
 }
 
 function Get-CWHttpServerLog {
-    # 偽のサーバーが受けた要求の一覧（Method、Url、UserAgent、Body）。
+    # 偽のサーバーが受けた要求の一覧（Method、Url、UserAgent、AcceptEncoding、IfModifiedSince、
+    # IfNoneMatch、Body）。
     param([Parameter(Mandatory = $true)]$Server)
     $client = [Net.WebClient]::new()
     try { return , (ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString($client.DownloadData($Server.Base + '/__log')))) }

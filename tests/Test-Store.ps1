@@ -128,6 +128,16 @@ Assert-CWEqual '20261209T050000001Z' (New-CWRunId -DataDirectory $data -NowUtc $
 Write-CWNewFile -Path (Join-Path $data 'runs\notes.json') -Text '{}'
 Write-CWNewFile -Path (Join-Path $data 'runs\29991231T000000000Z.json.bak') -Text '{}'
 Assert-CWEqual '20261209T050000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) 'フォルダーにあるほかのファイルは、収集の回ではない。'
+# 実行ID は、収集、判定、取得元ごとの調査で、1つの並びにする（7.2）。
+Write-CWNewFile -Path (Join-Path $data 'judgements\20261209T060000000Z.json') -Text '{}'
+Assert-CWEqual '20261209T060000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) '実行ID は、より後の時刻の判定の記録の後になる。'
+Write-CWNewFile -Path (Join-Path $data 'sites\RedHat\20261209T070000000Z.json') -Text '{}'
+Write-CWNewFile -Path (Join-Path $data 'sites\NVD\20261209T065900000Z.json') -Text '{}'
+Assert-CWEqual '20261209T070000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now) '実行ID は、どの取得元の調査の記録よりも後になる。'
+Assert-CWEqual '20261209T070000000Z' (Get-CWLatestRunId -DataDirectory $data) '保存済みの、いちばん後の実行ID。'
+Assert-CWTrue ($null -eq (Get-CWLatestRunId -DataDirectory (Join-Path $data 'none'))) '何も保存していなければ、いちばん後の実行ID は無い。'
+Assert-CWEqual '20261209T080000001Z' (New-CWRunId -DataDirectory $data -NowUtc $now -Latest '20261209T080000000Z') '最後に作った実行ID を渡せば、それより後にする。'
+Assert-CWEqual '20261209T030000123Z' (New-CWRunId -DataDirectory $data -NowUtc $now -Latest '20261209T020000000Z') '時計が、渡した実行ID より後なら、時計の時刻にする。'
 Assert-CWEqual '20261209T050000000Z' ((Get-CWStoredIds -Folder (Join-Path $data 'runs') -Extension '.json' -Pattern '^[0-9]{8}T[0-9]{9}Z$') -join ',') '決まった形の名前のファイルだけを並べる。'
 Assert-CWEqual 0 (Get-CWStoredIds -Folder (Join-Path $data 'none') -Extension '.json' -Pattern '.').Length '無いフォルダーには、ファイルが無い。'
 

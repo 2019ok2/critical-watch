@@ -1,36 +1,37 @@
-﻿# 判定（docs/design.md 5.1〜5.5）: 取得元の記載から、何が重大か、各記録が監視製品とどう関係
-# するか、その回にどの出来事が確定するかを決める。ファイルも時計も読まない。収集が、前回の
-# 状態とその回の観測を渡し、ここが返したものを保存する。
+﻿# 判定（docs/design.md 5.1〜5.5）: 取得元の記載から、監視製品ごとの関係と重大を決め、その回に
+# どの出来事が確定するかを決める。ファイルも時計も読まない。収集が、前回の状態と、判定が使う
+# 調査の記録の観測を渡し、ここが返したものを保存する。
 #
-# 観測は、1つの取得元が1つの記録（CVE か、CVE の無いアドバイザリ）について記載したこと:
-# Published    ISO の時刻か $null      Description  文字列か $null    Url  文字列か $null
-# Scores       @{ Scorer; Version; Score } の一覧    CVSS の基本スコア
-# Ratings      @{ Rater; Level } の一覧              公開元の深刻度
-# KevAdded     日付か $null（CISA KEV だけ）          Rejected  NVD が却下したら $true
-# Rows         @{ Name; Scope; Status } の一覧   製品の行。製品名か CPE、対象の版やパッケージ
-#              （取得元が示さなければ $null）、Affected、NotAffected、UnderInvestigation か、
-#              取得元が使う、判定の知らない語
-# 応答に記載が無かったとき、Scores、Ratings、Rows は $null になる（7.1）。その取得元は前の記載を
-# 保つ。「スコアが無い」でも「製品が無い」でもない（5.2）。
-# 状態は @{ Records; Completed; Targets }:
-# Records    キー -> @{ Sources = 取得元 -> @{ Content; FirstSeen; LastChecked; RowsChecked }; Baseline }
-#            RowsChecked は、応答が行を記載した最後の回（どの回も記載していなければ $null）
-# Completed  取得元 -> その取得元を最後まで読んだ、最後の実行ID
-# Targets    前回の監視製品。製品の追加や変更を見つけるため（5.5）
-# src/Store.ps1（ID）が要る。
+# 観測は、1つの取得元が1つの記録（CVE か、CVE の無い勧告）について記載したこと（src/Observations.ps1）。
+# 応答に記載が無かった Scores、Ratings、Rows は $null で、その取得元の前の記載を保つ（5.2）。
+# 状態は @{ Records; Completed; Since; Settings }:
+# Records    キー -> @{ Sources = 取得元 -> @{ Content; FirstSeen; LastChecked; RowsChecked; Cleared };
+#            Baseline = 製品 -> @{ Scores; Rating; Rater } }
+#            LastChecked は、その観測を読んだ調査の実行ID。RowsChecked は、行の記載があった最後の
+#            調査の実行ID（どの回も記載していなければ $null）。Cleared は、Red Hat が、その製品の
+#            行をすべて影響なしにしたとき $true。
+# Completed  取得元 -> その取得元を最後まで取れた、最後の調査の実行ID
+# Since      個別に入れたソフト（そろえた名前）-> NVD で確かめた範囲の始め
+# Settings   前の判定が使った設定（無ければ $null）
+# 監視の範囲: 製品ごとに、見てよい取得元（See）を持つ。前から監視している範囲（前の判定でも
+# 今も確かめている取得元と、どちらの設定でも除いていない行）での変化だけを、出来事にする。
+# 範囲が広がったことで初めて当たった記録は、監視の開始にまとめる（5.3、5.5）。
+# src/Store.ps1（ID）、src/Names.ps1、src/Settings.ps1（取得元の順、設定の比べ方）が要る。
 
-$script:CWJudgeSources = @('NVD', 'RedHat', 'AmazonLinux2023', 'OracleMySQL', 'CISAKEV')
-# 毎回すべてを読む取得元。最後まで読んだときに無い記録は、事実として扱う（7.1）。
-$script:CWWholeListSources = @('CISAKEV')
 $script:CWKnownRowStatuses = @('Affected', 'NotAffected', 'UnderInvestigation')
 $script:CWRatingRanks = @{ Low = 1; Moderate = 2; Medium = 2; High = 3; Important = 3; Critical = 4 }
+# 評価を付ける取得元の、評価元としての名前。
+$script:CWRaterNames = @{ RedHat = 'Red Hat'; AmazonLinux2023 = 'Amazon Linux' }
 # 理由。docs/design.md 5.3 の表の順に並べる。
-$script:CWReasonOrder = @('New', 'FirstSeen', 'Critical', 'Target', 'Confirmed', 'Kev', 'NotAffectedStated', 'Score', 'Ended', 'Corrected', 'Matched')
+$script:CWReasonOrder = @('New', 'FirstSeen', 'Critical', 'Target', 'Confirmed', 'Kev', 'Score', 'Ended', 'Corrected', 'Matched')
 # この理由のときは、確認状態が未確認に戻る（docs/design.md 6章）。
 $script:CWReviewResetReasons = @('Target', 'Confirmed', 'Kev', 'Score')
+# 監視の開始の知らせに、製品ごとに載せる、行の名前の数（5.5）。
+$script:CWStartNames = 10
+$script:CWJudgeInvariant = [Globalization.CultureInfo]::InvariantCulture
 
 function New-CWJudgeState {
-    return [ordered]@{ Records = [ordered]@{}; Completed = [ordered]@{}; Targets = @() }
+    return [ordered]@{ Records = [ordered]@{}; Completed = [ordered]@{}; Since = [ordered]@{}; Settings = $null }
 }
 
 function Test-CWKey {
@@ -81,124 +82,211 @@ function Get-CWRowRelation {
     return 'NotAffected'
 }
 
+function Get-CWScope {
+    # 設定の監視製品を、判定の範囲にする。製品ごとに、見てよい取得元（See）を持つ。基本の製品は
+    # その製品の取得元、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
+    # 返すもの: @{ Targets = @{ Name; Key; Kind; Source; ExceptKeys; See } の一覧; Kev = KEV を見るか }。
+    param([AllowNull()]$Settings)
+    $targets = [Collections.Generic.List[object]]::new()
+    if ($null -ne $Settings) {
+        foreach ($target in $Settings.Targets) {
+            $own = 'NVD'
+            if ([string]$target.Kind -ceq 'Product') { $own = [string]$target.Source }
+            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Kind = [string]$target.Kind; Source = $own; ExceptKeys = [string[]]@($target.ExceptKeys); See = [string[]]@($own, 'CISAKEV') })
+        }
+    }
+    return [ordered]@{ Targets = $targets.ToArray(); Kev = $true }
+}
+
+function Get-CWTargetCover {
+    # 製品が、今、確かめられている取得元（5.5）。基本の製品は、その取得元を最後まで取れていれば。
+    # 個別に入れたソフトは、NVD がその名前で確かめていれば（Since にある）。CISA KEV は、最後まで
+    # 取れていれば。
+    param([Parameter(Mandatory = $true)]$Target, [AllowNull()]$Completed, [AllowNull()]$Since)
+    $cover = [Collections.Generic.List[string]]::new()
+    if ([string]$Target.Kind -ceq 'Product') { if (Test-CWKey $Completed ([string]$Target.Source)) { $cover.Add([string]$Target.Source) } }
+    elseif (Test-CWKey $Since ([string]$Target.Key)) { $cover.Add('NVD') }
+    if (Test-CWKey $Completed 'CISAKEV') { $cover.Add('CISAKEV') }
+    return , $cover.ToArray()
+}
+
 function Get-CWRecordJudgment {
-    # 1つの記録の 5.1 と 5.2。設定で使う取得元ごとの、最新の観測から決める。
-    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources, [Parameter(Mandatory = $true)]$Settings)
-    $scores = [ordered]@{}
-    $scoreList = [Collections.Generic.List[object]]::new()
-    $ratings = [ordered]@{}
+    # 1つの記録の 5.1 と 5.2。取得元ごとの最新の観測（Sources）を、範囲（Scope。Get-CWScope の形）で
+    # 判定する。関係、評価、スコアは、製品ごとに、その製品の取得元の値だけで決める。
+    #   関係あり: その製品の行（設定の Except で除いた行は、無いものとする）に、影響ありか調査中がある
+    #   重大:     関係ありの製品で、評価が Critical。または、スコアが 9.0 以上で、評価が Moderate でも
+    #             Low でもない
+    #   問題:     関係ありの製品があり、そのどれかで重大か、CISA KEV に載っている
+    #   高:       問題ではないが、関係ありの製品で、スコアが 7.0 以上か、評価が High か Important
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources, [Parameter(Mandatory = $true)]$Scope)
+    $unknown = [Collections.Generic.List[object]]::new()
+    $products = [ordered]@{}
+    $related = [Collections.Generic.List[string]]::new()
+    $critical = $false
+    $high = $false
+    $maxScore = $null
     $kevAdded = $null
+    $kevName = $null
+    if ($Scope.Kev -and (Test-CWKey $Sources 'CISAKEV')) {
+        $content = $Sources['CISAKEV']['Content']
+        if ($content['KevAdded']) {
+            $kevAdded = [string]$content['KevAdded']
+            foreach ($row in (Get-CWItems $content['Rows'])) { if ($null -eq $kevName) { $kevName = [string]$row['Name'] } }
+        }
+    }
+    foreach ($target in $Scope.Targets) {
+        $kept = [Collections.Generic.List[object]]::new()
+        $excluded = [ordered]@{}
+        $evidence = [Collections.Generic.List[string]]::new()
+        $scores = @()
+        $rating = $null
+        $rater = $null
+        $cleared = $false
+        $checked = $null
+        foreach ($source in $target.See) {
+            if (-not (Test-CWKey $Sources $source)) { continue }
+            $entry = $Sources[$source]
+            $content = $entry['Content']
+            $own = $source -ceq [string]$target.Source
+            # NVD が CVE を取り下げた: NVD 自身の根拠は数えない。ほかの取得元の根拠は数える（5.3）。
+            if ($content['Rejected'] -eq $true) { continue }
+            if ([string]$target.Kind -ceq 'Software') {
+                # 個別に入れたソフト: NVD と KEV の行のうち、名前に当たるもの。製品の記載が無い NVD の
+                # 記録は、説明文に当てる（7.1）。
+                $text = ''
+                if ($own) { $text = [string]$content['Description'] }
+                $rows = Get-CWNamedRows -Rows $content['Rows'] -Description $text -Phrase ([string]$target.Key)
+            }
+            elseif ($own) { $rows = Get-CWItems $content['Rows'] }
+            else { continue }
+            $level = $null
+            if ($own) {
+                foreach ($item in (Get-CWItems $content['Ratings'])) {
+                    if ($null -eq $level -or [int]$script:CWRatingRanks[[string]$item['Level']] -gt [int]$script:CWRatingRanks[$level]) { $level = [string]$item['Level'] }
+                }
+                if ((Test-CWKey $entry 'Cleared') -and $entry['Cleared'] -eq $true) { $cleared = $true }
+            }
+            $used = $false
+            foreach ($row in $rows) {
+                # 設定の Except に書いた名前の行は、無いものとして扱う（5.2、7.3）。
+                $item = ConvertTo-CWNameWords ([string]$row['Item'])
+                if ($item -and $target.ExceptKeys -ccontains $item) { $excluded[$item] = [int]$excluded[$item] + 1; continue }
+                $status = [string]$row['Status']
+                $shown = [ordered]@{ Source = $source; Name = [string]$row['Name']; Item = $row['Item']; Scope = $row['Scope']; Status = $status }
+                if ((Test-CWKey $row 'Level') -and $row['Level']) { $shown['Level'] = [string]$row['Level'] }
+                $kept.Add($shown)
+                $used = $true
+                if ($script:CWKnownRowStatuses -cnotcontains $status) { $unknown.Add([ordered]@{ Source = $source; Product = [string]$target.Name; Row = [string]$row['Name']; Status = $status }) }
+                if ($own -and $status -cne 'NotAffected') {
+                    # 評価の付いた行ではその評価を、付いていない行では CVE の評価を使う。製品の評価は、
+                    # 影響なしでない行の評価のうち、いちばん高いもの（5.1）。
+                    $rowLevel = $level
+                    if ($shown.Contains('Level')) { $rowLevel = [string]$shown['Level'] }
+                    if ($rowLevel -and ($null -eq $rating -or [int]$script:CWRatingRanks[$rowLevel] -gt [int]$script:CWRatingRanks[$rating])) {
+                        $rating = $rowLevel
+                        $rater = $script:CWRaterNames[$source]
+                    }
+                }
+            }
+            if (-not $used) { continue }
+            if (-not $evidence.Contains($source)) { $evidence.Add($source) }
+            $seen = [string]$entry['RowsChecked']
+            if ($seen -and ($null -eq $checked -or [string]::CompareOrdinal($seen, $checked) -gt 0)) { $checked = $seen }
+            if ($own) { $scores = Get-CWItems $content['Scores'] }
+        }
+        $statuses = [Collections.Generic.List[object]]::new()
+        foreach ($row in $kept) { $statuses.Add($row['Status']) }
+        $value = Get-CWRowRelation $statuses.ToArray()
+        # Red Hat が、その製品の行をすべて影響なしにした（7.1 の「影響なしだけの CVE」）。
+        if ($value -ceq 'None' -and $cleared) { $value = 'NotAffected' }
+        $isRelated = $value -ceq 'Affected' -or $value -ceq 'UnderInvestigation'
+        # スコアは、採点元と版ごとに、いちばん高いものを、高い順に。
+        $best = [ordered]@{}
+        foreach ($score in $scores) {
+            $name = [string]$score['Scorer'] + '|' + [string]$score['Version']
+            $number = [decimal]$score['Score']
+            if (-not $best.Contains($name) -or $number -gt $best[$name]) { $best[$name] = $number }
+        }
+        $ranked = [Collections.Generic.List[object]]::new()
+        $top = $null
+        foreach ($name in $best.Keys) {
+            $parts = $name.Split('|')
+            $ranked.Add([ordered]@{ Order = [string]::Format($script:CWJudgeInvariant, '{0:000.0}|{1}', (100 - $best[$name]), $name); Scorer = $parts[0]; Version = $parts[1]; Score = $best[$name] })
+            if ($null -eq $top -or $best[$name] -gt $top) { $top = $best[$name] }
+        }
+        $scoreList = [Collections.Generic.List[object]]::new()
+        foreach ($item in (Get-CWOrdered $ranked.ToArray())) { $scoreList.Add([ordered]@{ Scorer = $item.Scorer; Version = $item.Version; Score = $item.Score }) }
+        $rank = 0
+        if ($rating) { $rank = [int]$script:CWRatingRanks[$rating] }
+        $isCritical = $isRelated -and ($rank -eq 4 -or ($null -ne $top -and $top -ge 9 -and $rank -ne 1 -and $rank -ne 2))
+        $isHigh = $isRelated -and -not $isCritical -and (($null -ne $top -and $top -ge 7) -or $rank -ge 3)
+        if ($isRelated) {
+            $related.Add([string]$target.Name)
+            if ($isCritical) { $critical = $true }
+            if ($isHigh) { $high = $true }
+            if ($null -ne $top -and ($null -eq $maxScore -or $top -gt $maxScore)) { $maxScore = $top }
+        }
+        # 影響ありの行を先に、影響なしの行を後に並べる（5.8）。
+        $sorted = [Collections.Generic.List[object]]::new()
+        foreach ($group in @('Affected', 'Other', 'NotAffected')) {
+            foreach ($row in $kept) {
+                $status = [string]$row['Status']
+                $is = 'Other'
+                if ($status -ceq 'Affected' -or $status -ceq 'NotAffected') { $is = $status }
+                if ($is -ceq $group) { $sorted.Add($row) }
+            }
+        }
+        $products[[string]$target.Name] = [ordered]@{
+            Kind = [string]$target.Kind; Value = $value; Critical = $isCritical; High = $isHigh; Rating = $rating; Rater = $rater
+            Scores = $scoreList.ToArray(); MaxScore = $top; Sources = $evidence.ToArray(); Checked = $checked; Rows = $sorted.ToArray(); Excluded = $excluded
+        }
+    }
+    $problem = $related.Count -gt 0 -and ($critical -or [bool]$kevAdded)
+    # 説明と公開日は、関係ありの製品の取得元のもの。複数あれば、最初に観測した取得元（5.8）。
+    # どれにも無ければ、CISA KEV のもの。
+    $firsts = [Collections.Generic.List[object]]::new()
+    $position = 0
+    foreach ($source in $script:CWSourceOrder) {
+        $position++
+        if (-not (Test-CWKey $Sources $source)) { continue }
+        $group = 2
+        foreach ($name in $related) { if ($source -cne 'CISAKEV' -and $products[$name].Sources -ccontains $source) { $group = 0 } }
+        if ($group -eq 2 -and $source -ceq 'CISAKEV' -and $kevAdded) { $group = 1 }
+        if ($group -eq 2) { continue }
+        $firsts.Add([ordered]@{ Order = ([string]$group + '|' + [string]$Sources[$source]['FirstSeen'] + '|' + $position.ToString('00', $script:CWJudgeInvariant)); Source = $source })
+    }
     $description = $null
     $published = $null
-    $links = [ordered]@{}
-    $rowsBySource = @{}
-    $unknown = [Collections.Generic.List[object]]::new()
-    foreach ($source in $script:CWJudgeSources) {
-        if ($Settings.Sources -cnotcontains $source -or -not (Test-CWKey $Sources $source)) { continue }
-        $content = $Sources[$source]['Content']
-        $links[$source] = $content['Url']
-        # NVD が CVE を却下した: NVD 自身の根拠は数えない。ほかの取得元の根拠は数える（5.3）。
+    foreach ($item in (Get-CWOrdered $firsts.ToArray())) {
+        $content = $Sources[$item.Source]['Content']
         if ($content['Rejected'] -eq $true) { continue }
         if ($null -eq $description -and $content['Description']) { $description = [string]$content['Description'] }
         if ($null -eq $published -and $content['Published']) { $published = [string]$content['Published'] }
-        foreach ($score in (Get-CWItems $content['Scores'])) {
-            $value = [decimal]$score['Score']
-            $name = [string]$score['Scorer'] + '|' + [string]$score['Version']
-            if (-not (Test-CWKey $scores $name) -or $value -gt $scores[$name]) { $scores[$name] = $value }
-        }
-        foreach ($rating in (Get-CWItems $content['Ratings'])) {
-            $rater = [string]$rating['Rater']
-            $level = [string]$rating['Level']
-            if (-not (Test-CWKey $ratings $rater) -or $script:CWRatingRanks[$level] -gt $script:CWRatingRanks[$ratings[$rater]]) { $ratings[$rater] = $level }
-        }
-        if ($content['KevAdded']) { $kevAdded = [string]$content['KevAdded'] }
-        $rowsBySource[$source] = Get-CWItems $content['Rows']
     }
-    foreach ($name in $scores.Keys) {
-        $parts = $name.Split('|')
-        $scoreList.Add([ordered]@{ Scorer = $parts[0]; Version = $parts[1]; Score = $scores[$name] })
+    $links = [ordered]@{}
+    foreach ($source in $script:CWSourceOrder) {
+        if (-not (Test-CWKey $Sources $source)) { continue }
+        if ($source -ceq 'CISAKEV' -and -not $kevAdded) { continue }
+        $links[$source] = $Sources[$source]['Content']['Url']
     }
-    $basis = [Collections.Generic.List[object]]::new()
-    $high = $false
-    $ranked = [Collections.Generic.List[object]]::new()
-    foreach ($item in $scoreList) {
-        $ranked.Add([ordered]@{ Order = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:000.0}|{1}|{2}', (100 - $item.Score), $item.Scorer, $item.Version); Item = $item })
-    }
-    foreach ($entry in (Get-CWOrdered $ranked.ToArray())) {
-        $item = $entry.Item
-        if ($item.Score -ge 9) { $basis.Add([ordered]@{ Kind = 'Score'; Scorer = $item.Scorer; Version = $item.Version; Score = $item.Score }) }
-        elseif ($item.Score -ge 7) { $high = $true }
-    }
-    foreach ($rater in $ratings.Keys) {
-        $rank = $script:CWRatingRanks[$ratings[$rater]]
-        if ($rank -eq 4) { $basis.Add([ordered]@{ Kind = 'Rating'; Rater = $rater; Level = $ratings[$rater] }) }
-        elseif ($rank -eq 3) { $high = $true }
-    }
-    if ($kevAdded) { $basis.Add([ordered]@{ Kind = 'Kev'; Added = $kevAdded }) }
-    $critical = $basis.Count -gt 0
-
-    $relations = [ordered]@{}
-    $target = $false
-    foreach ($product in $Settings.Targets) {
-        $statuses = [Collections.Generic.List[object]]::new()
-        $evidence = [Collections.Generic.List[string]]::new()
-        # 当たった行を、取得元が書いたとおりに、影響ありを先にして並べる（5.2、5.8）。同じ取得元が
-        # 記載した、ほかの製品の名前も添える。
-        $rows = @{ Affected = ([Collections.Generic.List[object]]::new()); Other = ([Collections.Generic.List[object]]::new()); NotAffected = ([Collections.Generic.List[object]]::new()) }
-        $others = [Collections.Generic.List[string]]::new()
-        # 根拠を最後に読んだ時: 当たった行を応答が記載した、最新の回。
-        $checked = $null
-        foreach ($source in $script:CWJudgeSources) {
-            if (-not $rowsBySource.ContainsKey($source)) { continue }
-            if (@($product.Sources).Count -gt 0 -and @($product.Sources) -cnotcontains $source) { continue }
-            foreach ($row in $rowsBySource[$source]) {
-                $rowName = [string]$row['Name']
-                $matched = $false
-                foreach ($pattern in $product.Patterns) {
-                    if ([regex]::IsMatch($rowName, $pattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) { $matched = $true; break }
-                }
-                if (-not $matched) {
-                    if (-not $others.Contains($rowName)) { $others.Add($rowName) }
-                    continue
-                }
-                $status = [string]$row['Status']
-                $statuses.Add($status)
-                $group = 'Other'
-                if ($status -ceq 'Affected' -or $status -ceq 'NotAffected') { $group = $status }
-                $rows[$group].Add([ordered]@{ Source = $source; Name = $rowName; Scope = $row['Scope']; Status = $status })
-                if (-not $evidence.Contains($source)) { $evidence.Add($source) }
-                $seen = [string]$Sources[$source]['RowsChecked']
-                if ($seen -and ($null -eq $checked -or [string]::CompareOrdinal($seen, $checked) -gt 0)) { $checked = $seen }
-                if ($script:CWKnownRowStatuses -cnotcontains $status) { $unknown.Add([ordered]@{ Source = $source; Product = $product.Name; Row = $rowName; Status = $status }) }
-            }
-        }
-        $value = Get-CWRowRelation $statuses.ToArray()
-        if ($value -ceq 'Affected' -or $value -ceq 'UnderInvestigation') { $target = $true }
-        $relations[$product.Name] = [ordered]@{
-            Value = $value; Sources = $evidence.ToArray(); Checked = $checked
-            Rows = ($rows.Affected.ToArray() + $rows.Other.ToArray() + $rows.NotAffected.ToArray()); Others = $others.ToArray()
-        }
-    }
-    $maxScore = $null
-    foreach ($item in $scoreList) { if ($null -eq $maxScore -or $item.Score -gt $maxScore) { $maxScore = $item.Score } }
     return [ordered]@{
-        Critical = $critical; High = ((-not $critical) -and $high); Target = $target
-        Basis = $basis.ToArray(); Scores = $scoreList.ToArray(); MaxScore = $maxScore; Ratings = $ratings; KevAdded = $kevAdded
-        Relations = $relations; Published = $published; Description = $description; Links = $links; Unknown = $unknown.ToArray()
+        Problem = $problem; High = ((-not $problem) -and $high); Critical = $critical
+        KevAdded = $kevAdded; KevName = $kevName; Related = $related.ToArray(); Products = $products; MaxScore = $maxScore
+        Published = $published; Description = $description; Links = $links; Unknown = $unknown.ToArray()
     }
 }
 
 function Test-CWMayBeKept {
-    # 記録が、重大か高になり得るか。どの取得元の観測にも、7.0 以上のスコア、High 以上の深刻度、
-    # KEV の掲載が無ければ、判定するまでもなく、重大でも高でもない（5.1）。取得元が返す記録の
-    # 大半は残さない記録なので、判定の前にここで外す。設定と却下は見ない。なり得る記録は、
-    # 判定が決める。
-    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources)
-    foreach ($source in $Sources.Keys) {
-        $content = $Sources[$source]['Content']
-        if ($content['KevAdded']) { return $true }
-        foreach ($score in $content['Scores']) { if ([decimal]$score['Score'] -ge 7) { return $true } }
-        foreach ($rating in $content['Ratings']) { if ($script:CWRatingRanks[[string]$rating['Level']] -ge 3) { return $true } }
+    # 観測が、記録を残す理由になり得るか。7.0 以上のスコア、High 以上の評価（行に付いた評価を含む）、
+    # KEV の掲載のどれも無ければ、判定するまでもなく、問題でも高でもない（5.1）。取得元が返す
+    # 記録の大半は残さない記録なので、判定の前にここで外す。
+    param([Parameter(Mandatory = $true)]$Content)
+    if ($Content['KevAdded']) { return $true }
+    foreach ($score in $Content['Scores']) { if ([decimal]$score['Score'] -ge 7) { return $true } }
+    foreach ($rating in $Content['Ratings']) { if ([int]$script:CWRatingRanks[[string]$rating['Level']] -ge 3) { return $true } }
+    foreach ($row in $Content['Rows']) {
+        if (-not (Test-CWKey $row 'Level')) { continue }
+        if ([int]$script:CWRatingRanks[[string]$row['Level']] -ge 3) { return $true }
     }
     return $false
 }
@@ -215,62 +303,116 @@ function Get-CWCarriedContent {
 }
 
 function Merge-CWObservations {
-    # その回の後の記録。Use の取得元（最後まで読んだもの）は、返した記録ごとに観測を置き換える。
-    # ただし、応答に記載の無かった部分は前のものを保つ。外した取得元は、前の記載を保つ（7.1）。
-    # 記録が無いことを事実にするのは、一覧全体を返す取得元だけ。そのときは観測が終わる。
+    # その回の後の記録（7.1）。Inputs は、取得元 -> 判定が使う調査の記録の一覧（古い順）。それぞれ
+    # @{ Id = 調査の実行ID; Records = キー -> 観測; Unread = 読めない記録; Cleared = 影響なしだけの
+    # CVE（Red Hat） }。残している記録と、残す理由になり得る観測のある記録だけを合わせる。
+    #   返された記録: 観測を置き換える。記載の無かった部分は、前のものを保つ。同じ調査の記録を
+    #                 もう一度使うとき（LastChecked が同じ）は、何も変えない。
+    #   CISA KEV:    読めない記録の無い一覧に載っていなければ、掲載の終わり。観測を除く。
+    #   Red Hat:     読めない記録の無い記録の、影響なしだけの一覧にあれば、行をすべて影響なしに
+    #                したものとして扱う。観測にも一覧にも無ければ、前の観測を保つ。
+    #   ほかの取得元: 返されなかった記録は、前の観測を保つ。
+    # 返すもの: @{ Records; Touched = 中身が変わったかもしれない記録のキー }。変えなかった記録は、
+    # 渡されたものをそのまま返す。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Observed,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Use,
-        [Parameter(Mandatory = $true)][string]$RunId
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs
     )
     $merged = [ordered]@{}
-    foreach ($key in $Records.Keys) {
-        $sources = [ordered]@{}
-        foreach ($source in $Records[$key]['Sources'].Keys) { $sources[$source] = $Records[$key]['Sources'][$source] }
-        $merged[$key] = [ordered]@{ Sources = $sources; Baseline = $Records[$key]['Baseline'] }
-    }
-    foreach ($source in $Use) {
-        $returned = $Observed[$source]['Records']
-        foreach ($key in $returned.Keys) {
-            if (-not (Test-CWKey $merged $key)) { $merged[$key] = [ordered]@{ Sources = [ordered]@{}; Baseline = $null } }
-            $content = $returned[$key]
-            $firstSeen = $RunId
-            $rowsChecked = $RunId
-            if ($null -eq $content['Rows']) { $rowsChecked = $null }
-            if ((Test-CWKey $merged[$key]['Sources'] $source)) {
-                $previous = $merged[$key]['Sources'][$source]
-                $firstSeen = $previous['FirstSeen']
-                if ($null -eq $content['Rows']) { $rowsChecked = $previous['RowsChecked'] }
-                $content = Get-CWCarriedContent -Content $content -Previous $previous['Content']
-            }
-            $merged[$key]['Sources'][$source] = [ordered]@{ Content = $content; FirstSeen = $firstSeen; LastChecked = $RunId; RowsChecked = $rowsChecked }
-        }
-        if ($script:CWWholeListSources -ccontains $source) {
-            foreach ($key in $merged.Keys) {
-                if ((Test-CWKey $merged[$key]['Sources'] $source) -and -not (Test-CWKey $returned $key)) { $merged[$key]['Sources'].Remove($source) }
+    foreach ($key in $Records.Keys) { $merged[[string]$key] = $Records[$key] }
+    $touched = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    # 1. 残す理由になり得る記録のキー。
+    $candidates = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($key in $Records.Keys) { [void]$candidates.Add([string]$key) }
+    foreach ($source in $script:CWSourceOrder) {
+        if (-not (Test-CWKey $Inputs $source)) { continue }
+        foreach ($read in $Inputs[$source]) {
+            foreach ($key in $read.Records.Keys) {
+                if ($candidates.Contains([string]$key)) { continue }
+                if (Test-CWMayBeKept $read.Records[$key]) { [void]$candidates.Add([string]$key) }
             }
         }
     }
-    return $merged
+    # 中身を変える記録は、写しを作ってから変える。前回の状態は、そのまま残す。
+    $own = {
+        param([string]$Key)
+        if ($touched.Add($Key)) {
+            $sources = [ordered]@{}
+            $baseline = $null
+            if (Test-CWKey $merged $Key) {
+                foreach ($source in $merged[$Key]['Sources'].Keys) { $sources[[string]$source] = $merged[$Key]['Sources'][$source] }
+                $baseline = $merged[$Key]['Baseline']
+            }
+            $merged[$Key] = [ordered]@{ Sources = $sources; Baseline = $baseline }
+        }
+        return $merged[$Key]
+    }
+    # 2. 観測を合わせる。
+    foreach ($source in $script:CWSourceOrder) {
+        if (-not (Test-CWKey $Inputs $source)) { continue }
+        foreach ($read in $Inputs[$source]) {
+            $id = [string]$read.Id
+            $returned = $read.Records
+            foreach ($key in $candidates) {
+                if (-not (Test-CWKey $returned $key)) { continue }
+                $previous = $null
+                if ((Test-CWKey $merged $key) -and (Test-CWKey $merged[$key]['Sources'] $source)) { $previous = $merged[$key]['Sources'][$source] }
+                if ($null -ne $previous -and [string]$previous['LastChecked'] -ceq $id) { continue }
+                $content = $returned[$key]
+                $firstSeen = $id
+                $rowsChecked = $id
+                if ($null -eq $content['Rows']) { $rowsChecked = $null }
+                if ($null -ne $previous) {
+                    $firstSeen = $previous['FirstSeen']
+                    if ($null -eq $content['Rows']) { $rowsChecked = $previous['RowsChecked'] }
+                    $content = Get-CWCarriedContent -Content $content -Previous $previous['Content']
+                }
+                $record = & $own $key
+                $record['Sources'][$source] = [ordered]@{ Content = $content; FirstSeen = $firstSeen; LastChecked = $id; RowsChecked = $rowsChecked }
+            }
+            # 読めない記録があった調査では、記録に無いことからは、何も決めない（7.1）。
+            if (@($read.Unread).Count -gt 0) { continue }
+            if ($source -ceq 'CISAKEV') {
+                foreach ($key in @($merged.Keys)) {
+                    if ((Test-CWKey $merged[$key]['Sources'] $source) -and -not (Test-CWKey $returned $key)) { (& $own $key)['Sources'].Remove($source) }
+                }
+            }
+            if ($source -ceq 'RedHat') {
+                foreach ($key in @($read.Cleared)) {
+                    $key = [string]$key
+                    if (-not (Test-CWKey $merged $key) -or -not (Test-CWKey $merged[$key]['Sources'] $source)) { continue }
+                    $previous = $merged[$key]['Sources'][$source]
+                    if ([string]$previous['LastChecked'] -ceq $id) { continue }
+                    $content = [ordered]@{}
+                    foreach ($name in $previous['Content'].Keys) { $content[[string]$name] = $previous['Content'][$name] }
+                    $content['Rows'] = @()
+                    (& $own $key)['Sources'][$source] = [ordered]@{ Content = $content; FirstSeen = $previous['FirstSeen']; LastChecked = $id; RowsChecked = $id; Cleared = $true }
+                }
+            }
+        }
+    }
+    return [ordered]@{ Records = $merged; Touched = $touched }
 }
 
-function Get-CWValues {
-    # スコアの変化を測る基準の値（5.4）。
+function Get-CWBaseline {
+    # スコアの変化を測る基準の値（5.4）。関係ありの製品ごとに、その製品の取得元のスコアと評価。
     param([Parameter(Mandatory = $true)]$Judgment)
-    $scores = [ordered]@{}
-    foreach ($item in $Judgment.Scores) { $scores[$item.Scorer + '|' + $item.Version] = $item.Score }
-    $ratings = [ordered]@{}
-    foreach ($rater in $Judgment.Ratings.Keys) { $ratings[$rater] = $Judgment.Ratings[$rater] }
-    return [ordered]@{ Scores = $scores; Ratings = $ratings }
+    $baseline = [ordered]@{}
+    foreach ($name in $Judgment.Related) {
+        $product = $Judgment.Products[$name]
+        $scores = [ordered]@{}
+        foreach ($item in $product.Scores) { $scores[[string]$item.Scorer + '|' + [string]$item.Version] = $item.Score }
+        $baseline[$name] = [ordered]@{ Scores = $scores; Rating = $product.Rating; Rater = $product.Rater }
+    }
+    return $baseline
 }
 
 function Compare-CWScores {
-    # 基準値からの変化のうち、設定が決めた範囲を超えるもの（5.4）。範囲に届かない変化では
-    # 基準値を変えないので、小さな変化が積み重なれば届く。
-    param($Baseline, [Parameter(Mandatory = $true)]$Current, [Parameter(Mandatory = $true)]$ScoreChange)
+    # 1つの製品の、基準値からの変化のうち、設定が決めた範囲を超えるもの（5.4）。範囲に届かない
+    # 変化では基準値を変えないので、小さな変化が積み重なれば届く。
+    param([Parameter(Mandatory = $true)]$Baseline, [Parameter(Mandatory = $true)]$Current, [Parameter(Mandatory = $true)]$ScoreChange, [Parameter(Mandatory = $true)][string]$Product)
     $changes = [Collections.Generic.List[object]]::new()
-    if (-not $ScoreChange.Notify -or $null -eq $Baseline) { return , $changes.ToArray() }
+    if (-not $ScoreChange.Notify) { return , $changes.ToArray() }
     $minimum = [decimal]$ScoreChange.MinimumDifference
     $upOnly = $ScoreChange.Direction -ceq 'Up'
     $names = [Collections.Generic.List[string]]::new()
@@ -285,73 +427,62 @@ function Compare-CWScores {
         if ($null -eq $before) { $report = [bool]$ScoreChange.NotifyNewScorer }
         elseif ($null -eq $after) { $report = -not $upOnly }
         elseif ([Math]::Abs($after - $before) -ge $minimum) { $report = ($after -gt $before) -or -not $upOnly }
-        if ($report) { $changes.Add([ordered]@{ Scorer = $parts[0]; Version = $parts[1]; Before = $before; After = $after }) }
+        if ($report) { $changes.Add([ordered]@{ Product = $Product; Scorer = $parts[0]; Version = $parts[1]; Before = $before; After = $after }) }
     }
-    $raters = [Collections.Generic.List[string]]::new()
-    foreach ($rater in $Baseline['Ratings'].Keys) { $raters.Add([string]$rater) }
-    foreach ($rater in $Current['Ratings'].Keys) { if (-not $raters.Contains([string]$rater)) { $raters.Add([string]$rater) } }
-    foreach ($rater in $raters) {
-        $before = $null; $after = $null
-        if ((Test-CWKey $Baseline['Ratings'] $rater)) { $before = [string]$Baseline['Ratings'][$rater] }
-        if ((Test-CWKey $Current['Ratings'] $rater)) { $after = [string]$Current['Ratings'][$rater] }
-        $beforeRank = 0; $afterRank = 0
-        if ($before) { $beforeRank = [int]$script:CWRatingRanks[$before] }
-        if ($after) { $afterRank = [int]$script:CWRatingRanks[$after] }
-        if ($beforeRank -eq $afterRank) { continue }
+    # 公開元の評価は、段階の上下で判断する。
+    $before = $null; $after = $null
+    if ($Baseline['Rating']) { $before = [string]$Baseline['Rating'] }
+    if ($Current['Rating']) { $after = [string]$Current['Rating'] }
+    $beforeRank = 0; $afterRank = 0
+    if ($before) { $beforeRank = [int]$script:CWRatingRanks[$before] }
+    if ($after) { $afterRank = [int]$script:CWRatingRanks[$after] }
+    if ($beforeRank -ne $afterRank) {
         $report = $afterRank -gt $beforeRank -or -not $upOnly
         if ($null -eq $before) { $report = [bool]$ScoreChange.NotifyNewScorer }
-        if ($report) { $changes.Add([ordered]@{ Rater = $rater; Before = $before; After = $after }) }
+        $rater = $Current['Rater']
+        if (-not $rater) { $rater = $Baseline['Rater'] }
+        if ($report) { $changes.Add([ordered]@{ Product = $Product; Rater = [string]$rater; Before = $before; After = $after }) }
     }
     return , $changes.ToArray()
 }
 
-function Test-CWSameTarget {
-    param($A, $B)
-    return ($A.Name -ceq $B.Name -and (@($A.Patterns) -join "`n") -ceq (@($B.Patterns) -join "`n") -and (@($A.Sources) -join ',') -ceq (@($B.Sources) -join ','))
-}
-
-function Get-CWRelatedProducts {
-    param([Parameter(Mandatory = $true)]$Judgment)
-    $names = [Collections.Generic.List[string]]::new()
-    foreach ($name in $Judgment.Relations.Keys) {
-        $value = $Judgment.Relations[$name].Value
-        if ($value -ceq 'Affected' -or $value -ceq 'UnderInvestigation') { $names.Add([string]$name) }
-    }
-    return , $names.ToArray()
-}
-
 function Get-CWChangeReasons {
-    # 問題のままか、問題になった記録が、Before から After にどう変わったかを示す理由（5.3）。
-    # 製品との関係、影響の確認か影響なしの記載、KEV への掲載。
+    # 記録が、Before から After にどう変わったかを示す理由（5.3）。製品との関係、影響の確定、
+    # KEV への掲載。
     param([Parameter(Mandatory = $true)]$Before, [Parameter(Mandatory = $true)]$After)
     $reasons = [Collections.Generic.List[object]]::new()
     $added = [Collections.Generic.List[string]]::new()
     $confirmed = [Collections.Generic.List[string]]::new()
-    $stated = [Collections.Generic.List[string]]::new()
     $corrected = [Collections.Generic.List[string]]::new()
-    foreach ($name in $After.Relations.Keys) {
+    foreach ($name in $After.Products.Keys) {
         $was = 'None'
-        if ((Test-CWKey $Before.Relations $name)) { $was = $Before.Relations[$name].Value }
-        $now = $After.Relations[$name].Value
+        if ((Test-CWKey $Before.Products $name)) { $was = $Before.Products[$name].Value }
+        $now = $After.Products[$name].Value
         $wasRelated = $was -ceq 'Affected' -or $was -ceq 'UnderInvestigation'
         $nowRelated = $now -ceq 'Affected' -or $now -ceq 'UnderInvestigation'
         if ($nowRelated -and -not $wasRelated) { $added.Add($name) }
         elseif ($was -ceq 'UnderInvestigation' -and $now -ceq 'Affected') { $confirmed.Add($name) }
         elseif ($wasRelated -and -not $nowRelated) { $corrected.Add($name) }
-        elseif ($was -ceq 'None' -and $now -ceq 'NotAffected') { $stated.Add($name) }
     }
     if ($added.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Target'; Products = $added.ToArray() }) }
     if ($confirmed.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Confirmed'; Products = $confirmed.ToArray() }) }
-    if ($After.KevAdded -and -not $Before.KevAdded) { $reasons.Add([ordered]@{ Name = 'Kev'; Added = $After.KevAdded }) }
-    if ($stated.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'NotAffectedStated'; Products = $stated.ToArray() }) }
+    if ($After.KevAdded -and -not $Before.KevAdded) { $reasons.Add([ordered]@{ Name = 'Kev'; Added = $After.KevAdded; Listed = $After.KevName }) }
     if ($corrected.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Corrected'; Products = $corrected.ToArray() }) }
     return , $reasons.ToArray()
 }
 
 function Get-CWJudgedValues {
-    # 記録が示していたもの。出来事に、前の値として添えて保つ（5.3）。
+    # 記録が示していたもの。出来事に、前の値として添えて保つ（5.3）。関係ありの製品の、スコアと評価。
     param([Parameter(Mandatory = $true)]$Judgment)
-    return [ordered]@{ Scores = $Judgment.Scores; Ratings = $Judgment.Ratings; KevAdded = $Judgment.KevAdded; Basis = $Judgment.Basis }
+    $scores = [Collections.Generic.List[object]]::new()
+    $ratings = [ordered]@{}
+    $seen = [Collections.Generic.HashSet[string]]::new()
+    foreach ($name in $Judgment.Related) {
+        $product = $Judgment.Products[$name]
+        foreach ($score in $product.Scores) { if ($seen.Add([string]$score.Scorer + '|' + [string]$score.Version + '|' + [string]$score.Score)) { $scores.Add($score) } }
+        if ($product.Rating) { $ratings[[string]$product.Rater] = $product.Rating }
+    }
+    return [ordered]@{ Scores = $scores.ToArray(); Ratings = $ratings; KevAdded = $Judgment.KevAdded; Critical = $Judgment.Critical }
 }
 
 function Get-CWNoticeOrder {
@@ -361,128 +492,235 @@ function Get-CWNoticeOrder {
     if ($Judgment.KevAdded) { $kev = 0 }
     $score = [decimal]0
     if ($null -ne $Judgment.MaxScore) { $score = [decimal]$Judgment.MaxScore }
-    return [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0}|{1:000.0}|{2}', $kev, (100 - $score), $Key)
+    return [string]::Format($script:CWJudgeInvariant, '{0}|{1:000.0}|{2}', $kev, (100 - $score), $Key)
+}
+
+function Get-CWTopNames {
+    # 名前ごとの件数を、多い順に並べたもの（同じ件数なら、名前の順）。先頭の Limit 個と、残りの数。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Counts, [int]$Limit = $script:CWStartNames)
+    $items = [Collections.Generic.List[object]]::new()
+    foreach ($name in $Counts.Keys) { $items.Add([ordered]@{ Order = [string]::Format($script:CWJudgeInvariant, '{0:0000000}|{1}', (9999999 - [int]$Counts[$name]), $name); Name = [string]$name; Count = [int]$Counts[$name] }) }
+    $names = [Collections.Generic.List[object]]::new()
+    foreach ($item in (Get-CWOrdered $items.ToArray())) { if ($names.Count -lt $Limit) { $names.Add([ordered]@{ Name = $item.Name; Count = $item.Count }) } }
+    return [ordered]@{ Names = $names.ToArray(); More = ($items.Count - $names.Count) }
+}
+
+function Get-CWStartBreakdown {
+    # 監視を始めた製品の内訳（5.5）。基本の製品は、通知の条件に当たった件数を、行の名前（パッケージ名
+    # など）ごとに。個別に入れたソフトは、その回に使った NVD と KEV の記録で、名前に当たった CVE の
+    # 数と、当たった製品名。設定の Except に書く名前を、ここから選べる。
+    param([Parameter(Mandatory = $true)]$Target, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Items, [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs)
+    $counts = [ordered]@{}
+    $problems = 0
+    foreach ($item in $Items) { if ($item.Now.Related -ccontains [string]$Target.Name) { $problems++ } }
+    $matched = $problems
+    if ([string]$Target.Kind -ceq 'Software') {
+        $matched = 0
+        $counted = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($source in @('NVD', 'CISAKEV')) {
+            if (-not (Test-CWKey $Inputs $source)) { continue }
+            foreach ($read in $Inputs[$source]) {
+                foreach ($key in $read.Records.Keys) {
+                    $content = $read.Records[$key]
+                    if ($content['Rejected'] -eq $true) { continue }
+                    $text = ''
+                    if ($source -ceq 'NVD') { $text = [string]$content['Description'] }
+                    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    foreach ($row in (Get-CWNamedRows -Rows $content['Rows'] -Description $text -Phrase ([string]$Target.Key))) {
+                        $item = ConvertTo-CWNameWords ([string]$row['Item'])
+                        if ($item -and $Target.ExceptKeys -ccontains $item) { continue }
+                        $shown = [string]$row['Item']
+                        if (-not $shown) { $shown = [string]$row['Name'] }
+                        [void]$names.Add($shown)
+                    }
+                    # 同じ CVE が、NVD と KEV の両方にあっても、1件と数える。
+                    if ($names.Count -eq 0 -or -not $counted.Add([string]$key)) { continue }
+                    foreach ($name in $names) { $counts[$name] = [int]$counts[$name] + 1 }
+                }
+            }
+        }
+        $matched = $counted.Count
+    }
+    else {
+        foreach ($item in $Items) {
+            if ($item.Now.Related -cnotcontains [string]$Target.Name) { continue }
+            $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($row in $item.Now.Products[[string]$Target.Name].Rows) {
+                if ([string]$row['Status'] -ceq 'NotAffected') { continue }
+                $shown = [string]$row['Item']
+                if (-not $shown) { $shown = [string]$row['Name'] }
+                [void]$names.Add($shown)
+            }
+            foreach ($name in $names) { $counts[$name] = [int]$counts[$name] + 1 }
+        }
+    }
+    $top = Get-CWTopNames $counts
+    return [ordered]@{ Product = [string]$Target.Name; Kind = [string]$Target.Kind; Matched = $matched; Problems = $problems; Names = $top.Names; More = $top.More }
 }
 
 function Invoke-CWJudge {
-    # 1回の収集: その回の観測を前回の状態に合わせ、すべての記録を判定し、新しい状態、出来事
-    # （5.3）、監視の開始（5.5）を返す。
-    # Observed: 取得元 -> @{ Complete = 最後まで読んだら $true; Records = キー -> 観測 }。
-    # Reviews: キー -> 有効な確認状態（Unreviewed、InProgress、Done）。
+    # 1回の判定: 判定が使う調査の記録の観測を、前回の状態に合わせ、残す記録を判定し、新しい状態、
+    # 出来事（5.3）、監視の開始（5.5）を返す。
+    # Previous:  前回の状態（New-CWJudgeState の形）。
+    # Inputs:    取得元 -> 使う調査の記録の一覧（Merge-CWObservations の形）。
+    # Completed: 取得元 -> 最後まで取れた最後の調査の実行ID（今）。使っている取得元だけ。
+    # Since:     個別に入れたソフト（そろえた名前）-> NVD で確かめた範囲の始め（今）。
+    # Reviews:   キー -> 有効な確認状態（Unreviewed、InProgress、Done）。
+    # 返すもの: State = 新しい状態。Touched = 中身が変わったかもしれない記録のキー。Events、Start、
+    # Warnings = 判定の知らない状態名。Excluded = 製品 -> 除いた名前 -> 除いた行の数（判定した記録の
+    # 中で）。Dropped = 設定の変更で、通知の対象でなくなった記録の数。
     param(
         [Parameter(Mandatory = $true)]$Previous,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Observed,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs,
         [Parameter(Mandatory = $true)]$Settings,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Completed,
+        [AllowEmptyCollection()][Collections.IDictionary]$Since = @{},
         [Parameter(Mandatory = $true)][string]$RunId,
         [Collections.IDictionary]$Reviews = @{}
     )
-    $use = @($Settings.Sources)
-    $complete = [Collections.Generic.List[string]]::new()
-    foreach ($source in $use) { if ((Test-CWKey $Observed $source) -and $Observed[$source]['Complete'] -eq $true) { $complete.Add($source) } }
+    $scopeNew = Get-CWScope $Settings
     $first = $Previous.Completed.Count -eq 0
-    # 初めて最後まで読んだ取得元は、監視を始める。それが示すものは、変化ではなく監視の開始
-    # （5.5）。設定で製品を加えたり変えたりしたときも同じ。
-    $startedSources = [Collections.Generic.List[string]]::new()
-    $existingSources = [Collections.Generic.List[string]]::new()
-    foreach ($source in $complete) {
-        if ((Test-CWKey $Previous.Completed $source)) { $existingSources.Add($source) } else { $startedSources.Add($source) }
-    }
+    $oldTargets = @{}
+    if ($null -ne $Previous.Settings) { foreach ($target in $Previous.Settings.Targets) { $oldTargets[[string]$target.Key] = $target } }
+    # 前から監視している範囲と、広がった範囲（5.5）。
+    $continuing = [Collections.Generic.List[object]]::new()
     $startedProducts = [Collections.Generic.List[string]]::new()
-    foreach ($product in $Settings.Targets) {
-        $same = $false
-        foreach ($old in @($Previous.Targets)) { if (Test-CWSameTarget $product $old) { $same = $true; break } }
-        if (-not $same) { $startedProducts.Add($product.Name) }
+    $removedExcepts = [Collections.Generic.List[object]]::new()
+    $scopeChanged = $false
+    foreach ($target in $scopeNew.Targets) {
+        $isOld = $oldTargets.ContainsKey([string]$target.Key)
+        $nowCover = Get-CWTargetCover -Target $target -Completed $Completed -Since $Since
+        $see = [Collections.Generic.List[string]]::new()
+        $excepts = [Collections.Generic.List[string]]::new()
+        foreach ($name in $target.ExceptKeys) { $excepts.Add([string]$name) }
+        if ($isOld) {
+            $old = $oldTargets[[string]$target.Key]
+            $oldCover = Get-CWTargetCover -Target $target -Completed $Previous.Completed -Since $Previous.Since
+            foreach ($source in $nowCover) { if ($oldCover -ccontains $source) { $see.Add($source) } }
+            # 設定の Except から外した名前の行は、前は除いていた。前から監視している範囲には入れない。
+            $gone = [Collections.Generic.List[string]]::new()
+            $oldNames = @($old.Except)
+            $oldKeys = @($old.ExceptKeys)
+            for ($i = 0; $i -lt $oldKeys.Count; $i++) {
+                if ($target.ExceptKeys -ccontains [string]$oldKeys[$i]) { continue }
+                $excepts.Add([string]$oldKeys[$i])
+                $gone.Add([string]$oldNames[$i])
+            }
+            if ($gone.Count -gt 0) { $removedExcepts.Add([ordered]@{ Product = [string]$target.Name; Names = $gone.ToArray() }) }
+        }
+        # 監視を始める製品: その製品の取得元を、初めて確かめられた。または、加えた製品で、CISA KEV を
+        # 確かめられている。
+        $ownNow = $nowCover -ccontains [string]$target.Source
+        $ownBefore = $see -ccontains [string]$target.Source
+        if (($ownNow -and -not $ownBefore) -or (-not $isOld -and $nowCover -ccontains 'CISAKEV')) { $startedProducts.Add([string]$target.Name) }
+        if ($see.Count -ne @($target.See).Count -or $excepts.Count -ne @($target.ExceptKeys).Count) { $scopeChanged = $true }
+        $continuing.Add([ordered]@{ Name = $target.Name; Key = $target.Key; Kind = $target.Kind; Source = $target.Source; ExceptKeys = $excepts.ToArray(); See = $see.ToArray() })
     }
+    $kevContinues = (Test-CWKey $Completed 'CISAKEV') -and (Test-CWKey $Previous.Completed 'CISAKEV')
+    if (-not $kevContinues) { $scopeChanged = $true }
+    $scopeOld = [ordered]@{ Targets = $continuing.ToArray(); Kev = $kevContinues }
+    $startedSources = [Collections.Generic.List[string]]::new()
+    foreach ($source in $script:CWSourceOrder) { if ((Test-CWKey $Completed $source) -and -not (Test-CWKey $Previous.Completed $source)) { $startedSources.Add($source) } }
+    # 範囲が広がった回だけ、監視の開始を知らせる。どの取得元も最後まで取れていない間は、まだ何も
+    # 監視していない（5.5）。
+    $starts = $startedProducts.Count -gt 0 -or $removedExcepts.Count -gt 0 -or ($startedSources -ccontains 'CISAKEV' -and $scopeNew.Targets.Count -gt 0)
+    # 設定から外した製品と、加えた Except で、通知の対象でなくなった記録を数える（5.5）。
+    $scopeWas = $null
+    if ($null -ne $Previous.Settings -and (Get-CWSettingsText $Previous.Settings) -cne (Get-CWSettingsText $Settings)) { $scopeWas = Get-CWScope $Previous.Settings }
 
-    $empty = [ordered]@{}
-    $current = Merge-CWObservations -Records $Previous.Records -Observed $Observed -Use $complete.ToArray() -RunId $RunId
-    # 始めた取得元だけを合わせた記録と、前から監視している取得元だけを合わせた記録。始めた取得元が
-    # 無い回（ほとんどの回）は、前者は前回の記録、後者はその回の記録と同じなので、作らない。
-    $started = $startedSources.Count -gt 0
-    $base = $null
-    $existing = $null
-    if ($started) {
-        $base = Merge-CWObservations -Records $Previous.Records -Observed $Observed -Use $startedSources.ToArray() -RunId $RunId
-        $existing = Merge-CWObservations -Records $Previous.Records -Observed $Observed -Use $existingSources.ToArray() -RunId $RunId
-    }
-
+    $merge = Merge-CWObservations -Records $Previous.Records -Inputs $Inputs
+    $current = $merge.Records
+    $nothing = Get-CWRecordJudgment -Sources ([ordered]@{}) -Scope $scopeOld
     $records = [ordered]@{}
+    $touched = [Collections.Generic.List[string]]::new()
     $events = [Collections.Generic.List[object]]::new()
     $startItems = [Collections.Generic.List[object]]::new()
     $warnings = [Collections.Generic.List[object]]::new()
+    $excluded = [ordered]@{}
+    $dropped = 0
     foreach ($key in (Get-CWSortedKeys $current)) {
         $record = $current[$key]
         $known = (Test-CWKey $Previous.Records $key)
-        # 残す記録: どの製品でも重大なもの、監視製品の高いもの、前から残している記録。前から残して
-        # いる記録は、取得元が返し続ける間、追い続ける（7.1）。
-        if (-not $known -and -not (Test-CWMayBeKept $record['Sources'])) { continue }
-        $now = Get-CWRecordJudgment -Sources $record['Sources'] -Settings $Settings
-        if (-not ($known -or $now.Critical -or ($now.High -and $now.Target))) { continue }
-        $before = Get-CWRecordJudgment -Sources $empty -Settings $Settings
-        if ($known) { $before = Get-CWRecordJudgment -Sources $Previous.Records[$key]['Sources'] -Settings $Settings }
-        $scoped = $before
-        $fromExisting = $now.Critical
-        if ($started) {
-            $scoped = Get-CWRecordJudgment -Sources $empty -Settings $Settings
-            if ((Test-CWKey $base $key)) { $scoped = Get-CWRecordJudgment -Sources $base[$key]['Sources'] -Settings $Settings }
-            $fromExisting = $false
-            if ((Test-CWKey $existing $key)) { $fromExisting = (Get-CWRecordJudgment -Sources $existing[$key]['Sources'] -Settings $Settings).Critical }
+        $changed = $merge.Touched.Contains($key)
+        $now = Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeNew
+        # 残す記録: 問題の記録、高い記録、前から残している記録。前から残している記録は、条件から
+        # 外れた後も追い続ける（7.1）。
+        # 設定の Except で除いた行は、残さない記録の分も数える。その製品の行が、除いた行だけの記録は、
+        # 関係ありにならず、残らないため。
+        foreach ($name in $now.Products.Keys) {
+            foreach ($item in $now.Products[$name].Excluded.Keys) {
+                if (-not $excluded.Contains($name)) { $excluded[$name] = [ordered]@{} }
+                $excluded[$name][$item] = [int]$excluded[$name][$item] + [int]$now.Products[$name].Excluded[$item]
+            }
         }
+        if (-not ($known -or $now.Problem -or $now.High)) { continue }
         foreach ($item in $now.Unknown) { $warnings.Add([ordered]@{ Key = $key; Source = $item.Source; Product = $item.Product; Row = $item.Row; Status = $item.Status }) }
-
         $kind = $null
         $reasons = [Collections.Generic.List[object]]::new()
-        if ($now.Critical -and -not $before.Critical -and ($fromExisting -or -not $scoped.Critical)) {
-            # 前から監視している取得元によって問題になった。その回に始めた取得元だけが重大にした
-            # 記録は、監視の開始に入る。
-            $kind = 'Became'
-            if (-not $known) {
-                $name = 'FirstSeen'
-                foreach ($source in $complete) {
-                    if (-not (Test-CWKey $record['Sources'] $source) -or $record['Sources'][$source]['LastChecked'] -cne $RunId) { continue }
-                    $when = $record['Sources'][$source]['Content']['Published']
-                    $last = $Previous.Completed[$source]
-                    if (-not $when -or -not $last) { continue }
-                    # オフセットの無い時刻は UTC とする。NVD がそう書くため。
-                    $published = [DateTimeOffset]::Parse([string]$when, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
-                    if ($published -gt (ConvertFrom-CWTimeId $last)) { $name = 'New' }
+        $nowOld = $now
+        $before = $nothing
+        if ($changed -or $scopeChanged) {
+            # 比べるのは、前から監視している範囲で見た、前回と今回（5.3）。
+            if ($scopeChanged) { $nowOld = Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeOld }
+            if ($known) { $before = Get-CWRecordJudgment -Sources $Previous.Records[$key]['Sources'] -Scope $scopeOld }
+            if ($nowOld.Problem -and -not $before.Problem -and $now.Problem) {
+                $kind = 'Became'
+                if (-not $known) {
+                    # 公開日が、その取得元の前回の取得より後なら、新規。そうでなければ、既公開・今回初検知。
+                    $name = 'FirstSeen'
+                    foreach ($source in $record['Sources'].Keys) {
+                        $when = $record['Sources'][$source]['Content']['Published']
+                        $last = $Previous.Completed[[string]$source]
+                        if (-not $when -or -not $last) { continue }
+                        # オフセットの無い時刻は UTC とする。NVD がそう書くため。
+                        $published = [DateTimeOffset]::Parse([string]$when, $script:CWJudgeInvariant, [Globalization.DateTimeStyles]::AssumeUniversal)
+                        if ($published -gt (ConvertFrom-CWTimeId ([string]$last))) { $name = 'New' }
+                    }
+                    $reasons.Add([ordered]@{ Name = $name; Published = $now.Published })
+                    if ($nowOld.KevAdded) { $reasons.Add([ordered]@{ Name = 'Kev'; Added = $nowOld.KevAdded; Listed = $nowOld.KevName }) }
                 }
-                $reasons.Add([ordered]@{ Name = $name; Published = $now.Published })
-                if ($now.KevAdded) { $reasons.Add([ordered]@{ Name = 'Kev'; Added = $now.KevAdded }) }
-            }
-            else {
-                $reasons.Add([ordered]@{ Name = 'Critical'; Before = (Get-CWJudgedValues $before) })
-                foreach ($reason in (Get-CWChangeReasons -Before $scoped -After $now)) { $reasons.Add($reason) }
-            }
-            if ($reasons.Count -eq 0) { $reasons.Add([ordered]@{ Name = 'Matched'; Before = (Get-CWJudgedValues $before) }) }
-        }
-        elseif ($now.Critical -and $scoped.Critical) {
-            foreach ($reason in (Get-CWChangeReasons -Before $scoped -After $now)) { $reasons.Add($reason) }
-            # 使っている取得元が示す範囲の基準値に、その回に始めた取得元が示すものを加える。監視する
-            # 範囲の変化は、記録の変化ではない。
-            $baseline = $record['Baseline']
-            $scopedValues = Get-CWValues $scoped
-            if ($null -eq $baseline) { $baseline = $scopedValues }
-            $from = [ordered]@{ Scores = [ordered]@{}; Ratings = [ordered]@{} }
-            foreach ($part in @('Scores', 'Ratings')) {
-                foreach ($name in $scopedValues[$part].Keys) {
-                    $from[$part][$name] = $scopedValues[$part][$name]
-                    if (Test-CWKey $baseline[$part] $name) { $from[$part][$name] = $baseline[$part][$name] }
+                else {
+                    if ($nowOld.Critical -and -not $before.Critical) { $reasons.Add([ordered]@{ Name = 'Critical'; Before = (Get-CWJudgedValues $before) }) }
+                    foreach ($reason in (Get-CWChangeReasons -Before $before -After $nowOld)) { if ($reason.Name -cne 'Corrected') { $reasons.Add($reason) } }
+                    if ($reasons.Count -eq 0) { $reasons.Add([ordered]@{ Name = 'Matched'; Before = (Get-CWJudgedValues $before) }) }
                 }
             }
-            $changes = Compare-CWScores -Baseline $from -Current (Get-CWValues $now) -ScoreChange $Settings.ScoreChange
-            if ($changes.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Score'; Changes = $changes }) }
-            if ($reasons.Count -gt 0) { $kind = 'Changed' }
+            elseif ($nowOld.Problem -and $before.Problem -and $now.Problem) {
+                foreach ($reason in (Get-CWChangeReasons -Before $before -After $nowOld)) { $reasons.Add($reason) }
+                # スコアの変化は、前も今も関係ありの製品について、基準値と比べる（5.4）。基準値の無い
+                # 製品は、前回の値を基準にする。
+                $baseline = $record['Baseline']
+                $was = Get-CWBaseline $before
+                $is = Get-CWBaseline $nowOld
+                $scoreChanges = [Collections.Generic.List[object]]::new()
+                $seen = [Collections.Generic.HashSet[string]]::new()
+                foreach ($name in $is.Keys) {
+                    if (-not $was.Contains($name)) { continue }
+                    $from = $was[$name]
+                    if ((Test-CWKey $baseline $name)) { $from = $baseline[$name] }
+                    foreach ($change in (Compare-CWScores -Baseline $from -Current $is[$name] -ScoreChange $Settings.ScoreChange -Product $name)) {
+                        # 同じ採点を、複数の製品が使うことがある（NVD のスコアと、複数のソフト）。1回だけ載せる。
+                        $text = [string]$change['Scorer'] + '|' + [string]$change['Version'] + '|' + [string]$change['Rater'] + '|' + [string]$change['Before'] + '|' + [string]$change['After']
+                        if ($seen.Add($text)) { $scoreChanges.Add($change) }
+                    }
+                }
+                if ($scoreChanges.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Score'; Changes = $scoreChanges.ToArray() }) }
+                if ($reasons.Count -gt 0) { $kind = 'Changed' }
+            }
+            elseif ($before.Problem -and -not $nowOld.Problem -and -not $now.Problem) {
+                $kind = 'Ended'
+                $reasons.Add([ordered]@{ Name = 'Ended'; Before = (Get-CWJudgedValues $before) })
+                foreach ($reason in (Get-CWChangeReasons -Before $before -After $nowOld)) { if ($reason.Name -ceq 'Corrected') { $reasons.Add($reason) } }
+            }
         }
-        elseif ($before.Critical -and -not $now.Critical) {
-            $kind = 'Ended'
-            $reasons.Add([ordered]@{ Name = 'Ended'; Before = (Get-CWJudgedValues $before) })
-            foreach ($reason in (Get-CWChangeReasons -Before $scoped -After $now)) { if ($reason.Name -ceq 'Corrected') { $reasons.Add($reason) } }
+        if ($null -ne $scopeWas -and $known -and $null -eq $kind -and -not $now.Problem) {
+            if ((Get-CWRecordJudgment -Sources $Previous.Records[$key]['Sources'] -Scope $scopeWas).Problem) { $dropped++ }
         }
 
         $reviewWas = $null
         if ((Test-CWKey $Reviews $key) -and @('InProgress', 'Done') -ccontains [string]$Reviews[$key]) { $reviewWas = [string]$Reviews[$key] }
         $baselineNow = $record['Baseline']
+        $rebased = $false
         if ($null -ne $kind) {
             $ordered = [Collections.Generic.List[object]]::new()
             foreach ($name in $script:CWReasonOrder) { foreach ($reason in $reasons) { if ($reason.Name -ceq $name) { $ordered.Add($reason) } } }
@@ -494,47 +732,52 @@ function Invoke-CWJudge {
                     Id = $RunId + '_' + $key; Key = $key; RunId = $RunId; Kind = $kind; Reasons = $ordered.ToArray()
                     Now = $now; ReviewWas = $reviewReset; Order = (Get-CWNoticeOrder -Judgment $now -Key $key)
                 })
-            $baselineNow = Get-CWValues $now
+            $rebased = $true
         }
-        elseif ($now.Critical) {
-            # 監視の開始: 始めた取得元や製品によって問題と示された記録と、初回のすべての問題（5.5）。
-            $observedByStarted = $false
-            foreach ($source in $startedSources) {
-                if ((Test-CWKey $record['Sources'] $source) -and $record['Sources'][$source]['LastChecked'] -ceq $RunId) { $observedByStarted = $true }
+        elseif ($now.Problem) {
+            # 監視の開始: 範囲が広がったことで、初めて当たった記録（初回は、すべての問題）。広がった
+            # 範囲で初めて確かめた内容（関係ありの製品、KEV の掲載）も、ここに入る（5.5）。
+            $grew = -not $nowOld.Problem -or ($now.KevAdded -and -not $nowOld.KevAdded)
+            foreach ($name in $now.Related) { if ($nowOld.Related -cnotcontains $name) { $grew = $true } }
+            if ($starts -and $grew) {
+                $startItems.Add([ordered]@{ Key = $key; Now = $now; ReviewWas = $reviewWas; Order = (Get-CWNoticeOrder -Judgment $now -Key $key) })
+                $rebased = $true
             }
-            $relatedToStarted = $false
-            foreach ($name in (Get-CWRelatedProducts $now)) { if ($startedProducts.Contains($name)) { $relatedToStarted = $true } }
-            if ($first -or $observedByStarted -or $relatedToStarted) {
-                $startReview = $reviewWas
-                $startItems.Add([ordered]@{ Key = $key; Now = $now; ReviewWas = $startReview; Order = (Get-CWNoticeOrder -Judgment $now -Key $key) })
-                $baselineNow = Get-CWValues $now
-            }
-            elseif ($null -eq $baselineNow) { $baselineNow = Get-CWValues $now }
+            elseif ($null -eq $baselineNow) { $rebased = $true }
         }
-        $records[$key] = [ordered]@{ Sources = $record['Sources']; Baseline = $baselineNow }
+        if ($rebased) { $baselineNow = Get-CWBaseline $now }
+        if ($changed -or -not $known -or $rebased) {
+            $records[$key] = [ordered]@{ Sources = $record['Sources']; Baseline = $baselineNow }
+            $touched.Add($key)
+        }
+        else { $records[$key] = $record }
     }
 
     $start = $null
-    # 取得元を最後まで読むまでは、まだ何も監視していない。最後まで読んだ最初の回が、監視の
-    # 開始になる（5.5）。
-    if ($startedSources.Count -gt 0 -or (-not $first -and $startedProducts.Count -gt 0)) {
+    if ($starts) {
         $sorted = Get-CWOrdered $startItems.ToArray()
-        $kevCount = @($sorted | Where-Object { $_.Now.KevAdded }).Count
+        $kevCount = 0
+        foreach ($item in $sorted) { if ($item.Now.KevAdded) { $kevCount++ } }
+        $breakdown = [Collections.Generic.List[object]]::new()
+        foreach ($target in $scopeNew.Targets) {
+            $named = $startedProducts -ccontains [string]$target.Name
+            foreach ($entry in $removedExcepts) { if ($entry.Product -ceq [string]$target.Name) { $named = $true } }
+            if ($named) { $breakdown.Add((Get-CWStartBreakdown -Target $target -Items $sorted -Inputs $Inputs)) }
+        }
         $start = [ordered]@{
             Id = $RunId + '_start'; RunId = $RunId; First = $first
-            Sources = $startedSources.ToArray(); Products = $startedProducts.ToArray()
-            Count = $sorted.Count; KevCount = $kevCount; Items = $sorted
+            Sources = $startedSources.ToArray(); Products = $startedProducts.ToArray(); Excepts = $removedExcepts.ToArray()
+            Count = $sorted.Count; KevCount = $kevCount; Items = $sorted; Breakdown = $breakdown.ToArray()
         }
     }
-    # 設定で使わなくなった取得元は忘れる。もう一度使えば、もう一度監視を始める。
-    $completed = [ordered]@{}
-    foreach ($source in $Previous.Completed.Keys) { if ($use -ccontains $source) { $completed[$source] = $Previous.Completed[$source] } }
-    foreach ($source in $complete) { $completed[$source] = $RunId }
-    $targets = [Collections.Generic.List[object]]::new()
-    foreach ($product in $Settings.Targets) { $targets.Add([ordered]@{ Name = $product.Name; Sources = @($product.Sources); Patterns = @($product.Patterns) }) }
+    # 変数の名前は、引数（Completed、Since）と重ねない。PowerShell は、名前の大文字と小文字を区別しない。
+    $coveredSources = [ordered]@{}
+    foreach ($source in $script:CWSourceOrder) { if (Test-CWKey $Completed $source) { $coveredSources[$source] = $Completed[$source] } }
+    $coveredNames = [ordered]@{}
+    foreach ($name in (Get-CWSortedKeys $Since)) { $coveredNames[$name] = $Since[$name] }
     $sortedEvents = Get-CWOrdered $events.ToArray()
     return [ordered]@{
-        State = [ordered]@{ Records = $records; Completed = $completed; Targets = $targets.ToArray() }
-        Events = $sortedEvents; Start = $start; Warnings = $warnings.ToArray()
+        State = [ordered]@{ Records = $records; Completed = $coveredSources; Since = $coveredNames; Settings = $Settings }
+        Touched = $touched.ToArray(); Events = $sortedEvents; Start = $start; Warnings = $warnings.ToArray(); Excluded = $excluded; Dropped = $dropped
     }
 }

@@ -14,22 +14,22 @@ Assert-CWEqual '3.1|3.0|4.0|3|2.0' ((@((Get-CWCvssVersion -Vector 'CVSS:3.1/AV:N
 Assert-ReadFails { ConvertTo-CWScore 10.1 'x' } 'x: CVSS の基本スコアではありません: 10.1' '10 を超えるスコアは失敗にする。'
 Assert-CWEqual '9.8' ([string](ConvertTo-CWScore '9.8' 'x')) '文字列のスコアも読む。'
 
-# 判定は、記載の無い評価（Ratings が $null）も、その取得元の前の記載から保つ（5.2）。
+# 判定は、記載の無い評価とスコア（Ratings と Scores が $null）を、その取得元の前の記載から保つ。
+# 記載のあった行は、置き換える（5.2）。
 $full = New-CWObservation
 $full.Ratings = @([ordered]@{ Rater = 'Red Hat'; Level = 'Critical' })
 $full.Scores = @([ordered]@{ Scorer = 'Red Hat'; Version = '3.1'; Score = [decimal]'9.8' })
-$full.Rows = @([ordered]@{ Name = 'Red Hat Enterprise Linux 9'; Scope = 'openssl'; Status = 'Affected' })
-$before = Invoke-CWJudge -Previous (New-CWJudgeState) -Observed (New-Observed 'RedHat' ([ordered]@{ 'CVE-2026-0050' = $full })) -Settings $settings -RunId $day1
+$full.Rows = @([ordered]@{ Name = 'Red Hat Enterprise Linux 8'; Item = 'openssl'; Scope = 'openssl'; Status = 'UnderInvestigation' })
+$before = Invoke-TestJudge -Reads ([ordered]@{ RedHat = [ordered]@{ 'CVE-2026-0050' = $full } }) -RunId $day1
+Assert-CWEqual 'RHEL 8,Amazon Linux 2023,MySQL,nginx,Apache HTTP Server|1|0|CVE-2026-0050' (Get-StartText $before.Start) '初めての回は、問題の記録を、監視の開始にまとめる。'
 $rowsOnly = New-CWObservation
 $rowsOnly.Scores = $null
 $rowsOnly.Ratings = $null
-$rowsOnly.Rows = @([ordered]@{ Name = 'Red Hat Enterprise Linux 9'; Scope = 'openssl'; Status = 'NotAffected' })
-$next = Invoke-CWJudge -Previous (ConvertFrom-CWJson -Text (ConvertTo-CWJson $before.State)) -Observed (New-Observed 'RedHat' ([ordered]@{ 'CVE-2026-0050' = $rowsOnly })) -Settings $settings -RunId $day2
-$judged = Get-CWRecordJudgment -Sources $next.State.Records['CVE-2026-0050']['Sources'] -Settings $settings
-Assert-CWEqual 'True|Critical|9.8|NotAffected|Changed CVE-2026-0050 Corrected' ([string]$judged.Critical + '|' + $judged.Ratings['Red Hat'] + '|' + (Format-CWScoreValue $judged.MaxScore) + '|' + $judged.Relations['RHEL'].Value + '|' + (Get-EventText $next.Events)) '行だけの観測は、前の評価とスコアを保ち、行は置き換える。'
-
+$rowsOnly.Rows = @([ordered]@{ Name = 'Red Hat Enterprise Linux 8'; Item = 'openssl'; Scope = 'openssl-1.1.1k-14.el8_10'; Status = 'Affected' })
+$next = Invoke-TestJudge -Previous (Copy-State $before.State) -Reads ([ordered]@{ RedHat = [ordered]@{ 'CVE-2026-0050' = $rowsOnly } }) -RunId $day2
+$product = (Get-Judged $next.State 'CVE-2026-0050').Products['RHEL 8']
+Assert-CWEqual 'True|Critical|9.8|Affected|openssl-1.1.1k-14.el8_10|Changed CVE-2026-0050 Confirmed' ([string]$product.Critical + '|' + $product.Rating + '|' + (Format-CWScoreValue $product.MaxScore) + '|' + $product.Value + '|' + $product.Rows[0].Scope + '|' + (Get-EventText $next.Events)) '行だけの観測は、前の評価とスコアを保ち、行は置き換える。'
 
 Confirm-SourceRules 'src\Observations.ps1'
-Confirm-SourceRules 'src\Csaf.ps1'
 
 Write-Output ('合格 Test-Observations（PowerShell ' + $PSVersionTable.PSVersion + '）')

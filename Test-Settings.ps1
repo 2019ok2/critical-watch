@@ -1,0 +1,33 @@
+﻿#Requires -Version 5.1
+# 設定ファイルを読んで、結果を出すだけの入口（docs/design.md 7.3）。設定を書いた後、次の収集を
+# 待たずに確かめるために使う。通るかどうかと、通らないときの場所と理由を出す。記録は書かず、
+# 取得元にも要求しない。読み方は、収集と同じ部品（src\Settings.ps1）を使う。
+# 終了コード: 0 は通った、2 は通らない。
+param(
+    # 設定ファイル。既定は、クローンの中の config\settings.json。
+    [string]$SettingsPath = (Join-Path $PSScriptRoot 'config\settings.json')
+)
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot 'src\Store.ps1')
+. (Join-Path $PSScriptRoot 'src\Names.ps1')
+. (Join-Path $PSScriptRoot 'src\Settings.ps1')
+
+$read = Read-CWSettingsFile -Path ([IO.Path]::GetFullPath($SettingsPath))
+Write-Host ('設定ファイル: ' + $read.Path)
+if (-not $read.Ok) {
+    Write-Host ('通らない: ' + $read.Reason)
+    Write-Host 'このままでは、収集は、前に通った設定で続き、設定の問題として知らせる。'
+    exit 2
+}
+Write-Host '通った。'
+foreach ($target in $read.Settings.Targets) {
+    $kind = '個別に入れたソフト'
+    if ($target.Kind -ceq 'Product') { $kind = '基本の製品' }
+    $line = $kind + ': ' + $target.Name
+    if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
+    Write-Host $line
+}
+$labels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RedHat = 'Red Hat' }
+Write-Host ('使う取得元: ' + ((Get-CWUsedSources $read.Settings | ForEach-Object { $labels[$_] }) -join '、'))
+exit 0

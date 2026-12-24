@@ -1,246 +1,198 @@
-﻿# 収集（docs/design.md 7.1、7.2、8章）: 取得元から取り、Red Hat に照会し、保存した収集の記録から
-# 組み立てた過去の一覧と比べて判定し、その回の記録を新しいファイルとして保存する。
+﻿# 収集（docs/design.md 8章）: 調査と判定を、順に始める。
+#   設定ファイルを読む（通らなければ、前に通った設定で続ける）
+#   -> 取得元ごとの調査（src/investigations/。それぞれが、調査の記録を保存して終わる）
+#   -> 判定（調査の記録と、判定の記録から組み立てた過去の一覧を比べ、判定の記録を保存する）
+#   -> 収集の記録を保存する
+# 何を取るか、どこから取るか、最後まで取れたかは、それぞれの調査が決める。ここは、判定が使う
+# 調査の記録を選び（7.1）、判定し直す要があるかを決め（8章）、運用の問題（5.6）と、届ける
+# メッセージ（5.7）を作る。メッセージは判定の記録に保存するだけで、Teams にはまだ送らない。
 # 通信、時計、待ち時間は、呼び出し側が渡せる。テストは、偽の取得元と固定した時計で動かす（R8）。
-# src/Store.ps1、Settings.ps1、Judge.ps1、Messages.ps1、Http.ps1、Observations.ps1、Csaf.ps1 と、
-# src/sources/ のすべてが要る。
+# src/Store.ps1、Names.ps1、Settings.ps1、Judge.ps1、Messages.ps1、Http.ps1、Observations.ps1、
+# Investigate.ps1 と、src/sources/、src/investigations/ のすべてが要る。
 
-# NVD: 要求の間に空ける秒数（API キーが無いときの制限は、30秒に5回）と、1回の範囲の上限の日数。
-$script:CWNvdWaitSeconds = 6.5
-$script:CWNvdWindowDays = 120
-# Red Hat の一覧: 重大の条件。製品では絞らない（7.1）。
-$script:CWRedHatListFilters = @('severity=critical', 'cvss3_score=9.0', 'cvss_score=9.0')
-$script:CWRedHatListMaxPages = 100
-# Red Hat への照会の全体に使える秒数（7.1）。
-$script:CWQueryLimitSeconds = 300
-# 収集の記録として認めるのに要る項目（4.2）。
-$script:CWRunRecordFields = @('RunId', 'Sources', 'Completed', 'Targets', 'Since', 'Queries', 'Changed', 'Seen', 'SeenRows', 'Problems')
-$script:CWTimeTextFormat = 'yyyy-MM-ddTHH:mm:ss.fffZ'
-
-function Format-CWTimeText {
-    param([Parameter(Mandatory = $true)][DateTimeOffset]$Time)
-    return $Time.UtcDateTime.ToString($script:CWTimeTextFormat, [Globalization.CultureInfo]::InvariantCulture)
+# 判定の記録として認めるのに要る項目（4.2）。
+$script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Completed', 'Since', 'Changed', 'Seen', 'SeenRows', 'Problems')
+# 読めない記録の知らせに ID と理由を載せる数と、理由の長さ（5.8）。すべては調査の記録に残す。
+$script:CWUnreadShown = 10
+$script:CWUnreadReasonLength = 80
+# Red Hat のファイルが、調査を始めた時刻より、この時間を超えて古ければ、取得元の警告（7.1）。
+$script:CWRedHatStaleHours = 6
+$script:CWProblemNames = @{
+    SourceFailed = 'source-failed'; SourceWarning = 'source-warning'; SourceUnread = 'source-unread'; UnreadableFile = 'unreadable-file'
+    SettingsProblem = 'settings-problem'; CollectionStopped = 'collection-stopped'
 }
 
-function Write-CWProgress {
-    # 進行ログに1行書く。Echo のときは、同じ行を画面にも出す。
-    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][string]$Message)
-    Write-CWLogLine -Writer $Context.Log -Message $Message -NowUtc (& $Context.Clock)
-    if ($Context.Echo) { Write-Host $Message }
+function Get-CWOrderedCopy {
+    # 辞書の写し。Order を渡せば、その順に（無いキーは除く）。渡さなければ、キーの順に並べる。
+    # 判定の記録から読んだ辞書と、その回に作った辞書を、同じ形で比べるために使う。
+    param([AllowNull()]$Map, [AllowEmptyCollection()][string[]]$Order)
+    $copy = [ordered]@{}
+    if ($null -eq $Map) { return $copy }
+    if ($null -eq $Order) { $Order = Get-CWSortedKeys $Map }
+    foreach ($name in $Order) { if (Test-CWKey $Map $name) { $copy[$name] = $Map[$name] } }
+    return $copy
 }
 
-function Get-CWFetchedText {
-    # 取得元の URL の応答の文。404 は、その取得元の失敗。
-    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][string]$Url)
-    $response = & $Context.Fetch $Url -1
-    if ([int]$response['Status'] -eq 404) { throw ($Url + ': HTTP 404（見つからない）') }
-    return [string]$response['Text']
-}
-
-function Read-CWNvdSource {
-    # Start から End までに変更された CVE。120日を超える範囲は分け、ページを最後まで読む。
-    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start, [Parameter(Mandatory = $true)][DateTimeOffset]$End)
-    $records = [ordered]@{}
-    $from = $Start
-    $requested = $false
-    while ($from -lt $End) {
-        $to = $End
-        if (($End - $from).TotalDays -gt $script:CWNvdWindowDays) { $to = $from.AddDays($script:CWNvdWindowDays) }
-        $index = 0
-        $total = $null
-        do {
-            if ($requested) { & $Context.Wait $script:CWNvdWaitSeconds }
-            $requested = $true
-            $page = ConvertFrom-CWNvdPage -Text (Get-CWFetchedText $Context (Get-CWNvdUrl -Start $from -End $to -StartIndex $index))
-            if ($page.Start -ne $index) { throw ('NVD が、' + $index + ' 件目からのページとして、' + $page.Start + ' 件目からのページを返しました。') }
-            if ($null -ne $total -and $page.Total -ne $total) { throw ('NVD の totalResults が、ページの途中で ' + $total + ' から ' + $page.Total + ' に変わりました。') }
-            $total = $page.Total
-            if ($page.Records.Count -eq 0 -and $index -lt $total) { throw ('NVD が、' + $total + ' 件のうち ' + $index + ' 件目からのページを、空で返しました。') }
-            foreach ($key in $page.Records.Keys) { $records[$key] = $page.Records[$key] }
-            $index += $page.Records.Count
-        } while ($index -lt $total)
-        $from = $to
-    }
-    return $records
-}
-
-function Read-CWRedHatListSource {
-    # 重大の条件ごとに、空の配列のページまで読む。同じ CVE は、条件をまたいで1つにする。
-    param([Parameter(Mandatory = $true)]$Context)
-    $records = [ordered]@{}
-    foreach ($filter in $script:CWRedHatListFilters) {
-        $ended = $false
-        for ($page = 1; $page -le $script:CWRedHatListMaxPages -and -not $ended; $page++) {
-            $read = ConvertFrom-CWRedHatListPage -Text (Get-CWFetchedText $Context (Get-CWRedHatListUrl -Filter $filter -Page $page))
-            $ended = [bool]$read.End
-            foreach ($key in $read.Records.Keys) { $records[$key] = $read.Records[$key] }
-        }
-        if (-not $ended) { throw ('Red Hat の CVE 一覧（' + $filter + '）が、' + $script:CWRedHatListMaxPages + ' ページを超えても終わりません。') }
-    }
-    return $records
-}
-
-function Read-CWOracleSource {
-    # RSS に載っているすべての文書を読み、同じ CVE の記載を合わせる（7.1）。
-    param([Parameter(Mandatory = $true)]$Context)
-    $documents = [Collections.Generic.List[object]]::new()
-    foreach ($url in (ConvertFrom-CWOracleRss -Text (Get-CWFetchedText $Context $script:CWOracleRssUrl))) {
-        $documents.Add((ConvertFrom-CWOracleCsaf -Text (Get-CWFetchedText $Context $url) -Url $url))
-    }
-    return Merge-CWOracleDocuments -Documents $documents.ToArray()
-}
-
-function Invoke-CWRedHatQueries {
-    # Targets の CVE を、Red Hat に照会する（7.1）。まだ試行していないもの、最後に試行した回が古い
-    # ものの順。全体に使える時間が尽きたら、残りは未試行。
-    # 返すもの: Results = CVE -> Found、NotFound、Failed、NotTried。Records = CVE -> 観測（照会の
-    # 記録か、404 のときの VEX 文書の行）。Queries = CVE -> @{ Tried; Result }（試行しなかった
-    # ものは前の値）。Failures = 失敗の文。
-    param(
-        [Parameter(Mandatory = $true)]$Context,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Targets,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Previous,
-        [AllowNull()]$Index,
-        [Parameter(Mandatory = $true)][string]$RunId
-    )
-    $entries = [Collections.Generic.List[object]]::new()
-    $queries = [ordered]@{}
-    foreach ($cve in $Targets) {
-        # 並べる文: まだ試行していないものは 0、試行したものは 1 と最後に試行した回。その後に CVE。
-        $order = '0'
-        if (Test-CWKey $Previous $cve) { $order = '1' + [string]$Previous[$cve]['Tried']; $queries[$cve] = $Previous[$cve] }
-        $entries.Add([ordered]@{ Order = $order + '|' + $cve; Cve = $cve })
-    }
-    $results = [ordered]@{}
-    $records = [ordered]@{}
-    $failures = [Collections.Generic.List[string]]::new()
-    $started = & $Context.Clock
-    foreach ($entry in (Get-CWOrdered $entries.ToArray())) {
-        $cve = [string]$entry.Cve
-        $results[$cve] = 'NotTried'
-        $left = $script:CWQueryLimitSeconds - ((& $Context.Clock) - $started).TotalSeconds
-        if ($left -le 0) { continue }
-        try {
-            $response = & $Context.Fetch (Get-CWRedHatCveUrl -Cve $cve) $left
-            $status = [int]$response['Status']
-            if ($status -eq 0) { continue }
-            if ($status -ne 404) {
-                $records[$cve] = ConvertFrom-CWRedHatCve -Text ([string]$response['Text']) -Cve $cve
-                $results[$cve] = 'Found'
-            }
-            else {
-                # 記録なし。索引に VEX 文書があれば、残りの時間の中で読む。
-                if ($null -ne $Index -and $Index.ContainsKey($cve)) {
-                    $left = $script:CWQueryLimitSeconds - ((& $Context.Clock) - $started).TotalSeconds
-                    if ($left -le 0) { continue }
-                    $url = Get-CWRedHatVexUrl -Path ([string]$Index[$cve])
-                    $response = & $Context.Fetch $url $left
-                    if ([int]$response['Status'] -eq 0) { continue }
-                    if ([int]$response['Status'] -eq 404) { throw ($url + ': HTTP 404（見つからない）') }
-                    $records[$cve] = ConvertFrom-CWRedHatVex -Text ([string]$response['Text']) -Cve $cve
-                }
-                $results[$cve] = 'NotFound'
-            }
-        }
-        catch {
-            # 失敗した照会は、その CVE の結果として残し、取得元の失敗として知らせる（5.6）。
-            $results[$cve] = 'Failed'
-            $failures.Add($cve + ' の照会: ' + $_.Exception.Message)
-        }
-        $queries[$cve] = [ordered]@{ Tried = $RunId; Result = $results[$cve] }
-    }
-    return [ordered]@{ Results = $results; Records = $records; Queries = $queries; Failures = $failures.ToArray() }
-}
-
-function Read-CWRedHatSource {
-    # Red Hat の観測: 一覧と、照会の結果を、CVE ごとに合わせる（7.1）。一覧を最後まで取れなければ
-    # 例外を投げ、照会もしない。KevKeys は KEV に載っている CVE、Kept は残している記録のうち
-    # Red Hat の観測があるもの。Query が $false なら、照会しない。
-    param(
-        [Parameter(Mandatory = $true)]$Context,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$KevKeys,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Kept,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Previous,
-        [Parameter(Mandatory = $true)][string]$RunId,
-        [Parameter(Mandatory = $true)][bool]$Query
-    )
-    $list = Read-CWRedHatListSource $Context
-    $records = [ordered]@{}
-    foreach ($key in $list.Keys) { $records[$key] = $list[$key] }
-    $queried = [ordered]@{ Results = [ordered]@{}; Records = [ordered]@{}; Queries = [ordered]@{}; Failures = @() }
-    $failures = [Collections.Generic.List[string]]::new()
-    if (-not $Query) { return [ordered]@{ Records = $records; Queried = $queried; Failures = $failures.ToArray() } }
-
-    $index = $null
-    try { $index = ConvertFrom-CWRedHatVexIndex -Text (Get-CWFetchedText $Context $script:CWRedHatVexIndexUrl) }
-    catch { $failures.Add('VEX の索引: ' + $_.Exception.Message) }
-    $targets = [Collections.Generic.List[string]]::new()
-    if ($null -ne $index) { foreach ($cve in $KevKeys) { if ($index.ContainsKey($cve)) { $targets.Add($cve) } } }
-    foreach ($cve in $Kept) { if (-not $list.Contains($cve) -and -not $targets.Contains($cve)) { $targets.Add($cve) } }
-    $queried = Invoke-CWRedHatQueries -Context $Context -Targets $targets.ToArray() -Previous $Previous -Index $index -RunId $RunId
-    foreach ($failure in $queried.Failures) { $failures.Add($failure) }
-    foreach ($cve in $queried.Records.Keys) {
-        $observation = $queried.Records[$cve]
-        # VEX 文書の行だけの観測。評価とスコアは、一覧にあれば一覧のものを使う。
-        if ($null -eq $observation['Scores'] -and $null -eq $observation['Ratings'] -and $list.Contains($cve)) {
-            $combined = [ordered]@{}
-            foreach ($name in $list[$cve].Keys) { $combined[[string]$name] = $list[$cve][$name] }
-            $combined['Rows'] = $observation['Rows']
-            $observation = $combined
-        }
-        $records[$cve] = $observation
-    }
-    return [ordered]@{ Records = $records; Queried = $queried; Failures = $failures.ToArray() }
-}
-
-function Test-CWRunRecord {
-    # 読めた JSON が、ID のそろった収集の記録か（4.2）。
-    param([Parameter(Mandatory = $true)]$Read, [Parameter(Mandatory = $true)][string]$RunId)
+function Test-CWJudgementRecord {
+    # 読めた JSON が、その ID の判定の記録か（4.2）。
+    param([Parameter(Mandatory = $true)]$Read, [Parameter(Mandatory = $true)][string]$Id)
     if (-not $Read.Ok) { return $false }
-    foreach ($field in $script:CWRunRecordFields) { if (-not (Test-CWKey $Read.Value $field)) { return $false } }
-    return ([string]$Read.Value['RunId'] -ceq $RunId)
+    foreach ($field in $script:CWJudgementFields) { if (-not (Test-CWKey $Read.Value $field)) { return $false } }
+    return ([string]$Read.Value['RunId'] -ceq $Id)
 }
 
-function Read-CWHistory {
-    # 過去の一覧（4.4）: 保存した収集の記録を古い順に重ねて組み立てる。
-    # State = 判定の状態。Latest = 最新の読めた収集の記録（無ければ $null）。Unreadable = 読めない
-    # 収集の記録のファイル。Stopped = 途中で止まった収集のうち、まだ知らせていないもの。
-    param([Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)][string]$RunId)
-    $folder = Join-Path $DataDirectory 'runs'
-    $records = [ordered]@{}
-    $latest = $null
+function Read-CWLatestJudgement {
+    # 読める、いちばん新しい判定の記録。書きかけの記録は、その判定が無かったものとして飛ばす（7.2）。
+    # 返すもの: Value = 記録（無ければ $null）。Unreadable = 飛ばした、読めないファイル。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory)
+    $folder = Join-Path $DataDirectory 'judgements'
+    $ids = Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern
     $unreadable = [Collections.Generic.List[string]]::new()
-    $runIds = Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern
-    foreach ($id in $runIds) {
+    for ($i = $ids.Length - 1; $i -ge 0; $i--) {
+        $read = Read-CWJsonFile -Path (Join-Path $folder ($ids[$i] + '.json'))
+        if (Test-CWJudgementRecord -Read $read -Id $ids[$i]) { return [ordered]@{ Value = $read.Value; Unreadable = $unreadable.ToArray() } }
+        $unreadable.Add('judgements\' + $ids[$i] + '.json')
+    }
+    return [ordered]@{ Value = $null; Unreadable = $unreadable.ToArray() }
+}
+
+function Read-CWJudgedRecords {
+    # 過去の一覧（4.4）: 判定の記録を古い順に重ねて組み立てた、残している記録。
+    # 返すもの: Records = キー -> 記録（src/Judge.ps1 の形）。Unreadable = 読めない判定の記録の
+    # ファイル。Count = 読めた判定の記録の数。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory)
+    $folder = Join-Path $DataDirectory 'judgements'
+    $records = [ordered]@{}
+    $unreadable = [Collections.Generic.List[string]]::new()
+    $count = 0
+    foreach ($id in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
         $read = Read-CWJsonFile -Path (Join-Path $folder ($id + '.json'))
-        if (-not (Test-CWRunRecord -Read $read -RunId $id)) { $unreadable.Add('runs\' + $id + '.json'); continue }
-        $run = $read.Value
-        foreach ($key in $run['Changed'].Keys) { $records[[string]$key] = $run['Changed'][$key] }
+        if (-not (Test-CWJudgementRecord -Read $read -Id $id)) { $unreadable.Add('judgements\' + $id + '.json'); continue }
+        $count++
+        $judgement = $read.Value
+        foreach ($key in $judgement['Changed'].Keys) { $records[[string]$key] = $judgement['Changed'][$key] }
+        # 内容は変わらず、確かめた回だけが進んだ記録。観測を読んだ調査の回に進める（7.2）。
         foreach ($part in @(@('Seen', 'LastChecked'), @('SeenRows', 'RowsChecked'))) {
-            foreach ($source in $run[$part[0]].Keys) {
-                foreach ($key in $run[$part[0]][$source]) {
-                    if (-not (Test-CWKey $records ([string]$key)) -or -not (Test-CWKey $records[[string]$key]['Sources'] ([string]$source))) {
-                        throw ('収集の記録 ' + $id + ' の ' + $part[0] + ' に、記録に無い ' + $source + ' の ' + $key + ' があります。')
+            foreach ($source in $judgement[$part[0]].Keys) {
+                foreach ($investigation in $judgement[$part[0]][$source].Keys) {
+                    foreach ($key in $judgement[$part[0]][$source][$investigation]) {
+                        if (-not (Test-CWKey $records ([string]$key)) -or -not (Test-CWKey $records[[string]$key]['Sources'] ([string]$source))) {
+                            throw ('判定の記録 ' + $id + ' の ' + $part[0] + ' に、記録に無い ' + $source + ' の ' + $key + ' があります。')
+                        }
+                        $records[[string]$key]['Sources'][[string]$source][$part[1]] = [string]$investigation
                     }
-                    $records[[string]$key]['Sources'][[string]$source][$part[1]] = $id
                 }
             }
         }
-        $latest = $run
     }
-    $state = New-CWJudgeState
-    $state.Records = $records
-    $latestId = ''
-    if ($null -ne $latest) {
-        $state.Completed = $latest['Completed']
-        $state.Targets = Get-CWItems $latest['Targets']
-        $latestId = [string]$latest['RunId']
+    return [ordered]@{ Records = $records; Unreadable = $unreadable.ToArray(); Count = $count }
+}
+
+function Resolve-CWListInput {
+    # 一覧のすべてを読む取得元で、判定が使う調査の記録を選ぶ（7.1）。新しい記録から古い記録へ
+    # たどり、前の判定が使った記録（PreviousInput）に着いたら、読まずに止まる。
+    #   取得できず                   -> 飛ばして、その前の記録を見る
+    #   変わっていない               -> その記録が指す記録（Same）を使う
+    #   最後まで読めた、一部を読めず -> その記録を使う
+    #   使わない                     -> そこで止まる。それより前の記録は使わない（5.5）
+    # 返すもの: Newest = 読めた、いちばん新しい記録（前の判定より後に、記録が無ければ $null）。
+    # Input = 使う記録の ID。Completed = 最後まで取れた、最後の調査の ID。Record = 使う記録を、
+    # たどる間に読んだときの中身。Unreadable = 読めないファイル。Broken = 使うはずの記録を
+    # 読めない。このときは、何も決めず、前の判定の Input と Completed を保つ（7.1）。
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)][string]$Source,
+        [AllowNull()][AllowEmptyString()][string]$PreviousInput, [AllowNull()][AllowEmptyString()][string]$PreviousCompleted
+    )
+    $folder = Get-CWSiteFolder $DataDirectory $Source
+    $ids = Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern
+    $result = [ordered]@{ Newest = $null; Input = $null; Completed = $null; Record = $null; Unreadable = @(); Broken = $false }
+    $unreadable = [Collections.Generic.List[string]]::new()
+    $keep = {
+        $result.Broken = $true
+        $result.Input = $null
+        if ($PreviousInput) { $result.Input = $PreviousInput }
+        $result.Completed = $null
+        if ($PreviousCompleted) { $result.Completed = $PreviousCompleted }
+        $result.Record = $null
     }
-    # 進行ログだけがある回は、途中で止まった収集。最後に確定した収集より後のものを知らせる。
-    $stopped = [Collections.Generic.List[string]]::new()
-    foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'logs') -Extension '.log' -Pattern $script:CWRunIdPattern)) {
-        if ([string]::CompareOrdinal($id, $latestId) -gt 0 -and [string]::CompareOrdinal($id, $RunId) -lt 0 -and $runIds -cnotcontains $id) { $stopped.Add($id) }
+    for ($i = $ids.Length - 1; $i -ge 0; $i--) {
+        $id = $ids[$i]
+        if ($PreviousInput -and $id -ceq $PreviousInput) {
+            $result.Input = $id
+            if (-not $result.Completed) { $result.Completed = $id }
+            break
+        }
+        # 前の判定が使った記録が、フォルダーに無い。それより古い内容には、さかのぼらない。
+        if ($PreviousInput -and [string]::CompareOrdinal($id, $PreviousInput) -lt 0) { & $keep; break }
+        $read = Read-CWJsonFile -Path (Join-Path $folder ($id + '.json'))
+        if (-not (Test-CWSiteRecord -Read $read -Source $Source -Id $id)) { $unreadable.Add('sites\' + $Source + '\' + $id + '.json'); continue }
+        $record = $read.Value
+        if ($null -eq $result.Newest) { $result.Newest = $record }
+        $kind = [string]$record['Result']
+        if ($kind -ceq 'Failed') { continue }
+        if ($kind -ceq 'Unused') { break }
+        if (-not $result.Completed) { $result.Completed = $id }
+        if ($kind -ceq 'Same') {
+            $target = [string]$record['Same']
+            if ($PreviousInput -and $target -ceq $PreviousInput) { $result.Input = $target; break }
+            $pointed = Read-CWSiteRecord -DataDirectory $DataDirectory -Source $Source -Id $target
+            if ($null -eq $pointed -or @('Complete', 'Partial') -cnotcontains [string]$pointed['Result']) {
+                if ([IO.File]::Exists((Join-Path $folder ($target + '.json')))) { $unreadable.Add('sites\' + $Source + '\' + $target + '.json') }
+                & $keep
+                break
+            }
+            $result.Input = $target
+            $result.Record = $pointed
+            break
+        }
+        $result.Input = $id
+        $result.Record = $record
+        break
     }
-    return [ordered]@{ State = $state; Latest = $latest; Unreadable = $unreadable.ToArray(); Stopped = $stopped.ToArray(); Runs = $runIds.Length }
+    $result.Unreadable = $unreadable.ToArray()
+    return $result
+}
+
+function Resolve-CWNvdInputs {
+    # NVD で、判定が使う調査の記録を選ぶ（7.1）。前の判定より後の、まだ使っていない記録のすべてを、
+    # 古い順に。NVD の記録は変更分だけを持つので、1つも飛ばさない。
+    # 返すもの: Newest = 読めた、いちばん新しい記録（前の判定より後に、記録が無ければ $null）。
+    # Input = ここまで見た、いちばん新しい記録の ID（次の判定は、これより後を使う）。
+    # Reads = 使う記録（@{ Id; Records; Unread; Cleared }）。Completed = 最後まで取れた、最後の調査の
+    # ID。Since = 個別に入れたソフト（そろえた名前）-> 確かめた範囲の始め。Unreadable = 読めないファイル。
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDirectory,
+        [AllowNull()][AllowEmptyString()][string]$PreviousInput, [AllowNull()][AllowEmptyString()][string]$PreviousCompleted, [AllowNull()]$PreviousSince
+    )
+    $folder = Get-CWSiteFolder $DataDirectory 'NVD'
+    $result = [ordered]@{ Newest = $null; Input = $null; Reads = @(); Completed = $null; Since = [ordered]@{}; Unreadable = @() }
+    if ($PreviousInput) { $result.Input = $PreviousInput }
+    if ($PreviousCompleted) { $result.Completed = $PreviousCompleted }
+    if ($null -ne $PreviousSince) { foreach ($name in $PreviousSince.Keys) { $result.Since[[string]$name] = [string]$PreviousSince[$name] } }
+    $reads = [Collections.Generic.List[object]]::new()
+    $unreadable = [Collections.Generic.List[string]]::new()
+    foreach ($id in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
+        if ($PreviousInput -and [string]::CompareOrdinal($id, $PreviousInput) -le 0) { continue }
+        $result.Input = $id
+        $read = Read-CWJsonFile -Path (Join-Path $folder ($id + '.json'))
+        if (-not (Test-CWSiteRecord -Read $read -Source 'NVD' -Id $id)) { $unreadable.Add('sites\NVD\' + $id + '.json'); continue }
+        $record = $read.Value
+        $result.Newest = $record
+        $kind = [string]$record['Result']
+        # 使うのをやめた。また使い始めたときは、初めてのときと同じに確かめ直す（5.5）。
+        if ($kind -ceq 'Unused') { $result.Completed = $null; $result.Since = [ordered]@{}; continue }
+        if ($kind -cne 'Complete' -and $kind -cne 'Partial') { continue }
+        $reads.Add([ordered]@{ Id = $id; Records = $record['Records']; Unread = (Get-CWItems $record['Unread']); Cleared = @() })
+        $result.Completed = $id
+        if (Test-CWKey $record 'Targets') {
+            $since = [ordered]@{}
+            foreach ($entry in (Get-CWItems $record['Targets'])) { $since[(ConvertTo-CWNameWords ([string]$entry['Name']))] = [string]$entry['Since'] }
+            $result.Since = $since
+        }
+    }
+    $result.Reads = $reads.ToArray()
+    $result.Unreadable = $unreadable.ToArray()
+    return $result
 }
 
 function Get-CWEntryText {
@@ -248,52 +200,107 @@ function Get-CWEntryText {
     param([Parameter(Mandatory = $true)]$Entry)
     $sources = [ordered]@{}
     foreach ($source in (Get-CWSortedKeys $Entry['Sources'])) {
-        $sources[$source] = [ordered]@{ Content = $Entry['Sources'][$source]['Content']; FirstSeen = $Entry['Sources'][$source]['FirstSeen'] }
+        $item = $Entry['Sources'][$source]
+        $sources[$source] = [ordered]@{ Content = $item['Content']; FirstSeen = $item['FirstSeen']; Cleared = [bool]((Test-CWKey $item 'Cleared') -and $item['Cleared']) }
     }
     return ConvertTo-CWJson ([ordered]@{ Sources = $sources; Baseline = $Entry['Baseline'] })
 }
 
 function Get-CWStateChange {
-    # その回に変わったこと（7.2）。Before と After は、どちらも保存して読み直した形の記録。
-    # Changed = 内容が変わった記録。Seen と SeenRows = Sources の取得元ごとの、その回に返された
-    # 記録のキーと、そのうち行の記載があったもの。変わった記録は、Changed がその回の値を持つ。
+    # その判定で変わったこと（7.2）。Before は、過去の一覧の記録。After は、判定の後の記録。Touched は、
+    # 判定が、中身が変わったかもしれないとした記録のキー。どちらも、保存して読み直した形で比べる。
+    # Changed = 内容が変わった記録。Seen と SeenRows = 取得元 -> 調査の実行ID -> 内容は変わらず、
+    # 確かめた回（行を確かめた回）だけが、その調査の回に進んだ記録のキー。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Before,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$After,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Sources,
-        [Parameter(Mandatory = $true)][string]$RunId
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Touched
     )
     $changed = [ordered]@{}
-    $seen = @{}
-    $seenRows = @{}
-    foreach ($source in $Sources) { $seen[$source] = [Collections.Generic.List[string]]::new(); $seenRows[$source] = [Collections.Generic.List[string]]::new() }
-    foreach ($key in (Get-CWSortedKeys $After)) {
-        $entry = $After[$key]
+    $seen = [ordered]@{}
+    $seenRows = [ordered]@{}
+    foreach ($key in $Touched) {
+        $entry = ConvertFrom-CWJson -Text (ConvertTo-CWJson $After[$key])
         if (-not (Test-CWKey $Before $key) -or (Get-CWEntryText $Before[$key]) -cne (Get-CWEntryText $entry)) { $changed[$key] = $entry; continue }
-        foreach ($source in $Sources) {
-            if (-not (Test-CWKey $entry['Sources'] $source)) { continue }
-            if ([string]$entry['Sources'][$source]['LastChecked'] -ceq $RunId) { $seen[$source].Add($key) }
-            if ([string]$entry['Sources'][$source]['RowsChecked'] -ceq $RunId) { $seenRows[$source].Add($key) }
+        foreach ($source in @($entry['Sources'].Keys)) {
+            $source = [string]$source
+            $was = $Before[$key]['Sources'][$source]
+            $is = $entry['Sources'][$source]
+            foreach ($part in @(@('LastChecked', $seen), @('RowsChecked', $seenRows))) {
+                $id = [string]$is[$part[0]]
+                if (-not $id -or $id -ceq [string]$was[$part[0]]) { continue }
+                if (-not $part[1].Contains($source)) { $part[1][$source] = [ordered]@{} }
+                if (-not $part[1][$source].Contains($id)) { $part[1][$source][$id] = [Collections.Generic.List[string]]::new() }
+                $part[1][$source][$id].Add($key)
+            }
         }
     }
-    $result = [ordered]@{ Changed = $changed; Seen = [ordered]@{}; SeenRows = [ordered]@{} }
-    foreach ($source in $Sources) { $result.Seen[$source] = $seen[$source].ToArray(); $result.SeenRows[$source] = $seenRows[$source].ToArray() }
-    return $result
+    foreach ($map in @($seen, $seenRows)) { foreach ($source in @($map.Keys)) { foreach ($id in @($map[$source].Keys)) { $map[$source][$id] = $map[$source][$id].ToArray() } } }
+    return [ordered]@{ Changed = $changed; Seen = $seen; SeenRows = $seenRows }
+}
+
+function Get-CWStoppedRuns {
+    # 進行ログだけがあって、収集の記録が無い回。途中で止まった収集。最後に確定した収集より後の
+    # ものだけを返す。それより前のものは、前の収集が知らせ済み（7.2）。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)][string]$RunId)
+    $runs = Get-CWStoredIds -Folder (Join-Path $DataDirectory 'runs') -Extension '.json' -Pattern $script:CWRunIdPattern
+    $latest = ''
+    if ($runs.Length -gt 0) { $latest = $runs[$runs.Length - 1] }
+    $stopped = [Collections.Generic.List[string]]::new()
+    foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'logs') -Extension '.log' -Pattern $script:CWRunIdPattern)) {
+        if ([string]::CompareOrdinal($id, $latest) -gt 0 -and [string]::CompareOrdinal($id, $RunId) -lt 0) { $stopped.Add($id) }
+    }
+    return , $stopped.ToArray()
+}
+
+function Get-CWUnreadProblem {
+    # 読めない記録の問題（5.6、5.8）。ID と理由を10件まで載せる。顔ぶれ（Items）が変わったら、
+    # 新しい問題になる。Unread は、1件以上。
+    param([Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)][object[]]$Unread)
+    $textList = [Collections.Generic.List[string]]::new()
+    $markList = [Collections.Generic.List[string]]::new()
+    foreach ($entry in $Unread) {
+        $textList.Add((Get-CWUnreadText $entry $script:CWUnreadReasonLength))
+        if ($entry['Key']) { $markList.Add([string]$entry['Key']) } else { $markList.Add('ID なし: ' + [string]$entry['Detail']) }
+    }
+    # 並びを決めてから載せる。同じ顔ぶれなら、同じ問題として続く。
+    $texts = $textList.ToArray()
+    $marks = $markList.ToArray()
+    [Array]::Sort($texts, [StringComparer]::Ordinal)
+    [Array]::Sort($marks, [StringComparer]::Ordinal)
+    $shown = [Collections.Generic.List[string]]::new()
+    foreach ($text in $texts) { if ($shown.Count -lt $script:CWUnreadShown) { $shown.Add($text) } }
+    $detail = '読めない記録 ' + $texts.Length + '件: ' + ($shown.ToArray() -join '、')
+    if ($texts.Length -gt $shown.Count) { $detail += ' ほか' + ($texts.Length - $shown.Count) + '件（すべては調査の記録にある）' }
+    return [ordered]@{ Type = 'SourceUnread'; Subject = $Source; Detail = $detail; Items = $marks }
+}
+
+function Get-CWRedHatFileWarning {
+    # Red Hat のファイルの古さの警告の文（7.1）。警告が要らなければ $null。文には、ファイルの時点を
+    # 書く。古さ（何時間前か）は書かない。同じファイルが続く間、同じ警告のままにするため（5.6）。
+    param([Parameter(Mandatory = $true)]$Record, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
+    if (-not (Test-CWKey $Record 'Updated') -or -not $Record['Updated']) { return 'Red Hat のファイルの時点を読めない。内容は判定に使った' }
+    $age = (ConvertFrom-CWTimeText ([string]$Record['Started'])) - (ConvertFrom-CWTimeText ([string]$Record['Updated']))
+    if ($age.TotalHours -le $script:CWRedHatStaleHours) { return $null }
+    return 'Red Hat のファイルが、' + $script:CWRedHatStaleHours + '時間を超えて作り直されていない（ファイルの時点 ' + (Format-CWShownTime -Time ([string]$Record['Updated']) -Zone $Zone) + '）。内容は判定に使った。それより後の Red Hat の変更は入っていない'
 }
 
 function Get-CWProblemKey {
-    # 同じ問題かどうかを決める文。取得元の警告は、内容が変わったら新しい問題（5.6）。
+    # 同じ問題かどうかを決める文。取得元の警告と設定の問題は、内容が変わったら新しい問題。
+    # 読めない記録は、顔ぶれ（Items）が変わったら新しい問題（5.6）。
     param([Parameter(Mandatory = $true)]$Problem)
-    $key = [string]$Problem['Type'] + '|' + [string]$Problem['Subject']
-    if ([string]$Problem['Type'] -ceq 'SourceWarning') { $key += '|' + [string]$Problem['Detail'] }
+    $type = [string]$Problem['Type']
+    $key = $type + '|' + [string]$Problem['Subject']
+    if ($type -ceq 'SourceWarning' -or $type -ceq 'SettingsProblem') { $key += '|' + [string]$Problem['Detail'] }
+    if ($type -ceq 'SourceUnread') { $key += '|' + ((Get-CWItems $Problem['Items']) -join '|') }
     return $key
 }
 
 function Get-CWProblemChange {
-    # 運用の問題の発生と復旧（5.6）。Previous = 前の回の後に続いていた問題。Current = その回に
-    # 起きている問題（Type、Subject、Detail）。Stopped = 途中で止まった収集。Sources = 設定で使う
-    # 取得元（使わなくなった取得元の問題は、知らせずに終える）。
-    # 返すもの: Active = その回の後に続いている問題。Events = その回の発生と復旧。
+    # 運用の問題の発生と復旧（5.6）。Previous = 前の判定の後に続いていた問題。Current = 今起きている
+    # 問題（Type、Subject、Detail と、種類ごとの項目）。Stopped = 途中で止まった収集。Sources = 設定が
+    # 使う取得元（使わなくなった取得元の問題は、知らせずに終える）。RunId = 判定の実行ID。
+    # 返すもの: Active = その判定の後に続いている問題。Events = その判定の発生と復旧。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Previous,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Current,
@@ -301,31 +308,49 @@ function Get-CWProblemChange {
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Sources,
         [Parameter(Mandatory = $true)][string]$RunId
     )
-    $names = @{ SourceFailed = 'source-failed'; SourceWarning = 'source-warning'; UnreadableFile = 'unreadable-file'; CollectionStopped = 'collection-stopped' }
     $newEvent = {
         param($Problem, [string]$State, $Until)
-        $id = $RunId + '_' + $names[[string]$Problem['Type']] + '-' + ([string]$Problem['Subject']).Replace('\', '-') + '_' + $State.ToLowerInvariant()
-        return [ordered]@{ Id = $id; RunId = $RunId; State = $State; Type = $Problem['Type']; Subject = $Problem['Subject']; Since = $Problem['Since']; Until = $Until; Detail = $Problem['Detail'] }
+        $what = $script:CWProblemNames[[string]$Problem['Type']]
+        if ([string]$Problem['Type'] -cne 'SettingsProblem') { $what += '-' + ([string]$Problem['Subject']).Replace('\', '-') }
+        $event = [ordered]@{
+            Id = $RunId + '_' + $what + '_' + $State.ToLowerInvariant(); RunId = $RunId; State = $State
+            Type = $Problem['Type']; Subject = $Problem['Subject']; Since = $Problem['Since']; Until = $Until; Detail = $Problem['Detail']
+        }
+        if (Test-CWKey $Problem 'Continues') { $event['Continues'] = $Problem['Continues'] }
+        return $event
     }
     $active = [Collections.Generic.List[object]]::new()
     $events = [Collections.Generic.List[object]]::new()
     $now = @{}
-    foreach ($problem in $Current) { $now[(Get-CWProblemKey $problem)] = $problem }
+    $subjects = @{}
+    foreach ($problem in $Current) {
+        $now[(Get-CWProblemKey $problem)] = $problem
+        $subjects[[string]$problem['Type'] + '|' + [string]$problem['Subject']] = $true
+    }
     $was = @{}
+    $began = @{}
     foreach ($problem in $Previous) {
         $key = Get-CWProblemKey $problem
         $was[$key] = $true
         if ($now.ContainsKey($key)) { $active.Add($problem); continue }
-        if (@('SourceFailed', 'SourceWarning') -ccontains [string]$problem['Type'] -and $Sources -cnotcontains [string]$problem['Subject']) { continue }
+        # 内容や顔ぶれが変わって、同じ対象の新しい問題に置き換わった。直ってはいないので、復旧は
+        # 知らせない。新しい問題は、前の問題が始まった回から続いているものとして知らせる。
+        $subject = [string]$problem['Type'] + '|' + [string]$problem['Subject']
+        if ($subjects.ContainsKey($subject)) { $began[$subject] = $problem['Since']; continue }
+        if ($script:CWSourceProblemTypes -ccontains [string]$problem['Type'] -and $Sources -cnotcontains [string]$problem['Subject']) { continue }
         $events.Add((& $newEvent $problem 'Resolved' $RunId))
     }
     foreach ($problem in $Current) {
         if ($was.ContainsKey((Get-CWProblemKey $problem))) { continue }
-        $raised = [ordered]@{ Type = $problem['Type']; Subject = $problem['Subject']; Since = $RunId; Detail = $problem['Detail'] }
+        $raised = [ordered]@{}
+        foreach ($name in $problem.Keys) { $raised[[string]$name] = $problem[$name] }
+        $raised['Since'] = $RunId
+        $subject = [string]$problem['Type'] + '|' + [string]$problem['Subject']
+        if ($began.ContainsKey($subject)) { $raised['Since'] = $began[$subject] }
         $active.Add($raised)
         $events.Add((& $newEvent $raised 'Raised' $null))
     }
-    # 途中で止まった収集は、その収集を始めた時に起き、この回が最後まで進んだことで直った。
+    # 途中で止まった収集は、その収集を始めた時に起き、この回が判定まで進んだことで直った。
     foreach ($id in $Stopped) {
         $problem = [ordered]@{ Type = 'CollectionStopped'; Subject = $id; Since = $id; Detail = '収集の記録が無く、進行ログだけがある' }
         $events.Add((& $newEvent $problem 'Raised' $null))
@@ -334,180 +359,356 @@ function Get-CWProblemChange {
     return [ordered]@{ Active = $active.ToArray(); Events = $events.ToArray() }
 }
 
+function Get-CWProblemSummary {
+    # 進行ログに出す、運用の問題の1文（8章）。
+    param([Parameter(Mandatory = $true)]$Problems)
+    $raised = [Collections.Generic.List[string]]::new()
+    $resolved = [Collections.Generic.List[string]]::new()
+    foreach ($event in $Problems.Events) {
+        $text = $script:CWProblemLabels[[string]$event['Type']] + ': ' + (Get-CWProblemSubject $event)
+        if ([string]$event['State'] -ceq 'Raised') { $raised.Add($text) } else { $resolved.Add($text) }
+    }
+    $parts = [Collections.Generic.List[string]]::new()
+    if ($raised.Count -gt 0) { $parts.Add('運用の問題の発生 ' + $raised.Count + ' 件（' + ($raised.ToArray() -join '、') + '）') }
+    if ($resolved.Count -gt 0) { $parts.Add('運用の問題の復旧 ' + $resolved.Count + ' 件（' + ($resolved.ToArray() -join '、') + '）') }
+    if ($parts.Count -eq 0) {
+        if ($Problems.Active.Length -gt 0) { return '続いている運用の問題 ' + $Problems.Active.Length + ' 件' }
+        return '運用の問題は無い'
+    }
+    return ($parts.ToArray() -join '。')
+}
+
+function Write-CWSettingsChange {
+    # 設定が前の判定と違うときに、進行ログに出す（7.3）: 加わった名前、外れた名前、Except ごとの
+    # 除いた行の数、設定の変更で通知の対象でなくなった記録の数。
+    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$Before, [Parameter(Mandatory = $true)]$Judged)
+    $old = @{}
+    if ($null -ne $Before) { foreach ($target in $Before.Targets) { $old[[string]$target.Key] = $target } }
+    $added = [Collections.Generic.List[string]]::new()
+    $new = @{}
+    foreach ($target in $Settings.Targets) { $new[[string]$target.Key] = $true; if (-not $old.ContainsKey([string]$target.Key)) { $added.Add([string]$target.Name) } }
+    $removed = [Collections.Generic.List[string]]::new()
+    if ($null -ne $Before) { foreach ($target in $Before.Targets) { if (-not $new.ContainsKey([string]$target.Key)) { $removed.Add([string]$target.Name) } } }
+    if ($added.Count -gt 0) { Write-CWProgress $Context ('設定: 加わった監視製品: ' + ($added.ToArray() -join '、')) }
+    if ($removed.Count -gt 0) { Write-CWProgress $Context ('設定: 外れた監視製品: ' + ($removed.ToArray() -join '、')) }
+    foreach ($target in $Settings.Targets) {
+        $names = @($target.Except)
+        $keys = @($target.ExceptKeys)
+        for ($i = 0; $i -lt $keys.Count; $i++) {
+            $count = 0
+            if ((Test-CWKey $Judged.Excluded ([string]$target.Name)) -and (Test-CWKey $Judged.Excluded[[string]$target.Name] ([string]$keys[$i]))) { $count = [int]$Judged.Excluded[[string]$target.Name][[string]$keys[$i]] }
+            if ($count -gt 0) { Write-CWProgress $Context ('設定: ' + $target.Name + ' の Except「' + $names[$i] + '」で除いた行 ' + (Format-CWCount $count) + ' 行（通知の候補の記録の中で）') }
+            else { Write-CWProgress $Context ('設定: ' + $target.Name + ' の Except「' + $names[$i] + '」に当たる行は無い（通知の候補の記録の中で。名前の書き間違いか、今は行が無いだけ）') }
+        }
+    }
+    if ([int]$Judged.Dropped -gt 0) { Write-CWProgress $Context ('設定: 設定の変更で、通知の対象でなくなった記録 ' + (Format-CWCount ([int]$Judged.Dropped)) + ' 件。出来事にはしない') }
+}
+
 function Invoke-CWCollection {
-    # 1回の収集（8章）。保存した収集の記録の場所と、終了コードを返す。取得を始められないときと、
-    # 収集の記録を保存できないときは、進行ログに書いてから例外を投げる。
-    # Fetch: URL と、使える秒数（上限が無ければ -1）を受け取り、@{ Status; Text } を返す。
-    # Clock: 今の時刻（UTC）を返す。Wait: 秒数を受け取って待つ。
+    # 1回の収集（8章）。収集の記録を保存し、その場所と終了コードを返す。判定に要る記録を読めない
+    # ときと、記録を保存できないときは、進行ログに書いてから例外を投げる（終了コード 1。9章）。
+    # SettingsPath: 設定ファイルの場所。Source: 渡すと、その取得元の調査と、判定だけを行う。
+    # Fetch: 要求（@{ Url; LimitSeconds; KeepGzip; IfModifiedSince; IfNoneMatch }）を受け取り、
+    # 応答を返す。Clock: 今の時刻（UTC）を返す。Wait: 秒数を受け取って待つ。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
-        [scriptblock]$Fetch = { param($Url, $LimitSeconds) Invoke-CWHttpGet -Url $Url -LimitSeconds $LimitSeconds },
+        [string]$SettingsPath = $script:CWSettingsPath,
+        [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')][string]$Source = '',
+        [scriptblock]$Fetch = {
+            param($Request)
+            $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
+            if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
+            if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
+            Invoke-CWHttpGet @arguments
+        },
         [scriptblock]$Clock = { [DateTimeOffset]::UtcNow },
         [scriptblock]$Wait = { param($Seconds) Start-Sleep -Milliseconds ([int]($Seconds * 1000)) },
         [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local,
-        [string]$DefaultSettingsPath = $script:CWDefaultSettingsPath,
         [switch]$Echo
     )
     $startedAt = & $Clock
     $runId = New-CWRunId -DataDirectory $DataDirectory -NowUtc $startedAt
-    $context = [ordered]@{ Fetch = $Fetch; Clock = $Clock; Wait = $Wait; Echo = [bool]$Echo; Log = (Open-CWLog -Path (Join-Path (Join-Path $DataDirectory 'logs') ($runId + '.log'))) }
+    $context = [ordered]@{
+        DataDirectory = $DataDirectory; Collection = $runId; Fetch = $Fetch; Clock = $Clock; Wait = $Wait; Zone = $Zone
+        Echo = [bool]$Echo; Log = (Open-CWLog -Path (Join-Path (Join-Path $DataDirectory 'logs') ($runId + '.log'))); LastId = $runId
+    }
     try {
         Write-CWProgress $context ('収集を始める: ' + $runId)
-        $stored = Read-CWSettings -DataDirectory $DataDirectory -DefaultPath $DefaultSettingsPath
-        $settings = $stored.Settings
-        $settingsLabel = '既定の設定'
-        if ($stored.Id) { $settingsLabel = [string]$stored.Id }
-        Write-CWProgress $context ('設定: ' + $settingsLabel + '。取得元: ' + (@($settings.Sources) -join '、'))
+        $stopped = Get-CWStoppedRuns -DataDirectory $DataDirectory -RunId $runId
+        foreach ($id in $stopped) { Write-CWProgress $context ('途中で止まった収集: ' + $id) }
+        $unreadable = [Collections.Generic.List[string]]::new()
+        $latestRead = Read-CWLatestJudgement -DataDirectory $DataDirectory
+        $latest = $latestRead.Value
+        foreach ($path in $latestRead.Unreadable) { $unreadable.Add($path) }
 
-        $history = Read-CWHistory -DataDirectory $DataDirectory -RunId $runId
-        $state = $history.State
-        $latest = $history.Latest
-        Write-CWProgress $context ('過去の一覧: 収集の記録 ' + $history.Runs + ' 個、残している記録 ' + $state.Records.Count + ' 件')
-        foreach ($file in $history.Unreadable) { Write-CWProgress $context ('読めない収集の記録: ' + $file) }
-        foreach ($id in $history.Stopped) { Write-CWProgress $context ('途中で止まった収集: ' + $id) }
-
-        $use = [string[]]@($settings.Sources)
-        $observed = [ordered]@{}
-        $sourceResults = [ordered]@{}
-        $failures = [ordered]@{}
-        $read = {
-            # 1つの取得元を読む。失敗は、その取得元の「取得できず」として残し、ほかの取得元を続ける。
-            param([string]$Source, [scriptblock]$Script)
-            $complete = $false
-            $records = [ordered]@{}
-            try { $records = & $Script; $complete = $true }
-            catch { $failures[$Source] = $_.Exception.Message }
-            $observed[$Source] = [ordered]@{ Complete = $complete; Records = $records }
-            $sourceResults[$Source] = [ordered]@{ Complete = $complete; Count = $records.Count; Failure = $failures[$Source] }
-            if ($complete) { Write-CWProgress $context ($Source + ': ' + $records.Count + ' 件を読んだ') }
-            else { Write-CWProgress $context ($Source + ': 取得できず。' + $failures[$Source]) }
+        # 設定（7.3）。通らなければ、前に通った設定（読める、いちばん新しい判定の記録の Settings）。
+        $settingsFile = Read-CWSettingsFile -Path $SettingsPath
+        $before = $null
+        if ($null -ne $latest -and $null -ne $latest['Settings']) { $before = ConvertTo-CWSettings $latest['Settings'] }
+        $settings = $settingsFile.Settings
+        $settingsProblem = $null
+        if (-not $settingsFile.Ok) {
+            $settings = $before
+            # 知らせには、理由（場所付き）だけを書く。ファイルの場所は長いことがあり、理由が切れるため。
+            $settingsProblem = [ordered]@{ Type = 'SettingsProblem'; Subject = '設定ファイル'; Detail = [string]$settingsFile.Reason; Continues = ($null -ne $before) }
+            Write-CWProgress $context ('設定: 設定ファイルが通らない（' + [string]$settingsFile.Path + '）。' + $settingsProblem.Detail)
+            if ($null -ne $before) { Write-CWProgress $context '設定: 前に通った設定で、収集を続ける' }
+            else { Write-CWProgress $context '設定: 前に通った設定が無い。取得元の調査も、脆弱性の判定も行わない' }
+        }
+        $use = [string[]]@()
+        if ($null -ne $settings) {
+            $use = [string[]](Get-CWUsedSources $settings)
+            $names = [Collections.Generic.List[string]]::new()
+            foreach ($target in $settings.Targets) { $names.Add([string]$target.Name) }
+            $labels = [Collections.Generic.List[string]]::new()
+            foreach ($name in $use) { $labels.Add($script:CWSiteLabels[$name]) }
+            Write-CWProgress $context ('設定: 監視製品 ' + ($names.ToArray() -join '、') + '。取得元 ' + ($labels.ToArray() -join '、'))
         }
 
-        # NVD: 前回の続きの位置から。初めてのとき（使い始めたときを含む）は、設定の日数だけ前から。
+        # 調査（8章の手順4）。1つの調査が失敗しても、次の調査は、そのまま始まる。
+        $steps = [Collections.Generic.List[object]]::new()
+        if ($null -ne $settings) {
+            foreach ($name in $script:CWSourceOrder) {
+                if ($Source -and $Source -cne $name) { continue }
+                $step = $null
+                if ($use -cnotcontains $name) { $step = Write-CWUnusedSite -Context $context -Source $name }
+                elseif ($name -ceq 'NVD') { $step = Invoke-CWNvdInvestigation -Context $context -Settings $settings }
+                elseif ($name -ceq 'CISAKEV') { $step = Invoke-CWCisaKevInvestigation -Context $context }
+                elseif ($name -ceq 'AmazonLinux2023') { $step = Invoke-CWAlasInvestigation -Context $context }
+                elseif ($name -ceq 'OracleMySQL') { $step = Invoke-CWOracleMySqlInvestigation -Context $context }
+                else { $step = Invoke-CWRedHatInvestigation -Context $context }
+                if ($null -ne $step) { $steps.Add([ordered]@{ RunId = $step.RunId; Kind = $step.Source; Result = $step.Result }) }
+            }
+        }
+
+        # 判定（8章の手順5）。まず、判定が使う調査の記録を選ぶ（7.1）。
+        $judgedAt = & $Clock
+        $judgementId = New-CWStepId $context
+        $previousInputs = @{}; $previousCompleted = @{}; $previousSince = @{}; $previousProblems = @()
+        if ($null -ne $latest) {
+            $previousInputs = $latest['Inputs']; $previousCompleted = $latest['Completed']; $previousSince = $latest['Since']
+            $previousProblems = Get-CWItems $latest['Problems']
+        }
+        $inputIds = [ordered]@{}
+        $completed = [ordered]@{}
         $since = [ordered]@{}
-        if ($use -ccontains 'NVD') {
-            $start = $startedAt.AddDays(-[int]$settings.InitialLookbackDays)
-            $since['NVD'] = Format-CWTimeText $start
-            if ($null -ne $latest -and (Test-CWKey $state.Completed 'NVD') -and (Test-CWKey $latest['Sources'] 'NVD')) {
-                $start = [DateTimeOffset]::Parse([string]$latest['Sources']['NVD']['Position'], [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
-                $since['NVD'] = $latest['Since']['NVD']
+        $resolved = [ordered]@{}
+        # 判定し直す要があるか（8章）。前の判定と、設定も、使う調査の記録も同じなら、行わない。
+        $same = $null -ne $latest -and $null -ne $settings -and $null -ne $before -and (Get-CWSettingsText $before) -ceq (Get-CWSettingsText $settings)
+        foreach ($name in $use) {
+            $wasInput = $null; $wasCompleted = $null
+            if (Test-CWKey $previousInputs $name) { $wasInput = [string]$previousInputs[$name] }
+            if (Test-CWKey $previousCompleted $name) { $wasCompleted = [string]$previousCompleted[$name] }
+            if ($name -ceq 'NVD') {
+                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSince $previousSince
+                foreach ($target in $settings.Software) { if (Test-CWKey $found.Since ([string]$target.Key)) { $since[[string]$target.Key] = $found.Since[[string]$target.Key] } }
+                # 前の判定より後の NVD の記録に、観測か、読めない記録があれば、判定し直す。
+                foreach ($read in $found.Reads) { if ($read.Records.Count -gt 0 -or @($read.Unread).Count -gt 0) { $same = $false } }
             }
-            & $read 'NVD' { Read-CWNvdSource -Context $context -Start $start -End $startedAt }
-            $position = $start
-            if ($observed['NVD'].Complete -and $startedAt -gt $start) { $position = $startedAt }
-            $sourceResults['NVD']['Start'] = Format-CWTimeText $start
-            $sourceResults['NVD']['Position'] = Format-CWTimeText $position
+            else {
+                $found = Resolve-CWListInput -DataDirectory $DataDirectory -Source $name -PreviousInput $wasInput -PreviousCompleted $wasCompleted
+                if ([string]$found.Input -cne [string]$wasInput) { $same = $false }
+            }
+            $resolved[$name] = $found
+            foreach ($path in $found.Unreadable) { if (-not $unreadable.Contains($path)) { $unreadable.Add($path) } }
+            if ($found.Input) { $inputIds[$name] = $found.Input }
+            if ($found.Completed) { $completed[$name] = $found.Completed }
         }
-        if ($use -ccontains 'CISAKEV') { & $read 'CISAKEV' { ConvertFrom-CWKevCatalog -Text (Get-CWFetchedText $context $script:CWKevUrl) } }
-        if ($use -ccontains 'AmazonLinux2023') { & $read 'AmazonLinux2023' { (ConvertFrom-CWAlasList -Text (Get-CWFetchedText $context $script:CWAlasUrl)).Records } }
-        if ($use -ccontains 'OracleMySQL') { & $read 'OracleMySQL' { Read-CWOracleSource $context } }
+        # 確かめている範囲（最後まで取れた取得元と、NVD で確かめているソフト）が変わった回も、判定し直す。
+        # 監視の開始を知らせるため（5.5）。
+        if ($same) {
+            if ((ConvertTo-CWJson (Get-CWOrderedCopy $since)) -cne (ConvertTo-CWJson (Get-CWOrderedCopy $previousSince))) { $same = $false }
+            if ((@($completed.Keys) -join '|') -cne (@((Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder).Keys) -join '|')) { $same = $false }
+        }
 
-        # Red Hat: 一覧と、今の状態から決めた CVE への照会（7.1）。
-        $queries = [ordered]@{}
-        $queryResults = [ordered]@{}
-        if ($use -ccontains 'RedHat') {
-            $kevComplete = (Test-CWKey $observed 'CISAKEV') -and $observed['CISAKEV'].Complete
-            $kevKeys = [Collections.Generic.List[string]]::new()
-            $kept = [Collections.Generic.List[string]]::new()
-            if ($kevComplete) { foreach ($key in $observed['CISAKEV'].Records.Keys) { $kevKeys.Add([string]$key) } }
-            foreach ($key in $state.Records.Keys) {
-                $sources = $state.Records[$key]['Sources']
-                if (Test-CWKey $sources 'RedHat') { $kept.Add([string]$key) }
-                # KEV をこの回に取れなかったときは、前に観測した掲載から決める。
-                if ($use -ccontains 'CISAKEV' -and -not $kevComplete -and (Test-CWKey $sources 'CISAKEV')) { $kevKeys.Add([string]$key) }
-            }
-            $previousQueries = [ordered]@{}
-            if ($null -ne $latest) { $previousQueries = $latest['Queries'] }
-            $query = $false
-            foreach ($product in $settings.Targets) { if (Test-CWUsesRedHat -Product $product -Settings $settings) { $query = $true } }
-            $redHat = [ordered]@{ Read = $null }
-            & $read 'RedHat' {
-                $redHat.Read = Read-CWRedHatSource -Context $context -KevKeys $kevKeys.ToArray() -Kept $kept.ToArray() -Previous $previousQueries -RunId $runId -Query $query
-                $redHat.Read.Records
-            }
-            $queries = $previousQueries
-            if ($observed['RedHat'].Complete) {
-                $queries = $redHat.Read.Queried.Queries
-                $queryResults = $redHat.Read.Queried.Results
-                $failed = $redHat.Read.Failures
-                if ($failed.Length -gt 0) {
-                    $failures['RedHat'] = $failed[0]
-                    if ($failed.Length -gt 1) { $failures['RedHat'] += ' ほか' + ($failed.Length - 1) + '件' }
-                    $sourceResults['RedHat']['Failure'] = $failures['RedHat']
-                    foreach ($failure in $failed) { Write-CWProgress $context ('RedHat: ' + $failure) }
+        $judged = $null
+        $change = [ordered]@{ Changed = [ordered]@{}; Seen = [ordered]@{}; SeenRows = [ordered]@{} }
+        if ($null -ne $settings -and -not $same) {
+            # 使う調査の記録の観測を読む。前の判定で使った記録も、もう一度使う（7.1）。
+            $inputs = [ordered]@{}
+            foreach ($name in $use) {
+                $found = $resolved[$name]
+                if ($name -ceq 'NVD') { if ($found.Reads.Length -gt 0) { $inputs[$name] = $found.Reads }; continue }
+                if ($found.Broken -or -not $found.Input) { continue }
+                $record = $found.Record
+                if ($null -eq $record) { $record = Read-CWSiteRecord -DataDirectory $DataDirectory -Source $name -Id $found.Input }
+                if ($null -eq $record -or -not (Test-CWKey $record 'Records')) {
+                    # 前の判定が使った記録を、読めなくなった。何も決めず、前の判定の状態を保つ（7.1）。
+                    $path = 'sites\' + $name + '\' + $found.Input + '.json'
+                    if ([IO.File]::Exists((Join-Path $DataDirectory $path)) -and -not $unreadable.Contains($path)) { $unreadable.Add($path) }
+                    $found.Broken = $true
+                    $completed.Remove($name)
+                    if (Test-CWKey $previousCompleted $name) { $completed[$name] = [string]$previousCompleted[$name] }
+                    continue
                 }
-                $counts = @{ Found = 0; NotFound = 0; Failed = 0; NotTried = 0 }
-                foreach ($cve in $queryResults.Keys) { $counts[[string]$queryResults[$cve]]++ }
-                Write-CWProgress $context ('RedHat: 照会 ' + $queryResults.Count + ' 件（記録を取れた ' + $counts.Found + '、記録なし ' + $counts.NotFound + '、失敗 ' + $counts.Failed + '、未試行 ' + $counts.NotTried + '）')
+                $inputs[$name] = @([ordered]@{ Id = $found.Input; Records = $record['Records']; Unread = (Get-CWItems $record['Unread']); Cleared = (Get-CWItems $record['Cleared']) })
+            }
+            $history = Read-CWJudgedRecords -DataDirectory $DataDirectory
+            foreach ($path in $history.Unreadable) { if (-not $unreadable.Contains($path)) { $unreadable.Add($path) } }
+            $state = New-CWJudgeState
+            $state.Records = $history.Records
+            $state.Settings = $before
+            $state.Completed = Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder
+            $state.Since = Get-CWOrderedCopy $previousSince
+            Write-CWProgress $context ('過去の一覧: 判定の記録 ' + (Format-CWCount $history.Count) + ' 個、残している記録 ' + (Format-CWCount $state.Records.Count) + ' 件')
+            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Since $since -RunId $judgementId
+            $change = Get-CWStateChange -Before $state.Records -After $judged.State.Records -Touched ([string[]]@($judged.Touched))
+        }
+
+        # 運用の問題（5.6）。取得元の問題は、その取得元の、いちばん新しい調査の記録から決める。前の
+        # 判定より後に記録が無い取得元（1つの取得元だけを起動した回）は、前の問題のままにする。
+        $current = [Collections.Generic.List[object]]::new()
+        $failed = [Collections.Generic.List[string]]::new()
+        $wasParts = @{}
+        foreach ($problem in $previousProblems) { if ([string]$problem['Type'] -ceq 'SourceWarning' -and (Test-CWKey $problem 'Parts')) { $wasParts[[string]$problem['Subject']] = $problem['Parts'] } }
+        $statusWords = @{}
+        if ($null -ne $judged) {
+            foreach ($warning in $judged.Warnings) {
+                $name = [string]$warning.Source
+                if (-not $statusWords.ContainsKey($name)) { $statusWords[$name] = [Collections.Generic.List[string]]::new() }
+                if (-not $statusWords[$name].Contains([string]$warning.Status)) { $statusWords[$name].Add([string]$warning.Status) }
             }
         }
-
-        $judged = Invoke-CWJudge -Previous $state -Observed $observed -Settings $settings -RunId $runId
-        Write-CWProgress $context ('判定: 出来事 ' + @($judged.Events).Count + ' 件、残す記録 ' + $judged.State.Records.Count + ' 件')
-
-        # 運用の問題（5.6）。
-        $current = [Collections.Generic.List[object]]::new()
-        foreach ($source in $failures.Keys) { $current.Add([ordered]@{ Type = 'SourceFailed'; Subject = [string]$source; Detail = [string]$failures[$source] }) }
-        $unknown = @{}
-        foreach ($warning in $judged.Warnings) {
-            $source = [string]$warning.Source
-            if (-not $unknown.ContainsKey($source)) { $unknown[$source] = [Collections.Generic.List[string]]::new() }
-            if (-not $unknown[$source].Contains([string]$warning.Status)) { $unknown[$source].Add([string]$warning.Status) }
+        foreach ($name in $use) {
+            $newest = $resolved[$name].Newest
+            $parts = [ordered]@{ Status = $null; File = $null }
+            if ($wasParts.ContainsKey($name)) { foreach ($part in @('Status', 'File')) { if ((Test-CWKey $wasParts[$name] $part) -and $wasParts[$name][$part]) { $parts[$part] = [string]$wasParts[$name][$part] } } }
+            $kind = ''
+            if ($null -ne $newest) { $kind = [string]$newest['Result'] }
+            if ($kind -ceq 'Failed') { $current.Add([ordered]@{ Type = 'SourceFailed'; Subject = $name; Detail = [string]$newest['Failure'] }) }
+            if ($kind -ceq '' -or $kind -ceq 'Failed') {
+                # 新しい記録が無いか、取得できなかった。前に読めた記録についての問題は、そのままにする。
+                foreach ($problem in $previousProblems) {
+                    if ([string]$problem['Subject'] -cne $name) { continue }
+                    if ([string]$problem['Type'] -ceq 'SourceUnread' -or ($kind -ceq '' -and [string]$problem['Type'] -ceq 'SourceFailed')) { $current.Add($problem) }
+                }
+            }
+            elseif ($kind -cne 'Unused') {
+                $unread = Get-CWItems $newest['Unread']
+                if ($unread.Count -gt 0) { $current.Add((Get-CWUnreadProblem -Source $name -Unread $unread)) }
+                if ($name -ceq 'RedHat') { $parts['File'] = Get-CWRedHatFileWarning -Record $newest -Zone $Zone }
+            }
+            # 判定の知らない状態名（5.2）。判定しなかった回は、前の判定のままにする。
+            if ($null -ne $judged) {
+                $parts['Status'] = $null
+                if ($statusWords.ContainsKey($name)) {
+                    $words = $statusWords[$name].ToArray()
+                    [Array]::Sort($words, [StringComparer]::Ordinal)
+                    $parts['Status'] = '判定の知らない状態名: ' + ($words -join '、') + '（調査中として扱った）'
+                }
+            }
+            $texts = [Collections.Generic.List[string]]::new()
+            foreach ($part in @('Status', 'File')) { if ($parts[$part]) { $texts.Add([string]$parts[$part]) } }
+            if ($texts.Count -gt 0) { $current.Add([ordered]@{ Type = 'SourceWarning'; Subject = $name; Detail = ($texts.ToArray() -join '。'); Parts = $parts }) }
         }
-        foreach ($source in $use) {
-            if (-not $unknown.ContainsKey($source)) { continue }
-            $words = $unknown[$source].ToArray()
-            [Array]::Sort($words, [StringComparer]::Ordinal)
-            $current.Add([ordered]@{ Type = 'SourceWarning'; Subject = $source; Detail = ('判定の知らない状態名: ' + ($words -join '、')) })
+        foreach ($problem in $current) { if ([string]$problem['Type'] -ceq 'SourceFailed') { $failed.Add([string]$problem['Subject']) } }
+        # 読めないファイルは、人が別の場所に移すまで続く（5.6）。
+        foreach ($problem in $previousProblems) {
+            if ([string]$problem['Type'] -cne 'UnreadableFile') { continue }
+            $path = [string]$problem['Subject']
+            if ([IO.File]::Exists((Join-Path $DataDirectory $path)) -and -not $unreadable.Contains($path)) { $unreadable.Add($path) }
         }
-        foreach ($file in $history.Unreadable) { $current.Add([ordered]@{ Type = 'UnreadableFile'; Subject = $file; Detail = '収集の記録として読めない' }) }
-        $previousProblems = @()
-        if ($null -ne $latest) { $previousProblems = Get-CWItems $latest['Problems'] }
-        $problems = Get-CWProblemChange -Previous $previousProblems -Current $current.ToArray() -Stopped $history.Stopped -Sources $use -RunId $runId
-        foreach ($event in $problems.Events) { Write-CWProgress $context ('運用の問題: ' + $event.Id) }
+        foreach ($path in $unreadable) {
+            $detail = '調査の記録として読めない'
+            if ($path.StartsWith('judgements\', [StringComparison]::Ordinal)) { $detail = '判定の記録として読めない' }
+            $current.Add([ordered]@{ Type = 'UnreadableFile'; Subject = $path; Detail = $detail })
+            Write-CWProgress $context ('読めないファイル: ' + $path)
+        }
+        if ($null -ne $settingsProblem) { $current.Add($settingsProblem) }
+        $problems = Get-CWProblemChange -Previous $previousProblems -Current $current.ToArray() -Stopped $stopped -Sources $use -RunId $judgementId
 
-        # 届けるメッセージ（5.7）。並びは送る順。
+        # 届けるメッセージ（5.7）。並びは送る順: 出来事、監視の開始、運用の問題（5.8）。
         $messages = [Collections.Generic.List[object]]::new()
-        if ($null -ne $judged.Start) {
-            $coverage = [Collections.Generic.List[object]]::new()
-            foreach ($source in $use) { $coverage.Add([ordered]@{ Source = $source; Read = [bool]$observed[$source].Complete; Since = $since[$source] }) }
-            $message = New-CWStartMessage -Start $judged.Start -Coverage $coverage.ToArray() -Zone $Zone
-            $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
-        }
-        foreach ($event in $judged.Events) {
-            $message = New-CWEventMessage -Event $event -Settings $settings -Queries $queryResults -Zone $Zone
-            $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
+        $events = @()
+        $start = $null
+        $warnings = @()
+        if ($null -ne $judged) {
+            $events = @($judged.Events)
+            $start = $judged.Start
+            $warnings = @($judged.Warnings)
+            foreach ($event in $events) {
+                $message = New-CWEventMessage -Event $event -Failed $failed.ToArray() -Collection $runId -Zone $Zone
+                $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
+            }
+            if ($null -ne $start) {
+                $coverage = [Collections.Generic.List[object]]::new()
+                foreach ($name in $use) {
+                    $unread = 0
+                    $newest = $resolved[$name].Newest
+                    if ($null -ne $newest -and @('Complete', 'Partial', 'Same') -ccontains [string]$newest['Result']) { $unread = (Get-CWItems $newest['Unread']).Count }
+                    $entry = [ordered]@{ Source = $name; Read = (Test-CWKey $completed $name); Unread = $unread }
+                    if ($name -ceq 'NVD') {
+                        $covered = [Collections.Generic.List[object]]::new()
+                        $pending = [Collections.Generic.List[string]]::new()
+                        foreach ($target in $settings.Software) {
+                            if (Test-CWKey $since ([string]$target.Key)) { $covered.Add([ordered]@{ Name = [string]$target.Name; Since = $since[[string]$target.Key] }) }
+                            else { $pending.Add([string]$target.Name) }
+                        }
+                        $entry['Since'] = $covered.ToArray()
+                        $entry['Pending'] = $pending.ToArray()
+                    }
+                    $coverage.Add($entry)
+                }
+                $counts = [ordered]@{ Products = @($settings.Products).Count; Software = @($settings.Software).Count }
+                $message = New-CWStartMessage -Start $start -Coverage $coverage.ToArray() -Counts $counts -Collection $runId -Zone $Zone
+                $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
+            }
         }
         foreach ($event in $problems.Events) {
-            $message = New-CWProblemMessage -Problem $event -Zone $Zone
+            $message = New-CWProblemMessage -Problem $event -Collection $runId -Zone $Zone
             $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
         }
 
-        # その回に変わったこと。どちらも、保存して読み直した形で比べる（7.2）。
-        $after = ConvertFrom-CWJson -Text (ConvertTo-CWJson $judged.State.Records)
-        $complete = [Collections.Generic.List[string]]::new()
-        foreach ($source in $use) { if ($observed[$source].Complete) { $complete.Add($source) } }
-        $change = Get-CWStateChange -Before $state.Records -After $after -Sources $complete.ToArray() -RunId $runId
-
-        $exitCode = 0
-        if ($problems.Active.Length -gt 0) { $exitCode = 2 }
+        # 判定の記録（7.2）。脆弱性の判定を行わなかった回も、保存する。ここで、出来事と、メッセージの
+        # 内容が確定する。通った設定が無い回は、前の判定の Inputs、Completed、Since を、そのまま写す。
+        $settingsData = $null
+        $targets = [Collections.Generic.List[object]]::new()
+        if ($null -ne $settings) {
+            $settingsData = ConvertTo-CWSettingsData $settings
+            foreach ($target in $settings.Targets) { $targets.Add([ordered]@{ Name = [string]$target.Name; Kind = [string]$target.Kind }) }
+        }
+        else { $inputIds = Get-CWOrderedCopy $previousInputs; $completed = Get-CWOrderedCopy $previousCompleted; $since = Get-CWOrderedCopy $previousSince }
         $record = [ordered]@{
-            RunId = $runId; Started = (Format-CWTimeText $startedAt); Finished = (Format-CWTimeText (& $Clock)); ExitCode = $exitCode
-            SettingsId = $stored.Id; Settings = (ConvertTo-CWSettingsData $settings)
-            Sources = $sourceResults; Completed = $judged.State.Completed; Targets = $judged.State.Targets; Since = $since
-            Queries = $queries; QueryResults = $queryResults
+            RunId = $judgementId; Started = (Format-CWTimeText $judgedAt); Finished = (Format-CWTimeText (& $Clock)); Collection = $runId
+            Settings = $settingsData; Inputs = $inputIds; Completed = $completed; Targets = $targets.ToArray(); Since = $since
             Changed = $change.Changed; Seen = $change.Seen; SeenRows = $change.SeenRows
-            Events = $judged.Events; Start = $judged.Start; Warnings = $judged.Warnings
+            Events = $events; Start = $start; Warnings = $warnings
             Problems = $problems.Active; ProblemEvents = $problems.Events; Messages = $messages.ToArray()
         }
-        $path = Join-Path (Join-Path $DataDirectory 'runs') ($runId + '.json')
-        Write-CWNewFile -Path $path -Text (ConvertTo-CWJson $record)
-        Write-CWProgress $context ('収集の記録を保存した: ' + $path + '（変わった記録 ' + $change.Changed.Count + ' 件、メッセージ ' + $messages.Count + ' 通）')
+        Write-CWNewFile -Path (Join-Path (Join-Path $DataDirectory 'judgements') ($judgementId + '.json')) -Text (ConvertTo-CWJson $record)
+        $problemText = Get-CWProblemSummary $problems
+        if ($null -ne $judged) {
+            if ($null -eq $before -or (Get-CWSettingsText $before) -cne (Get-CWSettingsText $settings)) { Write-CWSettingsChange -Context $context -Settings $settings -Before $before -Judged $judged }
+            $text = '判定: 出来事 ' + (Format-CWCount $events.Count) + ' 件'
+            if ($null -ne $start) { $text += '。監視の開始 ' + (Format-CWCount ([int]$start.Count)) + ' 件（うち KEV ' + (Format-CWCount ([int]$start.KevCount)) + ' 件）' }
+            Write-CWProgress $context ($text + '。残している記録 ' + (Format-CWCount $judged.State.Records.Count) + ' 件（変わった記録 ' + (Format-CWCount $change.Changed.Count) + ' 件）。' + $problemText)
+        }
+        elseif ($null -eq $settings) { Write-CWProgress $context ('判定: 通った設定が無い。脆弱性の判定は行わない。' + $problemText) }
+        else { Write-CWProgress $context ('判定: 新しい観測が無く、設定も同じ。脆弱性の判定は行わない。' + $problemText) }
         foreach ($message in $messages) { Write-CWProgress $context ('メッセージ: ' + $message.Id) }
-        Write-CWProgress $context ('収集を終える。終了コード ' + $exitCode)
-        # State は、その回の後の判定の状態。保存した記録から組み立て直したものと同じになる（R3）。
-        $stateNow = [ordered]@{ Records = $after; Completed = $judged.State.Completed; Targets = $judged.State.Targets }
-        return [pscustomobject]@{ RunId = $runId; Path = $path; ExitCode = $exitCode; Events = @($judged.Events).Count; Messages = $messages.Count; Problems = $problems.Active.Length; State = $stateNow }
+        $steps.Add([ordered]@{ RunId = $judgementId; Kind = 'Judgement'; Result = $events.Count })
+
+        # 収集の記録（7.2）と、終了コード（9章）。
+        $exitCode = 0
+        if ($problems.Active.Length -gt 0) { $exitCode = 2 }
+        $only = $null
+        if ($Source) { $only = $Source }
+        $run = [ordered]@{
+            RunId = $runId; Started = (Format-CWTimeText $startedAt); Finished = (Format-CWTimeText (& $Clock)); ExitCode = $exitCode
+            Secrets = @(); Only = $only; Steps = $steps.ToArray()
+        }
+        $path = Join-Path (Join-Path $DataDirectory 'runs') ($runId + '.json')
+        Write-CWNewFile -Path $path -Text (ConvertTo-CWJson $run)
+        if ($failed.Count -gt 0) {
+            $labels = [Collections.Generic.List[string]]::new()
+            foreach ($name in $failed) { $labels.Add($script:CWSiteLabels[$name]) }
+            Write-CWProgress $context ('取得できなかった調査: ' + ($labels.ToArray() -join '、') + '。次の収集で、もう一度取る。終了コード ' + $exitCode)
+        }
+        else { Write-CWProgress $context ('取得できなかった調査は無い。終了コード ' + $exitCode) }
+        return [pscustomobject]@{
+            RunId = $runId; Path = $path; ExitCode = $exitCode; JudgementId = $judgementId; Judged = ($null -ne $judged)
+            Events = $events.Count; Start = ($null -ne $start); Messages = $messages.Count; Problems = $problems.Active.Length; Steps = $steps.ToArray()
+        }
     }
     catch {
         Write-CWProgress $context ('収集を終えられなかった: ' + $_.Exception.Message)

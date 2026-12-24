@@ -72,16 +72,31 @@ function Get-CWStoredIds {
     return , $sorted
 }
 
-function New-CWRunId {
-    # 新しい収集を始める時刻。始めたどの収集よりも後になる。各回は最初に進行ログを作り、収集は
-    # 一度に1つしか動かないので、時計が戻っても、実行ID は収集を始めた順を保つ。
-    param([Parameter(Mandatory = $true)][string]$DataDirectory, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow)
+function Get-CWLatestRunId {
+    # 保存済みの実行ID のうち、いちばん後のもの。収集（進行ログ、収集の記録）、判定、取得元ごとの
+    # 調査のすべてを見る。1つも無ければ $null。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory)
+    $folders = [Collections.Generic.List[object]]::new()
+    $folders.Add(@((Join-Path $DataDirectory 'logs'), '.log'))
+    $folders.Add(@((Join-Path $DataDirectory 'runs'), '.json'))
+    $folders.Add(@((Join-Path $DataDirectory 'judgements'), '.json'))
+    $sites = Join-Path $DataDirectory 'sites'
+    if ([IO.Directory]::Exists($sites)) { foreach ($folder in [IO.Directory]::GetDirectories($sites)) { $folders.Add(@($folder, '.json')) } }
     $latest = $null
-    foreach ($kind in @{ logs = '.log'; runs = '.json' }.GetEnumerator()) {
-        $ids = Get-CWStoredIds -Folder (Join-Path $DataDirectory $kind.Key) -Extension $kind.Value -Pattern $script:CWRunIdPattern
+    foreach ($kind in $folders) {
+        $ids = Get-CWStoredIds -Folder $kind[0] -Extension $kind[1] -Pattern $script:CWRunIdPattern
         if ($ids.Length -gt 0 -and ($null -eq $latest -or [string]::CompareOrdinal($ids[$ids.Length - 1], $latest) -gt 0)) { $latest = $ids[$ids.Length - 1] }
     }
-    return Get-CWTimeAfter -Latest $latest -NowUtc $NowUtc
+    return $latest
+}
+
+function New-CWRunId {
+    # 新しい収集、調査、判定を始める時刻。保存済みのどの実行ID よりも後になる（7.2）。Latest は、
+    # この収集の中で、最後に作った実行ID。渡せば、フォルダーを見ずに、それより後にする。各回は
+    # 最初に進行ログを作り、収集は一度に1つしか動かないので、時計が戻っても、実行ID は始めた順を保つ。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory, [DateTimeOffset]$NowUtc = [DateTimeOffset]::UtcNow, [string]$Latest)
+    if (-not $Latest) { $Latest = Get-CWLatestRunId -DataDirectory $DataDirectory }
+    return Get-CWTimeAfter -Latest $Latest -NowUtc $NowUtc
 }
 
 function New-CWOperationId {

@@ -2,7 +2,110 @@
 # 製品についての記載だけを読む。
 # 取得する URL: RSS（src/sources/OracleRss.ps1）に載っている https://www.oracle.com/…csaf.json
 # 同じ CVE が複数の文書に載るので、その回に取ったすべての文書の記載を合わせる。
-# src/Store.ps1（JSON）、src/Observations.ps1、src/Csaf.ps1 が要る。
+# CSAF の文書の読み方（製品の一覧と状態の語）も、ここに置く。使うのが、Oracle の文書だけのため。
+# 項目の必須と省略は、CSAF 2.0 の仕様（https://docs.oasis-open.org/csaf/csaf/v2.0/csaf-v2.0.html）に
+# 照らして確かめる。
+# src/Store.ps1（JSON）と src/Observations.ps1 が要る。
+
+# product_status の区分を、判定が知っている関係の語に当てる（7.1 の表）。
+$script:CWCsafStatuses = @{
+    known_affected = 'Affected'; first_affected = 'Affected'; last_affected = 'Affected'; fixed = 'Affected'; first_fixed = 'Affected'
+    under_investigation = 'UnderInvestigation'; known_not_affected = 'NotAffected'
+}
+# 推奨する版の案内で、影響の有無を述べていない区分。行にしない。
+$script:CWCsafSkippedStatuses = @('recommended')
+$script:CWCsafScoreFields = @('cvss_v2', 'cvss_v3', 'cvss_v4')
+
+function Add-CWCsafBranches {
+    # branches の木をたどり、製品を Products に加える。Path は、根からその枝までの
+    # @{ Category; Name } の一覧。
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Branches, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Path,
+        [Parameter(Mandatory = $true)][Collections.IDictionary]$Products, [Parameter(Mandatory = $true)][string]$Where
+    )
+    foreach ($branch in $Branches) {
+        $branch = Get-CWJsonObject $branch ($Where + ': branches の項目')
+        $category = Get-CWJsonValue $branch 'category' Text ($Where + ': branches の項目')
+        $name = Get-CWJsonValue $branch 'name' Text ($Where + ': branches の項目')
+        $here = $Path + @([ordered]@{ Category = $category; Name = $name })
+        $product = Get-CWJsonValue $branch 'product' Object ($Where + ': branches の項目') -Optional
+        if ($null -ne $product) { Add-CWCsafProduct -Product $product -Path $here -Products $Products -Where $Where }
+        $children = Get-CWJsonValue $branch 'branches' List ($Where + ': branches の項目') -Optional -Minimum 1
+        if ($null -ne $children) { Add-CWCsafBranches -Branches $children -Path $here -Products $Products -Where $Where }
+    }
+}
+
+function Add-CWCsafProduct {
+    param(
+        [Parameter(Mandatory = $true)][Collections.IDictionary]$Product, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Path,
+        [Parameter(Mandatory = $true)][Collections.IDictionary]$Products, [Parameter(Mandatory = $true)][string]$Where,
+        [AllowNull()][string]$Component, [AllowNull()][string]$Parent
+    )
+    $id = Get-CWJsonValue $Product 'product_id' Text ($Where + ': 製品')
+    $name = Get-CWJsonValue $Product 'name' Text ($Where + ': 製品 ' + $id)
+    if (-not $id) { throw ($Where + ': product_id が空の製品があります。') }
+    # Oracle の文書には、同じ ID に複数の製品を定義したものがある。その ID は、定義された
+    # すべての製品を指すものとして読む（7.1）。
+    if (-not $Products.ContainsKey($id)) { $Products[$id] = [Collections.Generic.List[object]]::new() }
+    $Products[$id].Add([ordered]@{ Name = $name; Path = $Path; Component = $Component; Parent = $Parent })
+}
+
+function Get-CWCsafProducts {
+    # 文書の製品の一覧: 製品の ID -> @{ Name; Path; Component; Parent } の一覧（ふつうは1つ）。
+    # Path は、branches の根からの枝。Component と Parent は、部品と製品の組（relationships）の
+    # ときの、部品の ID と製品の ID（そうでなければ $null）。ID は、大文字と小文字を区別する。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Document, [Parameter(Mandatory = $true)][string]$Where)
+    $tree = Get-CWJsonValue $Document 'product_tree' Object $Where
+    $where = $Where + ': product_tree'
+    $products = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    $branches = Get-CWJsonValue $tree 'branches' List $where -Optional -Minimum 1
+    if ($null -ne $branches) { Add-CWCsafBranches -Branches $branches -Path @() -Products $products -Where $where }
+    $named = Get-CWJsonValue $tree 'full_product_names' List $where -Optional -Minimum 1
+    foreach ($product in $named) { Add-CWCsafProduct -Product (Get-CWJsonObject $product ($where + ': full_product_names の項目')) -Path @() -Products $products -Where $where }
+    $relationships = Get-CWJsonValue $tree 'relationships' List $where -Optional -Minimum 1
+    foreach ($relationship in $relationships) {
+        $relationship = Get-CWJsonObject $relationship ($where + ': relationships の項目')
+        $component = Get-CWJsonValue $relationship 'product_reference' Text ($where + ': relationships の項目')
+        $parent = Get-CWJsonValue $relationship 'relates_to_product_reference' Text ($where + ': relationships の項目')
+        $product = Get-CWJsonValue $relationship 'full_product_name' Object ($where + ': relationships の項目')
+        Add-CWCsafProduct -Product $product -Path @() -Products $products -Where $where -Component $component -Parent $parent
+    }
+    return , $products
+}
+
+function Get-CWCsafProduct {
+    # Id が指す製品の一覧。製品の一覧に無ければ、文書が想定した形でないので例外を投げる。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Products, [AllowNull()]$Id, [Parameter(Mandatory = $true)][string]$Where)
+    if ($Id -isnot [string] -or -not $Products.ContainsKey($Id)) { throw ($Where + ': 製品の一覧に無い製品の ID です: ' + [string]$Id) }
+    return , $Products[$Id].ToArray()
+}
+
+function Get-CWCsafStatuses {
+    # 1つの脆弱性の product_status: @{ Id = 製品の ID; Status = 関係の語 } の一覧。知らない区分は、
+    # 区分の名前をそのまま Status にする（判定が調査中として扱い、警告にする。5.2）。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Vulnerability, [Parameter(Mandatory = $true)][Collections.IDictionary]$Products, [Parameter(Mandatory = $true)][string]$Where)
+    $items = [Collections.Generic.List[object]]::new()
+    $statuses = Get-CWJsonValue $Vulnerability 'product_status' Object $Where -Optional
+    if ($null -eq $statuses) { return , $items.ToArray() }
+    foreach ($category in @($statuses.Keys)) {
+        $name = [string]$category
+        $ids = Get-CWJsonValue $statuses $name List ($Where + ': product_status') -Minimum 1
+        foreach ($id in $ids) { [void](Get-CWCsafProduct -Products $Products -Id $id -Where ($Where + ': product_status の ' + $name)) }
+        if ($script:CWCsafSkippedStatuses -ccontains $name) { continue }
+        $status = $name
+        if ($script:CWCsafStatuses.ContainsKey($name)) { $status = $script:CWCsafStatuses[$name] }
+        foreach ($id in $ids) { $items.Add([ordered]@{ Id = [string]$id; Status = $status }) }
+    }
+    return , $items.ToArray()
+}
+
+function Get-CWCsafVulnerabilities {
+    # 文書の vulnerabilities。CSAF は、あるなら1件以上を求める。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Document, [Parameter(Mandatory = $true)][string]$Where)
+    $items = [Collections.Generic.List[object]]::new()
+    foreach ($item in (Get-CWJsonValue $Document 'vulnerabilities' List $Where -Minimum 1)) { $items.Add((Get-CWJsonObject $item ($Where + ': vulnerabilities の項目'))) }
+    return , $items.ToArray()
+}
 
 # MySQL の系統を示す、product_family の名前。
 $script:CWOracleMySqlFamily = '^(Oracle )?MySQL\b'
@@ -18,7 +121,10 @@ function ConvertTo-CWOracleTime {
 
 function ConvertFrom-CWOracleCsaf {
     # 1つの文書: @{ Id; Released; Current; MySqlProducts = MySQL の系統の製品の数;
-    # Records = CVE -> 観測 }。Url は、その文書を取った URL。
+    # Records = CVE -> 観測; Unread = 読めない項目 }。Url は、その文書を取った URL。
+    # vulnerabilities の項目は1つずつ読む。読めない項目は、CVE を読めたものだけを Unread に入れる。
+    # どの CVE のものか分からない項目が読めないときは、例外を投げる。記載を文書をまたいで合わせる
+    # ので、どの CVE の記載が欠けたかを決められないため（7.1）。
     param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][string]$Url)
     $where = 'Oracle の文書 ' + $Url
     $document = Get-CWJsonObject (ConvertFrom-CWJson -Text $Text) $where
@@ -38,78 +144,94 @@ function ConvertFrom-CWOracleCsaf {
     }
 
     $products = Get-CWCsafProducts -Document $document -Where $where
-    # 製品の ID -> その ID が指す MySQL の系統の製品の名前。同じ ID に複数の製品が定義されている
-    # ことがあるので、名前は一覧で持つ。
+    # 製品の ID -> その ID が指す MySQL の系統の製品（名前と、除くときの名前）。同じ ID に複数の
+    # 製品が定義されていることがあるので、一覧で持つ。除くときの名前は、その製品の上にある
+    # product_name の枝の名前（MySQL Server など。版は入らない）。枝が無ければ、製品の名前（7.1）。
     $mysql = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($productId in $products.Keys) {
         foreach ($product in $products[$productId]) {
             foreach ($branch in $product.Path) {
                 if ($branch.Category -cne 'product_family' -or -not [regex]::IsMatch($branch.Name, $script:CWOracleMySqlFamily, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) { continue }
-                if (-not $mysql.ContainsKey($productId)) { $mysql[$productId] = [Collections.Generic.List[string]]::new() }
-                if (-not $mysql[$productId].Contains([string]$product.Name)) { $mysql[$productId].Add([string]$product.Name) }
+                if (-not $mysql.ContainsKey($productId)) { $mysql[$productId] = [ordered]@{} }
+                $item = [string]$product.Name
+                foreach ($step in $product.Path) { if ($step.Category -ceq 'product_name') { $item = [string]$step.Name } }
+                if (-not $mysql[$productId].Contains([string]$product.Name)) { $mysql[$productId][[string]$product.Name] = $item }
             }
         }
     }
 
     $records = [ordered]@{}
+    $unread = [Collections.Generic.List[object]]::new()
     foreach ($vulnerability in (Get-CWCsafVulnerabilities -Document $document -Where $where)) {
-        $rows = [Collections.Generic.List[object]]::new()
-        $seen = [Collections.Generic.HashSet[string]]::new()
-        foreach ($item in (Get-CWCsafStatuses -Vulnerability $vulnerability -Products $products -Where $where)) {
-            if (-not $mysql.ContainsKey($item.Id)) { continue }
-            foreach ($name in $mysql[$item.Id]) {
-                if ($seen.Add($name + '|' + $item.Status)) { $rows.Add([ordered]@{ Name = $name; Scope = $null; Status = $item.Status }) }
+        $key = $null
+        $named = $vulnerability['cve']
+        if ($named -is [string] -and $named -cmatch $script:CWCvePattern) { $key = $named }
+        try {
+            $rows = [Collections.Generic.List[object]]::new()
+            $seen = [Collections.Generic.HashSet[string]]::new()
+            foreach ($item in (Get-CWCsafStatuses -Vulnerability $vulnerability -Products $products -Where $where)) {
+                if (-not $mysql.ContainsKey($item.Id)) { continue }
+                foreach ($name in $mysql[$item.Id].Keys) {
+                    if ($seen.Add($name + '|' + $item.Status)) { $rows.Add([ordered]@{ Name = $name; Item = $mysql[$item.Id][$name]; Scope = $null; Status = $item.Status }) }
+                }
             }
-        }
-        # スコアは製品ごとに違う。MySQL の系統の製品に付いたものだけを読む。
-        $scores = [Collections.Generic.List[object]]::new()
-        foreach ($entry in (Get-CWJsonValue $vulnerability 'scores' List $where -Optional -Minimum 1)) {
-            $entry = Get-CWJsonObject $entry ($where + ': scores の項目')
-            $applies = $false
-            foreach ($productId in (Get-CWJsonValue $entry 'products' List ($where + ': scores の項目') -Minimum 1)) {
-                [void](Get-CWCsafProduct -Products $products -Id $productId -Where ($where + ': scores の products'))
-                if ($mysql.ContainsKey([string]$productId)) { $applies = $true }
+            # スコアは製品ごとに違う。MySQL の系統の製品に付いたものだけを読む。
+            $scores = [Collections.Generic.List[object]]::new()
+            foreach ($entry in (Get-CWJsonValue $vulnerability 'scores' List $where -Optional -Minimum 1)) {
+                $entry = Get-CWJsonObject $entry ($where + ': scores の項目')
+                $applies = $false
+                foreach ($productId in (Get-CWJsonValue $entry 'products' List ($where + ': scores の項目') -Minimum 1)) {
+                    [void](Get-CWCsafProduct -Products $products -Id $productId -Where ($where + ': scores の products'))
+                    if ($mysql.ContainsKey([string]$productId)) { $applies = $true }
+                }
+                if (-not $applies) { continue }
+                foreach ($field in @($entry.Keys)) {
+                    $name = [string]$field
+                    if ($name -ceq 'products') { continue }
+                    # これを書いた時点の CSAF に無かった採点に、重大のスコアが入っているかもしれない。
+                    if ($script:CWCsafScoreFields -cnotcontains $name) { throw ($where + ': MySQL の scores に、知らない採点の項目があります: ' + $name) }
+                    $data = Get-CWJsonValue $entry $name Object ($where + ': scores の項目')
+                    $version = Get-CWJsonValue $data 'version' Text ($where + ': scores の ' + $name)
+                    if (-not $version) { throw ($where + ': scores の ' + $name + ' に、版がありません。') }
+                    $scores.Add([ordered]@{ Scorer = 'Oracle'; Version = $version; Score = (ConvertTo-CWScore $data['baseScore'] ($where + ': scores の ' + $name + ' baseScore')) })
+                }
             }
-            if (-not $applies) { continue }
-            foreach ($field in @($entry.Keys)) {
-                $name = [string]$field
-                if ($name -ceq 'products') { continue }
-                # これを書いた時点の CSAF に無かった採点に、重大のスコアが入っているかもしれない。
-                if ($script:CWCsafScoreFields -cnotcontains $name) { throw ($where + ': MySQL の scores に、知らない採点の項目があります: ' + $name) }
-                $data = Get-CWJsonValue $entry $name Object ($where + ': scores の項目')
-                $version = Get-CWJsonValue $data 'version' Text ($where + ': scores の ' + $name)
-                if (-not $version) { throw ($where + ': scores の ' + $name + ' に、版がありません。') }
-                $scores.Add([ordered]@{ Scorer = 'Oracle'; Version = $version; Score = (ConvertTo-CWScore $data['baseScore'] ($where + ': scores の ' + $name + ' baseScore')) })
+            if ($rows.Count -eq 0 -and $scores.Count -eq 0) { continue }
+            $cve = Get-CWJsonValue $vulnerability 'cve' Text ($where + ': MySQL の vulnerabilities の項目')
+            if ($cve -cnotmatch $script:CWCvePattern) { throw ($where + ': MySQL の項目の cve が、CVE の ID ではありません: ' + $cve) }
+            if ($records.Contains($cve)) { throw ($where + ': ' + $cve + ' が2回あります。') }
+            $observation = New-CWObservation
+            $observation.Published = $released
+            $observation.Url = $link
+            $observation.Scores = $scores.ToArray()
+            $observation.Rows = $rows.ToArray()
+            $first = $null
+            foreach ($note in (Get-CWJsonValue $vulnerability 'notes' List ($where + ': ' + $cve) -Optional -Minimum 1)) {
+                $note = Get-CWJsonObject $note ($where + ': ' + $cve + ' の notes の項目')
+                if ((Get-CWJsonValue $note 'category' Text ($where + ': ' + $cve + ' の notes の項目')) -cne 'description') { continue }
+                $text = Get-CWJsonValue $note 'text' Text ($where + ': ' + $cve + ' の notes の項目')
+                if (-not $text) { continue }
+                if ($null -eq $first) { $first = $text }
+                # 説明は製品ごとに書かれている。MySQL のものを選ぶ。
+                if ($text.IndexOf('MySQL', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $observation.Description = $text; break }
             }
+            if ($null -eq $observation.Description) { $observation.Description = $first }
+            $records[$cve] = $observation
         }
-        if ($rows.Count -eq 0 -and $scores.Count -eq 0) { continue }
-        $cve = Get-CWJsonValue $vulnerability 'cve' Text ($where + ': MySQL の vulnerabilities の項目')
-        if ($cve -cnotmatch $script:CWCvePattern) { throw ($where + ': MySQL の項目の cve が、CVE の ID ではありません: ' + $cve) }
-        if ($records.Contains($cve)) { throw ($where + ': ' + $cve + ' が2回あります。') }
-        $observation = New-CWObservation
-        $observation.Published = $released
-        $observation.Url = $link
-        $observation.Scores = $scores.ToArray()
-        $observation.Rows = $rows.ToArray()
-        $first = $null
-        foreach ($note in (Get-CWJsonValue $vulnerability 'notes' List ($where + ': ' + $cve) -Optional -Minimum 1)) {
-            $note = Get-CWJsonObject $note ($where + ': ' + $cve + ' の notes の項目')
-            if ((Get-CWJsonValue $note 'category' Text ($where + ': ' + $cve + ' の notes の項目')) -cne 'description') { continue }
-            $text = Get-CWJsonValue $note 'text' Text ($where + ': ' + $cve + ' の notes の項目')
-            if (-not $text) { continue }
-            if ($null -eq $first) { $first = $text }
-            # 説明は製品ごとに書かれている。MySQL のものを選ぶ。
-            if ($text.IndexOf('MySQL', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $observation.Description = $text; break }
+        catch {
+            if ($null -eq $key) { throw }
+            $unread.Add((New-CWUnread $key $_.Exception.Message))
         }
-        if ($null -eq $observation.Description) { $observation.Description = $first }
-        $records[$cve] = $observation
     }
-    return [ordered]@{ Id = $id; Released = $released; Current = $current; MySqlProducts = $mysql.Count; Records = $records }
+    Remove-CWUnreadRecords $records $unread.ToArray()
+    return [ordered]@{ Id = $id; Released = $released; Current = $current; MySqlProducts = $mysql.Count; Records = $records; Unread = $unread.ToArray() }
 }
 
 function Merge-CWOracleDocuments {
     # その回に取ったすべての文書（ConvertFrom-CWOracleCsaf の結果）の記載を、CVE ごとに合わせる
-    # （7.1）。行とスコアはすべての文書のもの、公開日はいちばん古い文書の日、リンクと説明文は
+    # （7.1）。返すもの: @{ Records = CVE -> 観測; Unread = 読めない項目 }。どれかの文書で読めな
+    # かった CVE は、ほかの文書に記載があっても、観測を作らない。欠けた記載を合わせると、スコアや
+    # 製品が減ったように見えるため。行とスコアはすべての文書のもの、公開日はいちばん古い文書の日、リンクと説明文は
     # いちばん新しい文書のもの。どの文書にも MySQL の系統の製品が無ければ、系統の名前が
     # 変わったとみなして例外を投げる（10章）。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Documents)
@@ -153,5 +275,8 @@ function Merge-CWOracleDocuments {
         $records[$cve].Scores = $records[$cve].Scores.ToArray()
         $records[$cve].Rows = $records[$cve].Rows.ToArray()
     }
-    return $records
+    $unread = [Collections.Generic.List[object]]::new()
+    foreach ($document in $sorted) { foreach ($entry in @($document.Unread)) { $unread.Add($entry) } }
+    Remove-CWUnreadRecords $records $unread.ToArray()
+    return [ordered]@{ Records = $records; Unread = $unread.ToArray() }
 }
