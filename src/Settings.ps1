@@ -202,7 +202,7 @@ function ConvertTo-CWSettingsExcept {
     param([Parameter(Mandatory = $true)][Collections.IDictionary]$Item, [Parameter(Mandatory = $true)][string]$Where)
     $names = [Collections.Generic.List[string]]::new()
     $keys = [Collections.Generic.List[string]]::new()
-    # 辞書の型は、読み方によって違う（判定の記録から読み直した設定は、エンジンごとの型になる）。
+    # 辞書の型は、読み方によって違う（設定ファイルや判定の記録から読んだものと、部品が作ったもの）。
     if (@($Item.Keys) -ccontains 'Except') {
         $list = ConvertTo-CWSettingsList $Item['Except'] ($Where + '.Except')
         for ($i = 0; $i -lt $list.Length; $i++) {

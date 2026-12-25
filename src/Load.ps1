@@ -11,4 +11,6 @@ foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:CWSourceFolder 
 . (Join-Path $script:CWSourceFolder 'Http.ps1')
 . (Join-Path $script:CWSourceFolder 'Investigate.ps1')
 foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:CWSourceFolder 'investigations') -Filter '*.ps1' -File | Sort-Object Name)) { . $file.FullName }
+. (Join-Path $script:CWSourceFolder 'Secrets.ps1')
+. (Join-Path $script:CWSourceFolder 'Teams.ps1')
 . (Join-Path $script:CWSourceFolder 'Collect.ps1')

@@ -53,7 +53,7 @@ function Get-CWItems {
 }
 
 function Get-CWOrdered {
-    # Order の文字列で、序数の順に並べた項目。両方のエンジンで同じ順になる。
+    # Order の文字列で、序数の順に並べた項目。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Items)
     $keys = [string[]]::new($Items.Length)
     for ($i = 0; $i -lt $Items.Length; $i++) { $keys[$i] = [string]$Items[$i].Order }

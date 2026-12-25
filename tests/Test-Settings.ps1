@@ -58,7 +58,7 @@ Assert-CWEqual 0 $settings.Products[1].Except.Length 'Except は省ける。'
 Assert-CWEqual 'nginx ui' ($settings.Software[0].ExceptKeys -join '|') 'ソフトの除く名前。'
 Assert-CWTrue ($settings.ScoreChange.Notify -is [bool] -and $settings.ScoreChange.Notify) 'スコアの変化を通知する。'
 Assert-CWEqual 'Both' $settings.ScoreChange.Direction '上がる変化も下がる変化も通知する。'
-Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) '差の下限は、両方のエンジンでちょうど 0.1。'
+Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) '差の下限は、ちょうど 0.1。'
 Assert-CWEqual 'NVD,CISAKEV,AmazonLinux2023,OracleMySQL,RedHat' ((Get-CWUsedSources $settings) -join ',') '使う取得元は、監視製品が決める。調査を行う順に並ぶ。'
 
 # 2. 使う取得元: CISA KEV はいつも。NVD は、個別に入れたソフトがあるときだけ。

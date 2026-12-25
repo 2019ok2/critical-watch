@@ -14,10 +14,9 @@ $script:CWOperationIdPattern = '^[0-9]{8}T[0-9]{9}Z-[0-9a-f]{8}$'
 $script:CWSharingViolation = 32
 $script:CWLockViolation = 33
 
-if ($PSVersionTable.PSVersion.Major -ge 6 -and -not (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
-    throw 'PowerShell 7.5 以降が必要です。ConvertFrom-Json で、日付の形の文字列を文字列のまま読む（-DateKind String）ためです。'
-}
-if ($PSVersionTable.PSVersion.Major -lt 6) { Add-Type -AssemblyName System.Web.Extensions }
+# 対象は、Windows PowerShell 5.1 だけ（2章）。すべての部品がこのファイルを使うので、ここで確かめる。
+if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell 5.1 だけで動きます。pwsh ではなく、powershell で動かしてください。' }
+Add-Type -AssemblyName System.Web.Extensions
 
 function Get-CWIOErrorCode {
     # IOException の Windows のエラーコード。PowerShell が包んだ場合も取り出す。.NET の
@@ -160,13 +159,11 @@ function Read-CWText {
 }
 
 function ConvertFrom-CWJson {
-    # 両方のエンジンで同じ値にする。オブジェクトは、キーの大文字と小文字を区別する辞書に、配列は
-    # 配列に、文字列は文字列のままにする。そうしないと、PowerShell 7 は日付の形の文字列を日付に
-    # してしまう。数は、エンジンによって型の違う整数か小数になるので、使うところで型を変える。
-    # キーは、両方のエンジンの辞書にある ContainsKey で確かめる。最上位の一覧は、1件でも0件でも
+    # オブジェクトは、キーの大文字と小文字を区別する辞書に、配列は配列に、文字列は（日付の形でも）
+    # 文字列のままにする。数は、書き方によって型の違う整数か小数になるので、使うところで型を変える。
+    # キーは ContainsKey で確かめる。最上位の一覧は、1件でも0件でも
     # 一覧のまま。正しくない JSON は ArgumentException を投げる。
     param([Parameter(Mandatory = $true)][string]$Text)
-    if ($PSVersionTable.PSVersion.Major -ge 6) { return , (ConvertFrom-Json -InputObject $Text -AsHashtable -DateKind String -NoEnumerate -ErrorAction Stop) }
     $serializer = New-Object Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
     $serializer.RecursionLimit = 1000
@@ -175,9 +172,8 @@ function ConvertFrom-CWJson {
 
 function ConvertTo-CWJson {
     # 辞書、配列、文字列、数、真偽値だけからなる、詰めた JSON。保存するデータにほかの
-    # オブジェクトは入らないので、両方のエンジンが同じ値を書く。
+    # オブジェクトは入れない。
     param([Parameter(Mandatory = $true)][AllowNull()]$Value)
-    if ($PSVersionTable.PSVersion.Major -ge 6) { return (ConvertTo-Json -InputObject $Value -Depth 100 -Compress) }
     $serializer = New-Object Web.Script.Serialization.JavaScriptSerializer
     $serializer.MaxJsonLength = [int]::MaxValue
     $serializer.RecursionLimit = 1000

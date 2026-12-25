@@ -2,13 +2,14 @@
 #   設定ファイルを読む（通らなければ、前に通った設定で続ける）
 #   -> 取得元ごとの調査（src/investigations/。それぞれが、調査の記録を保存して終わる）
 #   -> 判定（調査の記録と、判定の記録から組み立てた過去の一覧を比べ、判定の記録を保存する）
+#   -> 保存したメッセージのうち、まだ送っていないものを、Teams に送る（src/Teams.ps1）
 #   -> 収集の記録を保存する
 # 何を取るか、どこから取るか、最後まで取れたかは、それぞれの調査が決める。ここは、判定が使う
 # 調査の記録を選び（7.1）、判定し直す要があるかを決め（8章）、運用の問題（5.6）と、届ける
-# メッセージ（5.7）を作る。メッセージは判定の記録に保存するだけで、Teams にはまだ送らない。
+# メッセージ（5.7）を作る。Teams に送るのは、判定の記録に保存した後のメッセージだけ。
 # 通信、時計、待ち時間は、呼び出し側が渡せる。テストは、偽の取得元と固定した時計で動かす（R8）。
 # 要る部品: src/Store.ps1、Names.ps1、Settings.ps1、Judge.ps1、Messages.ps1、Http.ps1、
-# Observations.ps1、Investigate.ps1 と、src/sources/、src/investigations/ のすべて。
+# Observations.ps1、Investigate.ps1、Secrets.ps1、Teams.ps1 と、src/sources/、src/investigations/ のすべて。
 
 # 判定の記録として認めるのに要る項目（4.2）。
 $script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Completed', 'Since', 'Changed', 'Seen', 'SeenRows', 'Problems')
@@ -19,7 +20,7 @@ $script:CWUnreadReasonLength = 80
 $script:CWRedHatStaleHours = 6
 $script:CWProblemNames = @{
     SourceFailed = 'source-failed'; SourceWarning = 'source-warning'; SourceUnread = 'source-unread'; UnreadableFile = 'unreadable-file'
-    SettingsProblem = 'settings-problem'; CollectionStopped = 'collection-stopped'
+    SettingsProblem = 'settings-problem'; SecretUnreadable = 'secret-unreadable'; CollectionStopped = 'collection-stopped'
 }
 
 function Get-CWOrderedCopy {
@@ -408,12 +409,14 @@ function Invoke-CWCollection {
     # 1回の収集（8章）。収集の記録を保存し、その場所と終了コードを返す。判定に要る記録を読めない
     # ときと、記録を保存できないときは、進行ログに書いてから例外を投げる（終了コード 1。9章）。
     # SettingsPath: 設定ファイルの場所。Source: 渡すと、その取得元の調査と、判定だけを行う。
+    # SecretDirectory: 秘密のフォルダー（4.7）。渡したときだけ、Teams に送る。
     # Fetch: 要求（@{ Url; LimitSeconds; KeepGzip; IfModifiedSince; IfNoneMatch }）を受け取り、
     # 応答を返す。Clock: 今の時刻（UTC）を返す。Wait: 秒数を受け取って待つ。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
         [string]$SettingsPath = $script:CWSettingsPath,
         [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')][string]$Source = '',
+        [string]$SecretDirectory = '',
         [scriptblock]$Fetch = {
             param($Request)
             $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
@@ -464,6 +467,12 @@ function Invoke-CWCollection {
             foreach ($name in $use) { $labels.Add($script:CWSiteLabels[$name]) }
             Write-CWProgress $context ('設定: 監視製品 ' + ($names.ToArray() -join '、') + '。取得元 ' + ($labels.ToArray() -join '、'))
         }
+
+        # 秘密（4.7）と、いちばん新しい受理記録（5.7）。この収集の間、同じものを使う。
+        $webhook = $null
+        if ($SecretDirectory) { $webhook = Read-CWSecret -Folder $SecretDirectory -Kind 'TeamsWebhook' }
+        $receipt = Read-CWLatestReceipt -DataDirectory $DataDirectory
+        foreach ($path in $receipt.Unreadable) { $unreadable.Add($path) }
 
         # 調査（8章の手順4）。1つの調査が失敗しても、次の調査は、そのまま始まる。
         $steps = [Collections.Generic.List[object]]::new()
@@ -611,10 +620,15 @@ function Invoke-CWCollection {
         foreach ($path in $unreadable) {
             $detail = '調査の記録として読めない'
             if ($path.StartsWith('judgements\', [StringComparison]::Ordinal)) { $detail = '判定の記録として読めない' }
+            elseif ($path.StartsWith('teams\', [StringComparison]::Ordinal)) { $detail = 'Teams の受理記録として読めない。そのメッセージを、もう一度送る' }
             $current.Add([ordered]@{ Type = 'UnreadableFile'; Subject = $path; Detail = $detail })
             Write-CWProgress $context ('読めないファイル: ' + $path)
         }
         if ($null -ne $settingsProblem) { $current.Add($settingsProblem) }
+        if ($null -ne $webhook -and $webhook.Problem) {
+            $current.Add([ordered]@{ Type = 'SecretUnreadable'; Subject = 'Teams の Webhook'; Detail = $webhook.Problem })
+            Write-CWProgress $context ('Teams の Webhook: ' + $webhook.Problem)
+        }
         $problems = Get-CWProblemChange -Previous $previousProblems -Current $current.ToArray() -Stopped $stopped -Sources $use -RunId $judgementId
 
         # 届けるメッセージ（5.7）。並びは送る順: 出来事、監視の開始、運用の問題（5.8）。
@@ -688,14 +702,21 @@ function Invoke-CWCollection {
         foreach ($message in $messages) { Write-CWProgress $context ('メッセージ: ' + $message.Id) }
         $steps.Add([ordered]@{ RunId = $judgementId; Kind = 'Judgement'; Result = $events.Count })
 
+        # 送信（8章の手順7）。判定の記録を保存した後に行う。
+        $teams = $null
+        $secretIds = @()
+        if ($null -ne $webhook) { $secretIds = @($webhook.Id) }
+        if ($null -ne $webhook -and $webhook.Value) { $teams = Send-CWUnsentMessages -Context $context -Secret $webhook -Receipt $receipt.Value }
+        elseif ($SecretDirectory) { Write-CWProgress $context 'Teams: 使える Webhook が無いので、送らない' }
+
         # 収集の記録（7.2）と、終了コード（9章）。
         $exitCode = 0
-        if ($problems.Active.Length -gt 0) { $exitCode = 2 }
+        if ($problems.Active.Length -gt 0 -or ($null -ne $teams -and $null -ne $teams.Failure)) { $exitCode = 2 }
         $only = $null
         if ($Source) { $only = $Source }
         $run = [ordered]@{
             RunId = $runId; Started = (Format-CWTimeText $startedAt); Finished = (Format-CWTimeText (& $Clock)); ExitCode = $exitCode
-            Secrets = @(); Only = $only; Steps = $steps.ToArray()
+            Secrets = $secretIds; Only = $only; Teams = $teams; Steps = $steps.ToArray()
         }
         $path = Join-Path (Join-Path $DataDirectory 'runs') ($runId + '.json')
         Write-CWNewFile -Path $path -Text (ConvertTo-CWJson $run)
@@ -707,7 +728,7 @@ function Invoke-CWCollection {
         else { Write-CWProgress $context ('取得できなかった調査は無い。終了コード ' + $exitCode) }
         return [pscustomobject]@{
             RunId = $runId; Path = $path; ExitCode = $exitCode; JudgementId = $judgementId; Judged = ($null -ne $judged)
-            Events = $events.Count; Start = ($null -ne $start); Messages = $messages.Count; Problems = $problems.Active.Length; Steps = $steps.ToArray()
+            Events = $events.Count; Start = ($null -ne $start); Messages = $messages.Count; Problems = $problems.Active.Length; Teams = $teams; Steps = $steps.ToArray()
         }
     }
     catch {

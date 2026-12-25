@@ -1,6 +1,5 @@
 ﻿#Requires -Version 5.1
-# オフラインの全テストの入口。Windows PowerShell 5.1 と PowerShell 7.5 以降の両方で実行する
-# （docs/design.md 11章）。先に、リポジトリのすべての PowerShell のファイルが構文として読め、
+# オフラインの全テストの入口。Windows PowerShell 5.1 で実行する（docs/design.md 11章）。先に、リポジトリのすべての PowerShell のファイルが構文として読め、
 # R10 を守ることを確かめ、その後で tests\Test-*.ps1 を名前の順に実行する。
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'tests\SourceRules.ps1')

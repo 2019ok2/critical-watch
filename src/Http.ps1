@@ -6,17 +6,14 @@
 # 応答はバイト列で受け取り、UTF-8 として読む。圧縮は gzip だけを求め、圧縮された応答は、
 # 受け取った後で、この部品が解く。Red Hat のファイル（圧縮なしで約500 MB）だけは、解かずに、
 # gzip のままのバイト列で返す（KeepGzip）。
-# .NET の HttpClient を使う。両方の PowerShell で同じ動きになり、成功でない応答を例外にせずに
-# 受け取れる。追加の部品は要らない。
+# .NET の HttpClient を使う。成功でない応答を例外にせずに受け取れる。追加の部品は要らない。
 
 $script:CWHttpUserAgent = 'CriticalWatch'
 $script:CWHttpClient = $null
 
-if ($PSVersionTable.PSVersion.Major -lt 6) {
-    Add-Type -AssemblyName System.Net.Http
-    # Windows PowerShell 5.1 は、構成によっては TLS 1.2 を使わない。今の版と同じく、使うものに加える。
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-}
+Add-Type -AssemblyName System.Net.Http
+# Windows PowerShell 5.1 は、構成によっては TLS 1.2 を使わない。今の版と同じく、使うものに加える。
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 function Get-CWHttpClient {
     # 1つのプロセスで1つだけ作って使い回す。プロキシは Windows の既定の設定に従う。待つ時間は

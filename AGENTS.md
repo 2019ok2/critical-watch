@@ -32,7 +32,7 @@
 - 人が読む文は、すべて日本語（R10）。コメント、例外の文、画面とログの文、テストの確かめの文、コミットの文。
 - `.ps1` は、UTF-8 の BOM 付き。Windows PowerShell 5.1 は、BOM の無いファイルを Windows の既定の文字コードで読むので、日本語が壊れる。`.md` は、BOM なし。
 - 改行は LF。
-- 対象のエンジンは、Windows PowerShell 5.1 と PowerShell 7.5 以降の両方。どちらでも動かして確かめる。
+- 対象は、Windows PowerShell 5.1 だけ（2026-12-25 の指示）。PowerShell 7 用のコードは書かない。確かめるのも 5.1 だけ。
 
 ## 3. テスト
 
@@ -40,7 +40,6 @@
 
 ```
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File Test-CriticalWatch.ps1
-pwsh -NoProfile -File Test-CriticalWatch.ps1
 ```
 
 `Test-CriticalWatch.ps1` は、ルート、`src`、`tests` のすべての `.ps1` の構文と R10 を確かめてから、`tests\Test-*.ps1` を、引数なしで、名前の順にすべて動かします。そのため、`tests` に置く `Test-*.ps1` は、引数なしで動いたときに、実際の取得元へつなぎません。
@@ -53,20 +52,22 @@ pwsh -NoProfile -File Test-CriticalWatch.ps1
 
 - 今ある、偽の取得元を使うテスト（`tests\FakeSources.ps1`、`tests\Test-Collect.ps1` など）を、残すか外すかは、依頼者がまだ決めていません（`docs/design.md` 14章）。勝手に消さず、勝手に直しません。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1` と `tests\Test-RealTeams.ps1` です。
 
 ```
-pwsh -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 10
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealTeams.ps1 -Online
 ```
 
-`tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。
+`tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。米国の日中は、記録の更新が続くので、120日分の取り直しが成り立たず、確かめられずに終わることがあります。
+
+`tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
 実際のデータで確かめるときの手順は、次のとおりです。
 
 1. **収集のコードを、実際の通信の部品で動かす。** 通信の部品を包んで、受け取った応答を、変えずに控える。応答を作らない。
 2. **結果を、別の数え方と比べる。** 控えた応答を、収集のコードを通さずに数え、収集の結果と合わせる。同じコードで2回数えても、確かめにならない。
-3. **両方のエンジンで動かす。**
+3. **Windows PowerShell 5.1 で動かす。**
 4. **起きなかったことは、確かめたと言わない。** 実際のデータでは、起こしたい状況（失敗の応答、形の崩れた記録）が起きないことがある。そのときは、「確かめていない」と書く。
 5. **取得元への負荷を守る。** NVD は、API キーなしで、30秒に5回まで。要求の間を 6.5秒空け、テストを同時に2つ動かさない。User-Agent は `CriticalWatch` で、個人の名前や連絡先を入れない。
 6. **取ってきたファイルは、信用しない。** 専用のフォルダーに置き、スクリプトは別の場所に置く。
@@ -78,9 +79,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealNvd.ps1 -
 - **`return , $array` を返す関数を、`@( )` で包まない。** 包むと、配列の全体が、1つの要素になる。`[string[]]@(Func)` は、要素を空白でつないだ1つの文字列になった。`[string[]](Func)` と書く。パイプに流しても、同じことが起きる。偽の取得元のテストは、名前が1つの設定しか使っていなかったので、これを見つけられなかった。
 - **変数の名前は、大文字と小文字を区別しない。** 型を付けた引数（`[string]$File`）と同じ名前の変数（`$file`）に、別の型の値を入れると、失敗する。`src\Load.ps1` は、読み込んだ側のスコープに `$file` を残すので、読み込む側で `$file` や `$File` を使わない。
 - **自動変数に代入しない。** `$input` に代入したスクリプトは、止まったままになった。`$matches`、`$args`、`$event` も同じ。
-- **数を文にするときは、エンジンで形が変わる。** JSON に書く前に、`[decimal]` などに型をそろえる。
-- **`ConvertTo-CWJson` の文は、エンジンで違う。** Windows PowerShell 5.1 は `'` を `'` と書き、PowerShell 7 は 0 を `0.0` と書くことがある。値は同じ。JSON の文から作る値（調査の記録の `Digest`）は、エンジンで違うことがある（`docs/design.md` 14章）。
-- **Windows PowerShell 5.1 は、JSON を読むのが遅い。** NVD の1ページ（2,000件）を読むのに、中央値で約17秒かかった（PowerShell 7 は約3秒）。時間の見積もりは、両方のエンジンで測る。
+- **数は、JSON に書く前に、`[decimal]` などに型をそろえる。**
+- **コマンドレットが返す文字列は、そのまま JSON に書けないことがある。** `ConvertFrom-SecureString` の結果を `ConvertTo-CWJson` に渡すと、「循環参照」で失敗した。`[string]( )` で、普通の文字列に直す。
+- **Windows PowerShell 5.1 は、JSON を読むのが遅い。** NVD の1ページ（2,000件）を読むのに、中央値で約17秒かかった。時間の見積もりは、5.1 で測る。
 - **エラーを隠さない。** 出力の捨て先への書き込み、`-ErrorAction SilentlyContinue`、空の `catch` は、R10 の検査が見つける。
 
 ## 5. NVD について測って分かったこと
@@ -91,7 +92,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealNvd.ps1 -
 - 記録は、毎時、まとめて更新される。最近は、毎時16〜20分ごろ。
 - 期間の終わり（`lastModEndDate`）が過去なら、取っている間に更新された記録は、期間から出る。`totalResults` が、途中で減る。
 - **前から読むと、読み飛ばす。** 手前の記録が期間から出ると、後ろの記録が手前にずれるため。読み飛ばした記録は、更新されていないので、次の調査にも返らない。
-- **後ろから読めば、読み飛ばさない。** ずれた記録を、もう一度読むだけで済む。収集は、後ろのページから前へ読む（`src\investigations\Nvd.ps1` の `Read-CWNvdRange`。`docs/design.md` 7.1 の「NVD のページの読み方」）。
+- **一覧が縮むだけなら、後ろから読めば、読み飛ばさない。** ずれた記録を、もう一度読むだけで済む。収集は、後ろのページから前へ読む（`src\investigations\Nvd.ps1` の `Read-CWNvdRange`。`docs/design.md` 7.1 の「NVD のページの読み方」）。
+- **期間の終わりが「今」だと、一覧は増えることもあり、後ろから読んでも取りこぼす（直していない不具合。2026-12-24 に1件）。** 更新されたばかりの記録が、遅れて見えるため。期間の終わりが30秒以上前なら、後から増えた記録は無かった。直し方は提案中（`docs/design.md` 14章、15章の実験 W）。
 - 更新の瞬間は、応答が揃っていないことがある。古い中身のまま返る記録、期間に入るはずなのに返らない記録、`totalResults` より1件少ない応答があった。30秒後には、揃っていた。
 - `resultsPerPage` は、実際に返った件数。どのページも、返る件数は、`totalResults` と `startIndex` から決まる（2,000 か、残りの件数）。
 - 120日は、1回の要求で受ける範囲の上限。120日分は、約12万件、約60ページ。
@@ -102,4 +104,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealNvd.ps1 -
 - 目的は、監視製品（RHEL 8、Amazon Linux 2023、MySQL と、設定に書いた、個別に入れたソフト）の、緊急の対応が要る脆弱性を、早く知らせること。製品を問わない通知は、しない。
 - 重大かどうかは、その製品についての、公開元の評価で決める（`docs/design.md` 5.1）。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
-- 収集が今できるのは、調査、判定、メッセージを判定の記録に書くところまで。Teams への送信、Windows 通知、定期報告、タスクの登録、画面は、まだ作っていない。
+- 収集が今できるのは、調査、判定、Teams への送信まで。Windows 通知、定期報告、タスクの登録、画面は、まだ作っていない。
+- Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。

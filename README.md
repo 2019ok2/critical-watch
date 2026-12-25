@@ -13,14 +13,22 @@
 |---|---|
 | 設定、取得元ごとの調査、判定、記録の保存 | 作った。手で動かす |
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
-| Teams への送信、定期報告、秘密の保存、タスクの登録、状態のまとめ | まだ無い |
+| Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
+| 定期報告、タスクの登録（自動で動かすこと）、状態のまとめ | まだ無い |
 | Windows 通知、画面 | まだ無い |
 
-今できるのは、実際の取得元から収集して、判定の結果と、届けるメッセージを、判定の記録に保存するところまでです。**通知は、まだどこにも届きません。**
+今できるのは、手で収集を動かして、結果を Teams に送るところまでです。**自動では動きません。**
+
+### 直していない不具合
+
+- **MySQL:** Oracle の文書を1つでも読めないと、MySQL の調査の全体が「取得できず」になります。2026-12-25 の時点で、Oracle の2026年12月の文書が正しい形ではないので、MySQL の脆弱性は判定されません。「取得元の失敗」として知らせます。
+- **個別に入れたソフト（NVD）:** 収集の間に NVD の一覧が増えると、記録を取りこぼすことがあります。RHEL 8、Amazon Linux 2023、MySQL には関わりません。
+
+どちらも、設計の14章に、直し方の案があります。
 
 ## 動かし方
 
-Windows PowerShell 5.1 か、PowerShell 7.5 以降で動きます。7.4 以前の PowerShell 7 は使いません。日付の形の文字列を、JSON から文字列のまま読めないためです。
+Windows に入っている Windows PowerShell 5.1（`powershell`）で動かします。PowerShell 7（`pwsh`）には対応しません。
 
 ### 1. 設定を書く
 
@@ -40,23 +48,35 @@ Copy-Item .\config\settings.sample.json .\config\settings.json
 書いた後に、次で確かめます。取得元にはつなぎません。書き方の詳しい決まりは、設計の 7.3 にあります。
 
 ```powershell
-pwsh -NoProfile -File .\Test-Settings.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Settings.ps1
 ```
 
-### 2. 収集する
+### 2. Teams の送り先を保存する
+
+Teams の「ワークフロー」で、チャネルに投稿する Webhook を作り、その URL を保存します。**収集を動かすのと同じ Windows のアカウントで動かします。**
 
 ```powershell
-pwsh -NoProfile -File .\Collect-CriticalWatch.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Set-CriticalWatchTeams.ps1
 ```
 
-Windows PowerShell 5.1 では、`pwsh -NoProfile` を `powershell -NoProfile -ExecutionPolicy Bypass` に替えます。
+- URL を入力すると、テストの1通を送り、受け取られたときだけ保存します。入力した文字は、画面に出ません。
+- URL は暗号化して、`%LOCALAPPDATA%\CriticalWatch\secrets\` に置きます。同じ PC の、同じアカウントだけが復号できます。URL を知っていれば誰でも投稿できるので、ほかの場所に書かないでください。
+- 保存した送り先を試すときは `-Test`、送るのをやめるときは `-Remove` を付けます。
+- 保存しなければ、Teams には送りません。収集と記録は、そのまま動きます。
 
-- 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。CISA KEV は、いつも使います。通信は HTTPS の GET だけで、秘密や PC の情報は送りません。
+### 3. 収集する
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
+```
+
+- 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。
+- Teams には、送り先を最初に保存した後の結果だけを、古い順に送ります。1通につき3回試し、送れなければ、次の収集で続きから送ります。
 - 最初の回は、その時点で当たるものを「監視の開始」の1通にまとめます。2回目からは、変わったものだけを出来事にします。
 - 取得元が前から変わっていなければ、本文を受け取りません。NVD は、前の続きだけを取ります。
-- 個別に入れたソフトがあると、最初の回は、NVD の過去120日分を取ります。開発用の PC で、PowerShell 7 は約15〜20分、Windows PowerShell 5.1 は約35分かかりました。ソフトの名前を加えた回と、ソフトの `Except` から名前を外した回も、同じです。
-- 記録は `records\` に保存します（`sites` は調査、`judgements` は判定とメッセージ、`runs` は収集、`logs` は進行ログ）。Git の管理には入りません。別の場所を使うときは、`-DataDirectory <フォルダー>` を渡します。
-- 終了コードは、0 が成功、2 が運用の問題あり（取得元の失敗、読めない記録、設定の問題など）、1 が記録を読めないか保存できないときです。
+- 個別に入れたソフトがあると、最初の回は、NVD の過去120日分を取ります。開発用の PC で、約35分かかりました。ソフトの名前を加えた回と、ソフトの `Except` から名前を外した回も、同じです。
+- 記録は `records\` に保存します（`sites` は調査、`judgements` は判定とメッセージ、`teams` は Teams に受け取られたメッセージ、`runs` は収集、`logs` は進行ログ）。Git の管理には入りません。別の場所を使うときは、`-DataDirectory <フォルダー>` を渡します。
+- 終了コードは、0 が成功、2 が運用の問題あり（取得元の失敗、読めない記録、設定の問題、Teams に送れなかったなど）、1 が記録を読めないか保存できないときです。
 - 同時に2つ動かさないでください。同じ出来事が2回確定することがあります。
 
 ## ファイル
@@ -66,6 +86,7 @@ Windows PowerShell 5.1 では、`pwsh -NoProfile` を `powershell -NoProfile -Ex
 | ファイル | 役割 |
 |---|---|
 | `Collect-CriticalWatch.ps1` | 収集の入口。1回の収集をして、終了コードを返す |
+| `Set-CriticalWatchTeams.ps1` | Teams の Webhook の URL の保存、テスト、取りやめ |
 | `Test-Settings.ps1` | 設定ファイルが通るかと、通らない場所と理由を出す |
 | `Test-CriticalWatch.ps1` | オフラインの全テストの入口 |
 | `config\settings.sample.json` | 設定の見本 |
@@ -88,7 +109,9 @@ Windows PowerShell 5.1 では、`pwsh -NoProfile` を `powershell -NoProfile -Ex
 | `src\Investigate.ps1` | 取得元ごとの調査の共通の部分。調査の記録の保存 |
 | `src\Judge.ps1` | 判定と出来事。ファイルにも通信にも触れない |
 | `src\Messages.ps1` | Teams のカードと Windows 通知の文面 |
-| `src\Collect.ps1` | 1回の収集の流れ。調査、判定、記録の保存 |
+| `src\Secrets.ps1` | 秘密（Teams の Webhook の URL）の、暗号化した保存と読み取り |
+| `src\Teams.ps1` | Teams への送信、送り直し、受け取られた記録 |
+| `src\Collect.ps1` | 1回の収集の流れ。調査、判定、送信、記録の保存 |
 | `src\investigations\Nvd.ps1` | NVD の調査。後ろのページから前へ読む |
 | `src\investigations\CisaKev.ps1` | CISA KEV の調査 |
 | `src\investigations\Alas.ps1` | Amazon Linux 2023 の調査 |
@@ -106,6 +129,7 @@ Windows PowerShell 5.1 では、`pwsh -NoProfile` を `powershell -NoProfile -Ex
 | ファイル | 役割 |
 |---|---|
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
 | `tests\SourceRules.ps1` | 規則（R1、R4、R10）を、ソースの構文から確かめる検査 |
 | `tests\Assert.ps1` | 確かめの関数と、別のプロセスを動かす補助 |
 | `tests\SourceTests.ps1` | 読み取りと判定のテストが共通に使う補助 |
@@ -134,13 +158,14 @@ Windows PowerShell 5.1 では、`pwsh -NoProfile` を `powershell -NoProfile -Ex
 動作は、実際の取得元から新しく取ったデータで確かめます。
 
 ```powershell
-pwsh -NoProfile -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 10
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealTeams.ps1 -Online
 ```
 
 手で作ったデータや、偽の取得元を使うオフラインのテストも残っています。どうするかは、決めていません（設計の14章）。`Test-Collect.ps1` が失敗するので、次の全テストは、今は最後まで通りません。
 
 ```powershell
-pwsh -NoProfile -File .\Test-CriticalWatch.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-CriticalWatch.ps1
 ```
 
 ## 書き方の決まり

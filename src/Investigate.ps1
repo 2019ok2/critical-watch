@@ -159,8 +159,7 @@ function Get-CWSortedRecords {
 function Get-CWSiteDigest {
     # 読んだ観測（観測、読めない記録、影響なしだけの CVE の ID）の内容を見分ける値（SHA-256）。
     # 保存するのと同じ形の JSON から作る。Records は、キーの順に並べたものを渡す。行の並びや
-    # 書き方が変われば、違う値になる。同じと言い切れないときは、書く側に倒す（7.1）。JSON の
-    # 書き方は、2つの PowerShell で少し違うので、エンジンを変えた後の最初の調査は、観測を書く。
+    # 書き方が変われば、違う値になる。同じと言い切れないときは、書く側に倒す（7.1）。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records, [AllowEmptyCollection()][object[]]$Unread = @(), [AllowEmptyCollection()][string[]]$Cleared = @())
     $text = ConvertTo-CWJson ([ordered]@{ Records = $Records; Unread = $Unread; Cleared = $Cleared })
     $sha = [Security.Cryptography.SHA256]::Create()

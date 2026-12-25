@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 # 保存（docs/design.md 4.2、R1、R5）: 新しいファイルを作るだけにすること、書き手を待ち、
-# 他のプログラムを妨げない読み取り、進行ログ、ID、両方のエンジンで同じに読める JSON。
+# 他のプログラムを妨げない読み取り、進行ログ、ID、JSON の読み書き。
 # ファイルを開き続ける他のプログラムは、実際のプロセスで動かす。
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
@@ -73,7 +73,7 @@ Assert-CWEqual '{"locked":true}' (Read-CWText -Path $scannedFile) '読み取り�
 Assert-CWTrue ($watch.ElapsedMilliseconds -ge 300) '読み取りが待った。'
 Stop-CWHolder $holder
 
-# JSON は、両方のエンジンで同じに読める。
+# JSON の読み書き。
 $value = ConvertFrom-CWJson -Text '{"t":"2026-12-09T03:00:00Z","n":9.8,"i":3,"a":[1,"x"],"o":{"k":true},"Key":"upper"}'
 Assert-CWTrue ($value -is [Collections.IDictionary]) 'オブジェクトは辞書になる。'
 Assert-CWTrue ($value['t'] -is [string]) '日付の形の文字列は、文字列のまま。'
