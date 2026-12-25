@@ -1,8 +1,10 @@
 ﻿# NVD の調査（docs/design.md 7.1 の「個別に入れたソフト」）: 前の続きの位置より後に変更された CVE を
 # 取り、設定の個別に入れたソフト（Software）の名前に当たったものだけを、調査の記録に書く。
 # 設定にソフトの名前が加わった回（初めての回を含む）と、ソフトの Except から名前が外れた回は、
-# 続きの位置ではなく、調査を始めた時刻の120日前から取る。NVD の記録は変更分だけを持ち、判定は、
+# 続きの位置ではなく、期間の終わりの120日前から取る。NVD の記録は変更分だけを持ち、判定は、
 # 残さなかった記録を、前の記録までさかのぼって読み直さないため。
+# 期間の終わりは、調査を始めた時刻の5分前。更新されたばかりの記録は、NVD の応答に遅れて現れ、
+# 取っている間に、一覧の途中に加わるため（7.1 の「NVD のページの読み方」）。
 # 続きの位置を進めるのは、最後まで取れ、読めない記録が無かった回だけ。取得できなかった調査と、
 # 読めない記録があった調査では、続きの位置と、使ったソフトの名前（Targets）を、前の記録のままに
 # する。次の調査が、同じ範囲を取り直す。
@@ -11,15 +13,18 @@
 # 前から読むと、ずれた分を読み飛ばす。後ろから読めば、同じ記録をもう一度読むだけで済む。
 # 応答の読み方は、src/sources/Nvd.ps1 にある。src/Investigate.ps1、src/Names.ps1 と、それが要る。
 
-# 要求の間に空ける秒数（API キーが無いときの制限は、30秒に5回）と、1回の範囲の上限の日数。
+# 応答を受け取り終えてから、次の要求までに空ける秒数（API キーが無いときの制限は、30秒に5回）、
+# 1回の範囲の上限の日数、期間の終わりを、調査を始めた時刻の何分前にするか。
 $script:CWNvdWaitSeconds = 6.5
 $script:CWNvdWindowDays = 120
+$script:CWNvdLagMinutes = 5
 
 function Read-CWNvdRange {
     # Start から End までに変更された CVE のうち、Names に当たるもの。120日を超える範囲は分ける。
     # 範囲ごとに、まず先頭のページを取って、総件数（totalResults）を知る。1ページに収まらなければ、
     # いちばん後ろのページから前へ読み、最後に、先頭のページをもう一度取る。総件数が途中で
-    # 変わっても、失敗にしない。返った件数が、総件数と位置に合わないページは、失敗にする。
+    # 減っても、失敗にしない。増えたら、失敗にする。加わった記録に押し出された記録を、取りこぼす
+    # ため。返った件数が、総件数と位置に合わないページは、失敗にする。
     # 返すもの: @{ Total = 範囲にあった CVE の数（最後に読んだページの総件数）; Records; Unread }。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
@@ -30,21 +35,30 @@ function Read-CWNvdRange {
     # 読めない記録。同じ記録が2回返っても、1件として数える（ID と理由で見分ける）。
     $unread = [ordered]@{}
     $from = $Start
-    $requested = $false
+    # 前の応答を受け取り終えた時刻。
+    $received = $null
     $all = 0
     while ($from -lt $End) {
         $to = $End
         if (($End - $from).TotalDays -gt $script:CWNvdWindowDays) { $to = $from.AddDays($script:CWNvdWindowDays) }
         # index は、要求する位置。upper は、そこから後ろを読み終えた位置（先頭のページを取るまでは $null）。
+        # before は、前の応答の総件数。
         $index = 0
         $upper = $null
+        $before = $null
         while ($true) {
-            if ($requested) { & $Context.Wait $script:CWNvdWaitSeconds }
-            $requested = $true
+            if ($null -ne $received) {
+                # ページを読むのにかかった時間も、空けた時間に含める。
+                $left = $script:CWNvdWaitSeconds - ((& $Context.Clock) - $received).TotalSeconds
+                if ($left -gt 0) { & $Context.Wait ([Math]::Min($left, $script:CWNvdWaitSeconds)) }
+            }
             $response = Get-CWSiteResponse -Context $Context -Plan $plan -Url (Get-CWNvdUrl -Start $from -End $to -StartIndex $index)
+            $received = & $Context.Clock
             $page = ConvertFrom-CWNvdPage -Text $response.Text -Names $Names
             if ($page.Start -ne $index) { throw ('NVD が、' + $index + ' 件目からのページとして、' + $page.Start + ' 件目からのページを返しました。') }
             $total = $page.Total
+            if ($null -ne $before -and $total -gt $before) { throw ('NVD の総件数が、取っている間に、' + $before + ' 件から ' + $total + ' 件に増えました。読み飛ばした記録があるかもしれません。') }
+            $before = $total
             # 返る件数は、総件数と位置から決まる（1ページ分か、残りの件数。一覧が縮んで、位置より
             # 後ろに記録が無ければ、0）。合わないページには、返らなかった記録がある。
             $expected = [Math]::Min($script:CWNvdPageSize, [Math]::Max(0, $total - $index))
@@ -101,7 +115,7 @@ function Invoke-CWNvdInvestigation {
             }
         }
         $full = -not $usable -or $fresh.Count -gt 0
-        $end = $started
+        $end = $started.AddMinutes(-$script:CWNvdLagMinutes)
         if ($full) {
             $start = $end.AddDays(-$script:CWNvdWindowDays)
             $range = '過去' + $script:CWNvdWindowDays + '日（' + (Format-CWShownTime -Time (Format-CWTimeText $start) -Zone $Context.Zone -Format 'yyyy-MM-dd') + ' から）の変更'
@@ -122,7 +136,7 @@ function Invoke-CWNvdInvestigation {
         $summary = $range + ' ' + (Format-CWCount $read.Total) + ' 件のうち、名前に当たった ' + (Format-CWCount $records.Count) + ' 件を記録'
         if ($unread.Count -eq 0) {
             $record['Result'] = 'Complete'
-            # 時計が戻って、範囲が空だった回は、位置を戻さない。
+            # 時計が戻るか、前の調査のすぐ後に動かして、範囲が空だった回は、位置を戻さない。
             $record['Position'] = $record['Start']
             if ($end -gt $start) { $record['Position'] = $record['End'] }
             $targets = [Collections.Generic.List[object]]::new()
