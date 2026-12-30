@@ -174,15 +174,16 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
    ```
 
 2. 今のフォルダーにできた2つのファイルを、そのまま、この PC の `output\サーバーの一覧\` に写します。`<サーバーの名前>.txt` は、上の1のコマンドと同じ形なので、`New-InstalledList.ps1` にそのまま使えます。上の1を、別に動かす必要はありません。
-3. `<サーバーの名前>.software.tsv` を見ます。最後の行が `# end` で始まらなければ、途中で切れているので、取り直します。使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
+3. `<サーバーの名前>.software.tsv` を見ます。最後の行が `# end` で始まらなければ、途中で切れているので、取り直します。`unread` の行があれば、そこは調べられていません（終了コード 2）。理由を直して動かし直すか、人が別に確かめます。使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
 
    | 種類 | 中身 |
    |---|---|
    | `rpm-other` | OS の配布元でない RPM |
    | `running`、`service` | RPM のものでない、動いているプログラムとサービス |
    | `path` | `/opt`、`/usr/local`、`/srv` の中身 |
-   | `java`、`python`、`npm` | Java、Python、npm の部品 |
+   | `java`、`python`、`npm` | Java、Python、npm の部品。ソフトの中に入っている部品も、すべて出る。数百行になることがある |
    | `container` | コンテナーのイメージ。中身は見ない |
+   | `unread` | 調べられなかった所。読めないフォルダー、ネットワークの先のフォルダー、イメージの一覧を読めなかった `docker` か `podman` |
 
 4. 設定が通るかを確かめます。
 

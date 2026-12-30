@@ -248,7 +248,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 
 1. サーバーごとに1回、`sudo bash Get-ServerSoftware.sh` を動かします。読むだけで、サーバーは変えません。
 2. できた2つのファイル（`<サーバーの名前>.txt` と `<サーバーの名前>.software.tsv`）を、この PC の `output\サーバーの一覧\` に写します。
-3. `.software.tsv` を見て、使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
+3. `.software.tsv` を見ます。`unread` の行は、調べられなかった所です。人が別に確かめます。使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
 4. `powershell -NoProfile -File .\Test-Settings.ps1` で、設定が通ることを確かめます。
 5. 次の収集で届く「監視の開始」で、ソフトごとの、当たった件数と製品名を見ます。0件のソフトと、知らない製品名が混じるソフトは、書いた名前を見直します。
 
