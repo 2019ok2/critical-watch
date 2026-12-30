@@ -14,3 +14,6 @@ foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:CWSourceFolder 
 . (Join-Path $script:CWSourceFolder 'Secrets.ps1')
 . (Join-Path $script:CWSourceFolder 'Teams.ps1')
 . (Join-Path $script:CWSourceFolder 'Collect.ps1')
+. (Join-Path $script:CWSourceFolder 'Schedule.ps1')
+. (Join-Path $script:CWSourceFolder 'Monitor.ps1')
+. (Join-Path $script:CWSourceFolder 'WindowsNotification.ps1')

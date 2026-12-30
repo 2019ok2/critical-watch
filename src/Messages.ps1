@@ -28,7 +28,7 @@ $script:CWReasonLabels = @{
 $script:CWProblemLabels = @{
     SourceFailed = '取得元の失敗'; SourceWarning = '取得元の警告'; SourceUnread = '読めない記録'; UnreadableFile = '読めないファイル'
     SettingsProblem = '設定の問題'; SecretUnreadable = '秘密を復号できない'; CollectionStopped = '収集の中断'
-    TeamsFailed = 'Teams への送信の失敗'; CollectionNotStarted = '収集の止まり'; TeamsUnsent = 'Teams に送れていないメッセージ'
+    TeamsFailed = 'Teams への送信の失敗'; CollectionNotStarted = '収集の止まり'
 }
 # 収集タスクが見つけ、Teams にも知らせる問題。ほかの問題は Windows 通知だけ（5.8）。
 $script:CWTeamsProblemTypes = @('SourceFailed', 'SourceWarning', 'SourceUnread', 'UnreadableFile', 'SettingsProblem', 'SecretUnreadable', 'CollectionStopped')
@@ -510,8 +510,7 @@ function Get-CWProblemSubject {
 function New-CWProblemMessage {
     # 運用の問題の発生か復旧（5.6）。Teams に知らせるものだけ（5.8）。
     # Problem: @{ Id; RunId; State = Raised か Resolved; Type; Subject; Since; Until; Detail }。
-    # 取得元の失敗には Next（次の収集の予定の時刻。読めなければ無い）、設定の問題には Continues
-    # （前に通った設定で続けているか）が付く。Collection は、収集の実行ID（フッターの時刻）。
+    # 設定の問題には、Continues（前に通った設定で続けているか）が付く。Collection は、収集の実行ID（フッターの時刻）。
     param([Parameter(Mandatory = $true)]$Problem, [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $type = [string]$Problem['Type']
     if ($script:CWTeamsProblemTypes -cnotcontains $type) { throw ('Teams には ' + $type + ' を知らせません（docs/design.md 5.8）。') }
@@ -530,13 +529,7 @@ function New-CWProblemMessage {
             'SourceUnread' { $body.Add((New-CWCardLine -Text ('読めた記録は判定に使った。読めない記録が重大かどうかは分からない。' + $subject + ' の原典で確かめる'))) }
             'SourceFailed' {
                 $body.Add((New-CWCardLine -Text ('この間、' + $subject + ' の範囲は確かめていない。0件という意味ではない')))
-                if ($Problem['Next']) {
-                    $next = ConvertTo-CWShownTime -Time $Problem['Next'] -Zone $Zone
-                    $format = 'MM/dd HH:mm'
-                    if ($next.Date -eq (ConvertTo-CWShownTime -Time $Collection -Zone $Zone).Date) { $format = 'HH:mm' }
-                    $body.Add((New-CWCardLine -Text ('次の収集（' + $next.ToString($format, $script:CWShownInvariant) + ' の予定）で、もう一度取る')))
-                }
-                else { $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る')) }
+                $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
             }
             'SettingsProblem' {
                 if ($Problem['Continues']) { $body.Add((New-CWCardLine -Text '前に通った設定で、収集を続けている。設定ファイルを直すと、次の収集から効く')) }
@@ -563,20 +556,17 @@ function New-CWProblemMessage {
 
 function New-CWReportMessage {
     # 定期報告（5.7、5.8）。Report:
-    # Id; RunId（報告を作った収集）; Scheduled; PreviousScheduled（最初の報告の前は $null）;
-    # FinishedAt; Late（予定の回より後の回が作った）; Runs;
+    # Id; RunId（報告を作った収集）; Previous（前の報告を作った判定。最初の報告では、最初の判定）;
+    # FinishedAt; Runs（前の報告から後の、収集の回数）;
     # Sources: @{ Source; LastSuccess; FailedSince（最後の取得が成功なら $null）; FileTime（Red Hat のファイルの時点）};
     # EventReasons: 前の報告から後の各出来事の、最初の理由;
-    # Unreviewed（件数）; Counts: @{ Products; Software }（監視製品の数）;
+    # Counts: @{ Products; Software }（監視製品の数）;
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
-    $scheduled = ConvertTo-CWShownTime -Time $Report.Scheduled -Zone $Zone
+    $today = ConvertTo-CWShownTime -Time $Report.RunId -Zone $Zone
     $body = [Collections.Generic.List[object]]::new()
-    $headline = '定期報告  ' + $scheduled.ToString('yyyy-MM-dd', $script:CWShownInvariant) + '（' + $script:CWWeekdayLabels[[int]$scheduled.DayOfWeek] + '）' + $scheduled.ToString('HH:mm', $script:CWShownInvariant) + ' の予定'
+    $headline = '定期報告  ' + $today.ToString('yyyy-MM-dd', $script:CWShownInvariant) + '（' + $script:CWWeekdayLabels[[int]$today.DayOfWeek] + '）'
     $body.Add((New-CWCardLine -Text $headline -Bold -Size 'Large'))
-    if ($Report.Late) {
-        $body.Add((New-CWCardLine -Text ($scheduled.ToString('HH:mm', $script:CWShownInvariant) + ' の予定の収集が無く、' + (Format-CWShownTime -Time $Report.RunId -Zone $Zone -Format 'HH:mm') + ' の収集で作った')))
-    }
     $sources = Get-CWItems $Report.Sources
     $failed = [Collections.Generic.List[object]]::new()
     foreach ($entry in $sources) { if ($entry['FailedSince']) { $failed.Add($entry) } }
@@ -588,9 +578,7 @@ function New-CWReportMessage {
         $summary = ($sources.Count - $failed.Count).ToString() + 'つの取得元を確かめた。確かめた範囲で更新は' + $reasons.Count + '件。' + ($names.ToArray() -join '、') + ' は取得できず'
     }
     $body.Add((New-CWCardLine -Text $summary))
-    $from = '監視の開始から'
-    if ($Report.PreviousScheduled) { $from = (Format-CWShownTime -Time $Report.PreviousScheduled -Zone $Zone) + ' の報告から' }
-    $body.Add((New-CWCardLine -Text ('期間: ' + $from + '。収集 ' + $Report.Runs + '回。確認を終えた時刻 ' + (Format-CWShownTime -Time $Report.FinishedAt -Zone $Zone))))
+    $body.Add((New-CWCardLine -Text ('期間: ' + (Format-CWShownTime -Time $Report.Previous -Zone $Zone) + ' から。収集 ' + $Report.Runs + '回。確認を終えた時刻 ' + (Format-CWShownTime -Time $Report.FinishedAt -Zone $Zone))))
     $counts = [Collections.Generic.List[string]]::new()
     foreach ($name in $script:CWReasonOrder) {
         $count = 0
@@ -599,12 +587,12 @@ function New-CWReportMessage {
     }
     $eventsText = '出来事: ' + $reasons.Count + '件'
     if ($counts.Count -gt 0) { $eventsText += '（' + ($counts.ToArray() -join '、') + '）' }
-    $body.Add((New-CWCardLine -Text ($eventsText + '。未確認 ' + $Report.Unreviewed + '件')))
+    $body.Add((New-CWCardLine -Text $eventsText))
     $shownTime = {
         param($Time)
         $local = ConvertTo-CWShownTime -Time $Time -Zone $Zone
         $format = 'MM-dd HH:mm'
-        if ($local.Date -eq $scheduled.Date) { $format = 'HH:mm' }
+        if ($local.Date -eq $today.Date) { $format = 'HH:mm' }
         return $local.ToString($format, $script:CWShownInvariant)
     }
     $times = [Collections.Generic.List[string]]::new()
@@ -704,15 +692,20 @@ function New-CWProblemToast {
     if ([string]$Problem['State'] -cne 'Raised') { $state = '復旧' }
     $title = 'Critical Watch: ' + $state + ' ' + $script:CWProblemLabels[$type]
     if ($type -ceq 'CollectionNotStarted') {
-        $first = (Format-CWShownTime -Time $Problem['Subject'] -Zone $Zone -Format 'HH:mm') + ' の予定の収集が始まっていない'
-        if ($state -ceq '復旧') { $first = (Format-CWShownTime -Time $Problem['Subject'] -Zone $Zone -Format 'HH:mm') + ' の予定の後に収集が始まった' }
+        # 何が起きているかは、監視が決めた文（5.6）。
+        $first = [string]$Problem['Detail']
+        if ($state -ceq '復旧') { $first = '予定の後の収集が、最後まで進んだ' }
+    }
+    elseif ($type -ceq 'TeamsFailed') {
+        $first = Get-CWShortText -Text $Problem['Detail'] -Length $script:CWToastDetailLength
+        if ($state -ceq '復旧') { $first = '残っているメッセージは無い' }
     }
     else {
         $first = Get-CWProblemSubject $Problem
         if ($Problem['Detail'] -and $state -ceq '発生') { $first += ': ' + (Get-CWShortText -Text $Problem['Detail'] -Length $script:CWToastDetailLength) }
     }
-    # 始まらなかった収集には、それ自身の開始の時刻が無い。時刻は、監視タスクが見つけた時刻にする。
-    if ($state -ceq '発生' -and $type -ceq 'CollectionNotStarted') { $second = (Format-CWShownTime -Time $Problem['Since'] -Zone $Zone) + ' に確認' }
+    # 監視タスクが見つける問題の時刻は、起きた時刻ではなく、見つけた時刻。
+    if ($state -ceq '発生' -and @('CollectionNotStarted', 'TeamsFailed') -ccontains $type) { $second = (Format-CWShownTime -Time $Problem['Since'] -Zone $Zone) + ' に確認' }
     elseif ($state -ceq '発生') { $second = (Format-CWShownTime -Time $Problem['Since'] -Zone $Zone) + ' から' }
     else { $second = (Format-CWShownTime -Time $Problem['Until'] -Zone $Zone) + ' に直った' }
     return [ordered]@{ Title = $title; Lines = @($first, $second) }

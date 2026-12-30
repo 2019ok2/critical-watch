@@ -7,7 +7,7 @@
 # 何を取るか、どこから取るか、最後まで取れたかは、それぞれの調査が決める。ここは、判定が使う
 # 調査の記録を選び（7.1）、判定し直す要があるかを決め（8章）、運用の問題（5.6）と、届ける
 # メッセージ（5.7）を作る。Teams に送るのは、判定の記録に保存した後のメッセージだけ。
-# 通信、時計、待ち時間は、呼び出し側が渡せる。テストは、偽の取得元と固定した時計で動かす（R8）。
+# 通信、時計、待ち時間は、呼び出し側が渡せる。テストは、実際の取得元からの応答を控え、時計だけを進めて動かす（11章）。
 # 要る部品: src/Store.ps1、Names.ps1、Settings.ps1、Judge.ps1、Messages.ps1、Http.ps1、
 # Observations.ps1、Investigate.ps1、Secrets.ps1、Teams.ps1 と、src/sources/、src/investigations/ のすべて。
 
@@ -240,6 +240,53 @@ function Get-CWStateChange {
     return [ordered]@{ Changed = $changed; Seen = $seen; SeenRows = $seenRows }
 }
 
+function Assert-CWNoRunningCollection {
+    # 前の収集がまだ動いていれば、例外を投げる（4.1）。動いている収集は、進行ログを、書き込み用に
+    # 開いたままにしている。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory)
+    $folder = Join-Path $DataDirectory 'logs'
+    $logs = Get-CWStoredIds -Folder $folder -Extension '.log' -Pattern $script:CWRunIdPattern
+    if ($logs.Length -eq 0) { return }
+    $id = $logs[$logs.Length - 1]
+    if (Test-CWFileInUse -Path (Join-Path $folder ($id + '.log'))) { throw ('前の収集が、まだ動いています（' + $id + '）。この収集は、何もせずに終わります。') }
+}
+
+function Get-CWReport {
+    # 定期報告の内容（5.7）。Previous = 前の判定の記録の Report。Events = その回の出来事。
+    # Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)]$Previous, [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][string]$Day,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Events, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Problems,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Sources, [Parameter(Mandatory = $true)]$Completed,
+        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
+    )
+    $from = [string]$Previous['Judgement']
+    $reasons = [Collections.Generic.List[string]]::new()
+    foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'judgements') -Extension '.json' -Pattern $script:CWRunIdPattern)) {
+        if ([string]::CompareOrdinal($id, $from) -le 0) { continue }
+        $read = Read-CWJsonFile -Path (Join-Path $DataDirectory ('judgements\' + $id + '.json'))
+        if (-not (Test-CWJudgementRecord -Read $read -Id $id)) { continue }
+        foreach ($event in (Get-CWItems $read.Value['Events'])) { $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']) }
+    }
+    foreach ($event in $Events) { $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']) }
+    # この収集の記録は、まだ無いので、1つ加える。
+    $runs = 1
+    foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'runs') -Extension '.json' -Pattern $script:CWRunIdPattern)) { if ([string]::CompareOrdinal($id, $from) -gt 0) { $runs++ } }
+    $list = [Collections.Generic.List[object]]::new()
+    foreach ($name in $Sources) {
+        $entry = [ordered]@{ Source = $name; LastSuccess = $null; FailedSince = $null; FileTime = $null }
+        if (Test-CWKey $Completed $name) { $entry['LastSuccess'] = [string]$Completed[$name] }
+        if ($name -ceq 'RedHat') { $entry['FileTime'] = $FileTime }
+        foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceFailed' -and [string]$problem['Subject'] -ceq $name) { $entry['FailedSince'] = [string]$problem['Since'] } }
+        $list.Add($entry)
+    }
+    return [ordered]@{
+        Id = 'report_' + $Day; RunId = $RunId; Previous = $from; FinishedAt = (Format-CWTimeText $Finished); Runs = $runs; Sources = $list.ToArray()
+        EventReasons = $reasons.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
+        Problems = $Problems; OldestUnsent = $OldestUnsent
+    }
+}
+
 function Get-CWStoppedRuns {
     # 進行ログだけがあって、収集の記録が無い回。途中で止まった収集。最後に確定した収集より後の
     # ものだけを返す。それより前のものは、前の収集が知らせ済み（7.2）。
@@ -429,6 +476,7 @@ function Invoke-CWCollection {
         [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local,
         [switch]$Echo
     )
+    Assert-CWNoRunningCollection -DataDirectory $DataDirectory
     $startedAt = & $Clock
     $runId = New-CWRunId -DataDirectory $DataDirectory -NowUtc $startedAt
     $context = [ordered]@{
@@ -673,6 +721,28 @@ function Invoke-CWCollection {
             $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
         }
 
+        # 定期報告（5.7）。日付が変わった、最初の収集が作る。取得元を1つだけ渡した収集と、通った設定が
+        # 無い収集は、作らない。いちばん最初の収集は、起点の日付だけを書く。
+        $day = [TimeZoneInfo]::ConvertTime($startedAt, $Zone).ToString('yyyyMMdd', $script:CWInvariant)
+        $reported = $null
+        if ($null -ne $latest -and (Test-CWKey $latest 'Report')) { $reported = $latest['Report'] }
+        if (-not $Source -and $null -ne $settings) {
+            if ($null -ne $reported -and [string]::CompareOrdinal($day, [string]$reported['Day']) -gt 0) {
+                $oldest = $null
+                if ($null -ne $webhook -and $webhook.Value) {
+                    $unsent = Get-CWUnsentMessages -DataDirectory $DataDirectory -Receipt $receipt.Value -First $webhook.First
+                    if ($unsent.Messages.Length -gt 0) { $oldest = [ordered]@{ Id = $unsent.Messages[0].Id; RunId = $unsent.Messages[0].Judgement } }
+                }
+                $fileTime = $null
+                if ($resolved.Contains('RedHat') -and $null -ne $resolved['RedHat'].Newest -and (Test-CWKey $resolved['RedHat'].Newest 'Updated')) { $fileTime = $resolved['RedHat'].Newest['Updated'] }
+                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Finished (& $Clock)
+                $message = New-CWReportMessage -Report $report -Zone $Zone
+                $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
+                $reported = $null
+            }
+            if ($null -eq $reported) { $reported = [ordered]@{ Day = $day; Judgement = $judgementId } }
+        }
+
         # 判定の記録（7.2）。脆弱性の判定を行わなかった回も、保存する。ここで、出来事と、メッセージの
         # 内容が確定する。通った設定が無い回は、前の判定の Inputs、Completed、Since を、そのまま写す。
         $settingsData = $null
@@ -686,7 +756,7 @@ function Invoke-CWCollection {
             RunId = $judgementId; Started = (Format-CWTimeText $judgedAt); Finished = (Format-CWTimeText (& $Clock)); Collection = $runId
             Settings = $settingsData; Inputs = $inputIds; Completed = $completed; Targets = $targets.ToArray(); Since = $since
             Changed = $change.Changed; Seen = $change.Seen; SeenRows = $change.SeenRows
-            Events = $events; Start = $start; Warnings = $warnings
+            Events = $events; Start = $start; Warnings = $warnings; Report = $reported
             Problems = $problems.Active; ProblemEvents = $problems.Events; Messages = $messages.ToArray()
         }
         Write-CWNewFile -Path (Join-Path (Join-Path $DataDirectory 'judgements') ($judgementId + '.json')) -Text (ConvertTo-CWJson $record)

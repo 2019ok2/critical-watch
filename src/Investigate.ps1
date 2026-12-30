@@ -6,7 +6,7 @@
 # 調査の結果（記録の Result）:
 #   Complete 最後まで読めた          Same    変わっていない（観測は書かない）
 #   Partial  一部を読めず            Failed  取得できず          Unused  使わない
-# 通信、時計、待ち時間は、Context で受け取る。テストは、偽の取得元と固定した時計で動かす。
+# 通信、時計、待ち時間は、Context で受け取る。テストは、実際の取得元からの応答を控え、時計だけを進めて動かす（11章）。
 # Context: @{ DataDirectory; Collection = 収集の実行ID; Fetch; Clock; Wait; Zone; Echo; Log; LastId }。
 #   Fetch は、要求 @{ Url; LimitSeconds; KeepGzip; IfModifiedSince; IfNoneMatch } を受け取り、
 #   応答 @{ Status; Text か Bytes; LastModified; ETag } を返す（src/Http.ps1 の Invoke-CWHttpGet と同じ）。

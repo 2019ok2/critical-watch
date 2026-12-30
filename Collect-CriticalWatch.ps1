@@ -1,10 +1,10 @@
 ﻿#Requires -Version 5.1
 # 収集の入口（docs/design.md 8章）。1回の収集をする。設定ファイルを読み、取得元ごとの調査と、判定を
 # 順に行い、調査の記録、判定の記録、収集の記録を、新しいファイルとして保存する。
-# タスクの登録を作るまでは、人が手で動かす。同時に2つ動かさない（8章）。
+# 人が登録したタスク（README）か、人が手で動かす。前の収集がまだ動いていれば、何もせずに終わる（4.1）。
 # Set-CriticalWatchTeams.ps1 で Webhook の URL を保存してあれば、メッセージを Teams に送る。
 # 終了コード（9章）: 0 は成功、2 は運用の問題が続いているか、Teams に送れなかった、1 は判定に要る記録を読めないか、記録を
-# 保存できない。
+# 保存できないか、前の収集がまだ動いている。
 param(
     # データのフォルダー。既定は、クローンの中の records\（7.2）。
     [string]$DataDirectory = (Join-Path $PSScriptRoot 'records'),
@@ -20,7 +20,7 @@ Set-StrictMode -Version 2.0
 $folder = [IO.Path]::GetFullPath($DataDirectory)
 try { $result = Invoke-CWCollection -DataDirectory $folder -SettingsPath ([IO.Path]::GetFullPath($SettingsPath)) -Source $Source -SecretDirectory (Get-CWSecretFolder) -Echo }
 catch {
-    # 理由は、進行ログ（logs\<実行ID>.log）にも残っている。
+    # 理由は、進行ログ（logs\<実行ID>.log）にも残っている（前の収集が動いていたときを除く）。
     [Console]::Error.WriteLine('収集を終えられませんでした: ' + $_.Exception.Message)
     exit 1
 }

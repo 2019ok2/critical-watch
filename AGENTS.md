@@ -25,6 +25,9 @@
 - **まとめて取れる取得元を、先に探す。** 1件ずつの照会と、そのための上限や順番を設計する前に、一括のファイルや一覧を探す。
 - **いつも新しく入れる。** 前の版からの移行、引き継ぎ、互換のためのコードは書かない。
 - **データのファイルは、新しく作るだけ。** 動いている間に、削除、置き換え、名前の変更をしない（`docs/design.md` 4.2）。
+- **ウイルス対策ソフトに疑われる動きをしない（2026-12-31 の指示）。** スクリプトで、タスクを登録、変更、削除、起動しない。窓を隠して動かさない（`conhost.exe --headless`、`-WindowStyle Hidden`）。`-ExecutionPolicy Bypass` を付けない。レジストリに書かない。試しに1回だけ動かすのも、しない。タスクの登録は、人が画面で行う（`docs/design.md` 4.1、README）。
+- **対策ソフトに止められたら、そこで止まって、すぐに知らせる。** 原因が分からないまま、形を変えて動かし直さない。シェルの起動の失敗（`EUNKNOWN`、`uv_spawn`）も、止められた印のことがある。除外の設定を求めない。
+- **今の版（main）や、今のコードと同じだから正しい、と決めない（2026-12-31 の指示）。** 理屈と、公式の資料と、測った結果で確かめる。main の `VALIDATION.md` には、「未確認」と書かれた項目がある。
 - **コミットとプッシュは、頼まれたときだけ。** `main` ではないブランチ（`rebuild`）で行う。`output/`、秘密（Teams の Webhook の URL）、`environment-report.json` は、コミットしない。
 
 ## 2. 文字と書式
@@ -39,7 +42,7 @@
 ### 動かし方
 
 ```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File Test-CriticalWatch.ps1
+powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 ```
 
 `Test-CriticalWatch.ps1` は、ルート、`src`、`tests` のすべての `.ps1` の構文と R10 を確かめてから、`tests\Test-*.ps1` を、引数なしで、名前の順にすべて動かします。そのため、`tests` に置く `Test-*.ps1` は、引数なしで動いたときに、実際の取得元へつなぎません。
@@ -50,15 +53,16 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File Test-CriticalWatch.ps1
 
 依頼者の指示（2026-12-16）: **テストは、実際の取得元から新しく取ったデータで行う。** 偽の取得元や、手で作ったデータを使うテストは、新しく書かず、動かして合格の根拠にもしません。
 
-- 今ある、偽の取得元を使うテスト（`tests\FakeSources.ps1`、`tests\Test-Collect.ps1` など）を、残すか外すかは、依頼者がまだ決めていません（`docs/design.md` 14章）。勝手に消さず、勝手に直しません。
+- 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
 
 ```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealOracle.ps1 -Online
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealTeams.ps1 -Online
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealInstalledList.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
+powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealInstalledList.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 ```
 
 `tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
@@ -68,6 +72,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealInstalled
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
 `tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、本物の `rpm` で、設計書 7.4 のコマンドを、設計書から取り出して動かします。一覧を、`dnf` で別に数えたものと比べます。約5分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
+
+`tests\Test-RealMonitor.ps1` は、実際の CISA KEV、Amazon Linux 2023、NVD から取ったデータで、定期報告、収集の止まり、Windows 通知の内容、二重に動かさないこと、NVD の間隔を確かめます。時計だけを進めて渡します。タスクの登録と、本物の Windows 通知の表示はしません。Teams の代わりに、つながらない送り先を使います。`-Part Monitor` と `-Part Nvd` に分けて、同時に動かせます。
 
 実際のデータで確かめるときの手順は、次のとおりです。
 
@@ -91,6 +97,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealInstalled
 - **BOM の無い `.ps1` は、手元の試しのスクリプトでも動かない。** 日本語があると、構文の誤りになる。
 - **画面に出す文に「〜」を使わない。** 5.1 の画面の文字コード（CP932）で、`?` になる。
 - **すべての記録を判定に通すと遅い。** 約2万件で100秒かかる。`Test-CWMayBeKept` で、当たり得ないものを先に外す。
+- **最上位では、`$script:名前` と `$名前` は同じ変数。** 控えておく変数と、結果を受ける変数に、同じ名前を付けると、上書きされる。
 - **エラーを隠さない。** 出力の捨て先への書き込み、`-ErrorAction SilentlyContinue`、空の `catch` は、R10 の検査が見つける。
 
 ## 5. NVD について測って分かったこと
@@ -126,5 +133,5 @@ Oracle について測って分かったことは、次のとおりです（15�
 - 目的は、監視製品（RHEL 8、Amazon Linux 2023、MySQL と、設定に書いた、個別に入れたソフト）の、緊急の対応が要る脆弱性を、早く知らせること。製品を問わない通知は、しない。
 - 重大かどうかは、その製品についての、公開元の評価で決める（`docs/design.md` 5.1）。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
-- 収集が今できるのは、調査、判定、Teams への送信まで。Windows 通知、定期報告、タスクの登録、画面は、まだ作っていない。
+- 今できるのは、調査、判定、定期報告、Teams への送信、監視（Windows 通知と、収集の止まり）まで。画面は、まだ作っていない。タスクは、人が画面で登録する。
 - Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。

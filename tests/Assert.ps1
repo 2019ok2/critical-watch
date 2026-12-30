@@ -44,7 +44,7 @@ function Start-CWHelperProcess {
     # 補助のスクリプトを、同じ PowerShell のエンジンの別のプロセスで動かす。
     param([Parameter(Mandatory = $true)][string]$Script, [Parameter(Mandatory = $true)][Collections.IDictionary]$Parameters)
     $parts = [Collections.Generic.List[string]]::new()
-    foreach ($part in @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', (ConvertTo-CWArgument $Script))) { $parts.Add($part) }
+    foreach ($part in @('-NoProfile', '-NonInteractive', '-File', (ConvertTo-CWArgument $Script))) { $parts.Add($part) }
     foreach ($entry in $Parameters.GetEnumerator()) {
         $parts.Add('-' + $entry.Key)
         $parts.Add((ConvertTo-CWArgument ([string]$entry.Value)))
@@ -124,56 +124,4 @@ function Stop-CWGrabber {
     $count = [int](Wait-CWFileText -Path $Grabber.Count -Process $Grabber.Process)
     if (-not $Grabber.Process.WaitForExit(30000)) { $Grabber.Process.Kill(); throw '新しいファイルを開くプロセスが止まりませんでした。' }
     return $count
-}
-
-function Start-CWHttpServer {
-    # 偽の取得元や偽の Teams として、この PC の中だけで受ける HTTP のサーバー
-    # （tests/helpers/Serve-Http.ps1）を、別のプロセスで動かす。Plan は、URL（パスと問い合わせ）
-    # ごとの、返す応答の並び。受け始めたら戻る。Base は、URL の先頭に付ける部分。
-    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Plan)
-    $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
-    $probe.Start()
-    $port = $probe.LocalEndpoint.Port
-    $probe.Stop()
-    $control = New-CWTestFolder 'http'
-    $planPath = Join-Path $control 'plan.json'
-    $ready = Join-Path $control 'ready.txt'
-    [IO.File]::WriteAllText($planPath, (ConvertTo-CWJson $Plan))
-    $process = Start-CWHelperProcess -Script (Join-Path $script:CWRepositoryRoot 'tests\helpers\Serve-Http.ps1') -Parameters ([ordered]@{ Port = $port; Plan = $planPath; Ready = $ready })
-    [void](Wait-CWFileText -Path $ready -Process $process)
-    return [pscustomobject]@{ Process = $process; Base = ('http://127.0.0.1:' + $port) }
-}
-
-function New-CWHttpStep {
-    # 偽のサーバーが返す応答1つ。Text は UTF-8 にして返す。Bytes を渡せば、そのバイト列を返す。
-    # Gzip は、圧縮して返す。Encoding は、圧縮せずに、Content-Encoding にその値を付けて返す。
-    # FirstBytes は、本文をそのバイト数まで送ったところで、StallMs の間止まる。Cut を付けると、
-    # 止まった後、残りを送らずに接続を切る。LastModified と ETag は、応答に付ける更新時刻と印。
-    # 要求が同じ値を付けてきたら、偽のサーバーは、本文を送らずに 304 を返す。
-    param(
-        [int]$Status = 200, [string]$Text = '', [byte[]]$Bytes, [switch]$Gzip, [string]$Encoding = '', [int]$DelayMs = 0, [switch]$Abort,
-        [int]$FirstBytes = 0, [int]$StallMs = 0, [switch]$Cut, [string]$LastModified = '', [string]$ETag = ''
-    )
-    if ($null -eq $Bytes) { $Bytes = [Text.Encoding]::UTF8.GetBytes($Text) }
-    return [ordered]@{
-        Status = $Status; Base64 = [Convert]::ToBase64String($Bytes); Gzip = [bool]$Gzip; Encoding = $Encoding; DelayMs = $DelayMs; Abort = [bool]$Abort
-        FirstBytes = $FirstBytes; StallMs = $StallMs; Cut = [bool]$Cut; LastModified = $LastModified; ETag = $ETag
-    }
-}
-
-function Get-CWHttpServerLog {
-    # 偽のサーバーが受けた要求の一覧（Method、Url、UserAgent、AcceptEncoding、
-    # IfModifiedSince、IfNoneMatch、Body を持つ）。
-    param([Parameter(Mandatory = $true)]$Server)
-    $client = [Net.WebClient]::new()
-    try { return , (ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString($client.DownloadData($Server.Base + '/__log')))) }
-    finally { $client.Dispose() }
-}
-
-function Stop-CWHttpServer {
-    param([Parameter(Mandatory = $true)]$Server)
-    $client = [Net.WebClient]::new()
-    try { [void]$client.DownloadData($Server.Base + '/__stop') }
-    finally { $client.Dispose() }
-    if (-not $Server.Process.WaitForExit(30000)) { $Server.Process.Kill(); throw '偽の HTTP のサーバーが止まりませんでした。' }
 }

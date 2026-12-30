@@ -11,23 +11,29 @@
 
 | 段階 | 状況 |
 |---|---|
-| 設定、取得元ごとの調査、判定、記録の保存 | 作った。手で動かす |
+| 設定、取得元ごとの調査、判定、記録の保存 | 作った |
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
 | Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
 | サーバーに入っているパッケージの一覧（`Except` に書く名前を選ぶため） | 作った。公開コンテナーで確かめた。運用中のサーバーでは、まだ動かしていない |
-| 定期報告、タスクの登録（自動で動かすこと）、状態のまとめ | まだ無い |
-| Windows 通知、画面 | まだ無い |
-
-今できるのは、手で収集を動かして、結果を Teams に送るところまでです。**自動では動きません。**
+| 定期報告、収集の止まりの見張り、二重に動かさない仕組み | 作った。実際の取得元のデータと、進めた時計で確かめた |
+| Windows 通知 | 作った。実際の画面に出ることは、まだ確かめていない |
+| 自動で動かすこと | 人が、Windows の「タスク スケジューラ」の画面で登録する（下の「5. 自動で動かす」）。登録したタスクでの動作は、まだ確かめていない |
+| 状態のまとめ、画面 | まだ無い |
 
 ### 知っておくこと
 
 - **MySQL:** 2026-12-25 の時点で、Oracle の2026年12月の文書（`cspudec2026csaf.json`）が正しい形ではなく、読めません。ほかの33個の文書は、判定に使います。読めない文書の名前を「読めない記録」として知らせ、直るまで、収集の終了コードは 2 になります。12月に加わった MySQL の脆弱性は、Oracle の勧告のページで確かめてください。文書が直れば、次の収集で自動で入ります。
-- **個別に入れたソフト（NVD）:** 収集を始める5分前までの変更を取ります。それより後の変更は、次の収集で分かります。
+- **個別に入れたソフト（NVD）:** 収集を始める5分前までの変更を取ります。それより後の変更は、次の調査で分かります。NVD の案内に合わせて、約2時間おきに取ります。
 
 ## 動かし方
 
 Windows に入っている Windows PowerShell 5.1（`powershell`）で動かします。PowerShell 7（`pwsh`）には対応しません。
+
+「このシステムではスクリプトの実行が無効になっているため…」と出るときは、次を1回だけ実行します。自分の PC で作ったスクリプトと、`git clone` で取ったスクリプトを、動かせるようになります。会社の決まりで変えられないときは、PC の管理者に相談してください。実行の制限を外す指定（`-ExecutionPolicy Bypass`）は、付けません。ウイルス対策ソフトに、不正なプログラムと見分けてもらえなくなるためです。
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+```
 
 ### 1. 設定を書く
 
@@ -47,7 +53,7 @@ Copy-Item .\config\settings.sample.json .\config\settings.json
 書いた後に、次で確かめます。取得元にはつなぎません。書き方の詳しい決まりは、設計の 7.3 にあります。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Settings.ps1
+powershell -NoProfile -File .\Test-Settings.ps1
 ```
 
 ### 2. Teams の送り先を保存する
@@ -55,7 +61,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-Settings.ps1
 Teams の「ワークフロー」で、チャネルに投稿する Webhook を作り、その URL を保存します。**収集を動かすのと同じ Windows のアカウントで動かします。**
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Set-CriticalWatchTeams.ps1
+powershell -NoProfile -File .\Set-CriticalWatchTeams.ps1
 ```
 
 - URL を入力すると、テストの1通を送り、受け取られたときだけ保存します。入力した文字は、画面に出ません。
@@ -66,7 +72,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Set-CriticalWatchTeams.ps1
 ### 3. 収集する
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
+powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 ```
 
 - 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。
@@ -76,7 +82,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 - 個別に入れたソフトがあると、最初の回は、NVD の過去120日分を取ります。開発用の PC で、判定まで含めて約26分かかりました。ソフトの名前を加えた回と、ソフトの `Except` から名前を外した回も、同じです。
 - 記録は `records\` に保存します（`sites` は調査、`judgements` は判定とメッセージ、`teams` は Teams に受け取られたメッセージ、`runs` は収集、`logs` は進行ログ）。Git の管理には入りません。別の場所を使うときは、`-DataDirectory <フォルダー>` を渡します。
 - 終了コードは、0 が成功、2 が運用の問題あり（取得元の失敗、読めない記録、設定の問題、Teams に送れなかったなど）、1 が記録を読めないか保存できないときです。
-- 同時に2つ動かさないでください。同じ出来事が2回確定することがあります。
+- 前の収集がまだ動いていれば、何もせずに、終了コード 1 で終わります。
+- 日付が変わった最初の収集は、0件でも、Teams に定期報告を送ります。届かない日は、PC、収集、Teams のどれかが止まっています。
 
 ### 4. サーバーに入っているパッケージの一覧を作る
 
@@ -93,7 +100,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 3. 収集（上の3）を1回は動かした後で、次を動かします。1分ほどかかります。
 
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\New-InstalledList.ps1
+   powershell -NoProfile -File .\New-InstalledList.ps1
    ```
 
 4. `output\標準ソフト一覧\` に、OS ごとに2つの CSV ができます。
@@ -110,6 +117,59 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 - `RHEL8_標準パッケージ.csv` と `AmazonLinux2023_標準パッケージ.csv` は、2026-12-24 に公開の情報から作った参考です。サーバーの中身とは違うので、`Except` の根拠に使いません。
 - サーバーの名前と、入っているものの一覧は、公開しません。`output\` は、Git の管理に入りません。
 
+### 5. 自動で動かす
+
+登録は、人が、Windows の「タスク スケジューラ」の画面で行います。スクリプトは、タスクを登録も変更もしません。収集を手で動かして（上の3）、結果を確かめてから行います。2つのタスクは、Teams の URL を保存したのと同じ Windows のアカウントで登録します。
+
+`<クローンの場所>` は、このフォルダーの場所（例: `C:\CriticalWatch`）に置き換えます。
+
+#### 収集のタスク（平日の 10:00 から 17:00 まで、30分おき）
+
+タスク スケジューラを開き、右の「タスクの作成」を選びます（「基本タスクの作成」ではありません）。
+
+| タブ | 項目 | 入れる値 |
+|---|---|---|
+| 全般 | 名前 | `CriticalWatch-Collect`（この名前のとおりに。監視が、この名前で予定を読む） |
+| 全般 | セキュリティ オプション | 「ユーザーがログオンしているかどうかにかかわらず実行する」。「パスワードを保存しない」と「最上位の特権で実行する」には、チェックを入れない |
+| トリガー（1つ目） | 設定 | 「毎週」、開始 10:00:00、1週間ごと、月・火・水・木・金 |
+| トリガー（1つ目） | 詳細設定 | 「繰り返し間隔」に `30 分間`、「継続時間」に `7 時間` と入れる |
+| トリガー（2つ目） | 設定 | 「毎週」、開始 17:00:00、1週間ごと、月・火・水・木・金。繰り返しは付けない |
+| 操作 | プログラム/スクリプト | `powershell.exe` |
+| 操作 | 引数の追加 | `-NoProfile -File "<クローンの場所>\Collect-CriticalWatch.ps1"` |
+| 操作 | 開始 | `<クローンの場所>`（引用符は付けない） |
+| 条件 | 電源 | 「コンピューターを AC 電源で使用している場合のみ…」のチェックを外す |
+| 設定 | 開始できなかったとき | 「スケジュールされた時刻にタスクを開始できなかった場合、すぐにタスクを実行する」にチェックを入れる |
+| 設定 | 既に実行中のとき | 「新しいインスタンスを開始しない」 |
+
+- 「OK」を押すと、Windows がパスワードを聞きます。Windows が管理し、このシステムは見ません。
+- 17:00 を別のトリガーにするのは、繰り返しの最後の回が、PC の負荷によって動かないことがあるためです。
+- 「ログオンしているかどうかにかかわらず」が会社の決まりで使えないときは、「ログオンしているときのみ」にします。サインアウト中は収集されず、収集の間は窓が見えます。
+
+#### 監視のタスク（Windows 通知）
+
+| タブ | 項目 | 入れる値 |
+|---|---|---|
+| 全般 | 名前 | `CriticalWatch-Monitor` |
+| 全般 | セキュリティ オプション | 「ユーザーがログオンしているときのみ実行する」（通知を画面に出すため） |
+| トリガー | タスクの開始 | 「ログオン時」、「特定のユーザー」に自分 |
+| トリガー | 詳細設定 | 「繰り返し間隔」に `5 分間`、「継続時間」に「無期限」 |
+| 操作 | プログラム/スクリプト | `powershell.exe` |
+| 操作 | 引数の追加 | `-NoProfile -WindowStyle Minimized -File "<クローンの場所>\Watch-CriticalWatch.ps1"` |
+| 操作 | 開始 | `<クローンの場所>` |
+| 条件 | 電源 | 「コンピューターを AC 電源で使用している場合のみ…」のチェックを外す |
+| 設定 | 停止 | 「タスクを停止するまでの時間」のチェックを外す |
+| 設定 | 既に実行中のとき | 「新しいインスタンスを開始しない」 |
+
+- サインインすると、「Critical Watch の監視」の窓が1つ、最小化して開きます。PC の設定によっては、大きいまま開くので、そのときは手で最小化します。開いたままにしてください。失敗の理由は、この窓に出ます。閉じても、5分以内にもう一度開きます。
+- 通知の送信元は「Windows PowerShell」と表示されます。見出しは「Critical Watch」で始まります。
+
+#### 登録した後に確かめること
+
+1. 収集のタスクを右クリックして「実行する」を選びます。数分後に、「前回の実行結果」が `0x0`（成功）か `0x2`（運用の問題あり。理由は Teams の知らせにあります）になり、`records\runs\` に新しいファイルができます。`0x1` のときは、`records\logs\` のいちばん新しいファイルを見ます。
+2. 監視のタスクを「実行する」と、「Critical Watch: 監視を始めた」という Windows 通知が出ます。出ないときは、Windows の設定の「通知」で、「Windows PowerShell」がオンかを見ます。
+3. ウイルス対策ソフトが止めたときは、**除外の設定をせずに**、タスクを無効にして、検知の名前を知らせてください。
+4. 次の平日の 10:00 過ぎに、定期報告が Teams に届きます。
+
 ## ファイル
 
 ### 入口、設定、文書
@@ -117,6 +177,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 | ファイル | 役割 |
 |---|---|
 | `Collect-CriticalWatch.ps1` | 収集の入口。1回の収集をして、終了コードを返す |
+| `Watch-CriticalWatch.ps1` | 監視の入口。5分おきに確かめて、Windows 通知で知らせる。`-Once` を付けると、1回だけ |
 | `Set-CriticalWatchTeams.ps1` | Teams の Webhook の URL の保存、テスト、取りやめ |
 | `Test-Settings.ps1` | 設定ファイルが通るかと、通らない場所と理由を出す |
 | `New-InstalledList.ps1` | サーバーの RPM の記録から、入っているパッケージと、入っていない名前の一覧を作る |
@@ -143,7 +204,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 | `src\Messages.ps1` | Teams のカードと Windows 通知の文面 |
 | `src\Secrets.ps1` | 秘密（Teams の Webhook の URL）の、暗号化した保存と読み取り |
 | `src\Teams.ps1` | Teams への送信、送り直し、受け取られた記録 |
-| `src\Collect.ps1` | 1回の収集の流れ。調査、判定、送信、記録の保存 |
+| `src\Collect.ps1` | 1回の収集の流れ。調査、判定、定期報告、送信、記録の保存 |
+| `src\Schedule.ps1` | 登録されているタスクの予定の読み取り。登録も変更もしない |
+| `src\Monitor.ps1` | 1回の監視。表示していない知らせ、収集の止まり、Teams への送信の失敗を見つける |
+| `src\WindowsNotification.ps1` | Windows 通知の表示 |
 | `src\investigations\Nvd.ps1` | NVD の調査。後ろのページから前へ読む |
 | `src\investigations\CisaKev.ps1` | CISA KEV の調査 |
 | `src\investigations\Alas.ps1` | Amazon Linux 2023 の調査 |
@@ -163,44 +227,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔を確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
 | `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの `rpm` と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
 | `tests\SourceRules.ps1` | 規則（R1、R4、R10）を、ソースの構文から確かめる検査 |
 | `tests\Assert.ps1` | 確かめの関数と、別のプロセスを動かす補助 |
-| `tests\SourceTests.ps1` | 読み取りと判定のテストが共通に使う補助 |
-| `tests\JudgeTests.ps1` | 判定のテストが使う補助 |
-| `tests\FakeSources.ps1` | 収集のテストが使う、偽の取得元 |
 | `tests\helpers\Hold-File.ps1` | ファイルを開き続ける、別のプロセス |
 | `tests\helpers\Grab-NewFiles.ps1` | 新しいファイルをすぐに開く、別のプロセス |
-| `tests\helpers\Serve-Http.ps1` | この PC の中だけで受ける、偽の HTTP のサーバー |
 | `tests\Test-Store.ps1` | 保存の部品と、規則の検査のテスト |
 | `tests\Test-Names.ps1` | 名前の比べ方のテスト |
 | `tests\Test-Settings.ps1` | 設定の部品のテスト |
-| `tests\Test-Http.ps1` | 通信の部品のテスト |
-| `tests\Test-Observations.ps1` | 読み取りの共通の部品のテスト |
-| `tests\Test-Nvd.ps1` | NVD の読み取りのテスト |
-| `tests\Test-CisaKev.ps1` | CISA KEV の読み取りのテスト |
-| `tests\Test-Alas.ps1` | Amazon Linux 2023 の読み取りのテスト |
-| `tests\Test-OracleRss.ps1` | Oracle の RSS の読み取りのテスト |
-| `tests\Test-OracleCsaf.ps1` | Oracle の文書の読み取りのテスト |
-| `tests\Test-RedHatCveMap.ps1` | Red Hat のファイルの読み取りのテスト |
-| `tests\Test-Judge.ps1` | 判定のテスト |
-| `tests\Test-Messages.ps1` | 通知の文面のテスト |
-| `tests\Test-Collect.ps1` | 収集のテスト。偽の取得元を使う。今は、途中で失敗する |
 
 ## テスト
 
 動作は、実際の取得元から新しく取ったデータで確かめます。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealTeams.ps1 -Online
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealInstalledList.ps1 -Online
+powershell -NoProfile -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
+powershell -NoProfile -File .\tests\Test-RealTeams.ps1 -Online
+powershell -NoProfile -File .\tests\Test-RealMonitor.ps1 -Online
+powershell -NoProfile -File .\tests\Test-RealInstalledList.ps1 -Online
 ```
 
-手で作ったデータや、偽の取得元を使うオフラインのテストも残っています。どうするかは、決めていません（設計の14章）。`Test-Collect.ps1` が失敗するので、次の全テストは、今は最後まで通りません。
+取得元につながないテスト（書き方の規則、設定、名前の比べ方、保存）は、次でまとめて動かします。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\Test-CriticalWatch.ps1
+powershell -NoProfile -File .\Test-CriticalWatch.ps1
 ```
 
 ## 書き方の決まり

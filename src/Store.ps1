@@ -204,6 +204,19 @@ function Open-CWLog {
     return $writer
 }
 
+function Test-CWFileInUse {
+    # ほかの処理が、書き込み用に開いたままにしているか（動いている収集の進行ログ。4.1）。読み取り用に、
+    # 書き込みを許さずに開いてみる。書き手がいれば、Windows が拒む。読むだけのプログラムは、数えない。
+    param([Parameter(Mandatory = $true)][string]$Path)
+    try { $stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'Read, Delete') }
+    catch [IO.IOException] {
+        if ((Get-CWIOErrorCode $_.Exception) -eq $script:CWSharingViolation) { return $true }
+        throw
+    }
+    $stream.Dispose()
+    return $false
+}
+
 function Write-CWLogLine {
     param(
         [Parameter(Mandatory = $true)][IO.StreamWriter]$Writer,

@@ -18,6 +18,9 @@
 $script:CWNvdWaitSeconds = 6.5
 $script:CWNvdWindowDays = 120
 $script:CWNvdLagMinutes = 5
+# 前の調査から、この分数がたつまで、次の調査をしない。NVD は、自動の要求を2時間に1回までにするよう
+# 求めている。5分短いのは、起動の時刻が秒の単位でずれても、2時間後の収集で取るため（7.1）。
+$script:CWNvdIntervalMinutes = 115
 
 function Read-CWNvdRange {
     # Start から End までに変更された CVE のうち、Names に当たるもの。120日を超える範囲は分ける。
@@ -89,7 +92,8 @@ function Read-CWNvdRange {
 
 function Invoke-CWNvdInvestigation {
     # 1回の調査。Settings は、その回の設定（個別に入れたソフトが、1つ以上ある）。
-    # 調査の記録を保存し、@{ RunId; Source; Result } を返す。
+    # 調査の記録を保存し、@{ RunId; Source; Result } を返す。前の調査から間が空いていなければ、
+    # 取らずに、何も返さない（7.1）。
     param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)]$Settings)
     $started = & $Context.Clock
     $id = New-CWStepId $Context
@@ -115,6 +119,14 @@ function Invoke-CWNvdInvestigation {
             }
         }
         $full = -not $usable -or $fresh.Count -gt 0
+        if (-not $full -and [string]$previous['Result'] -ceq 'Complete') {
+            $next = (ConvertFrom-CWTimeText ([string]$previous['Started'])).AddMinutes($script:CWNvdIntervalMinutes)
+            # 時計が戻って、前の調査が先の時刻になっているときは、待たずに取る。
+            if ($started -lt $next -and $started -ge (ConvertFrom-CWTimeText ([string]$previous['Started']))) {
+                Write-CWProgress $Context ('NVD の調査: 今回は取らない。前に取ったのは ' + (Format-CWLogTime $Context ([string]$previous['Started'])) + '。約2時間おきに取る（次は ' + (Format-CWLogTime $Context (Format-CWTimeText $next)) + ' より後の収集）')
+                return $null
+            }
+        }
         $end = $started.AddMinutes(-$script:CWNvdLagMinutes)
         if ($full) {
             $start = $end.AddDays(-$script:CWNvdWindowDays)
