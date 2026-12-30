@@ -1,9 +1,21 @@
 ﻿# Oracle の MySQL の調査（docs/design.md 7.1）: RSS に載っている勧告の文書（CSAF）を、すべて取る。
 # RSS と、どの文書も変わっていなければ、受け取らない。1つでも変わっていれば、すべての文書を
 # 受け取り直す。観測は、すべての文書の記載を、CVE ごとに合わせて作るため。受け取れたが読めない
-# 文書は、読めない記録にして、読めた文書を使う。受け取れない文書が1つでもあれば、その調査は
-# 「取得できず」。応答の読み方は、src/sources/OracleRss.ps1 と OracleCsaf.ps1 にある。
+# 文書と、Oracle が失敗（404 など）を答えた文書は、読めない記録にして、読めた文書を使う。応答が
+# 無いときと、失敗の答えに合わせて3分を超えて費やしたときは、その調査は「取得できず」。
+# 応答の読み方は、src/sources/OracleRss.ps1 と OracleCsaf.ps1 にある。
 # src/Investigate.ps1 と、その2つが要る。
+
+# 失敗を答えた文書に費やしてよい、合わせての秒数（7.1）。応答の無い取得元1つを待つ時間（60秒を3回）と
+# 同じ。1つにつき、試し直しの間の15秒ほどかかる。
+$script:CWOracleRefusedSeconds = 180
+
+function Get-CWOracleRefusal {
+    # 文書を受け取れなかった例外が、応答のある失敗（404 など）なら、その結果の文。応答の無い失敗
+    # なら $null。
+    param([Parameter(Mandatory = $true)][Exception]$Problem)
+    return $Problem.GetBaseException().Data['CWAnswered']
+}
 
 function Get-CWOracleEarlierDocument {
     # 前の調査の記録（観測のある、いちばん新しいもの）の記載を、いちばん古い文書の形にしたもの。
@@ -36,7 +48,15 @@ function Invoke-CWOracleMySqlInvestigation {
             else {
                 foreach ($url in $Plan.Responses.Keys) {
                     if ([string]$url -ceq $script:CWOracleRssUrl) { continue }
-                    if ((Get-CWSiteResponse -Context $Context -Plan $Plan -Url ([string]$url)).Status -ne 304) { $changed = $true; break }
+                    try { $status = (Get-CWSiteResponse -Context $Context -Plan $Plan -Url ([string]$url)).Status }
+                    catch {
+                        if ($null -eq (Get-CWOracleRefusal $_.Exception)) { throw }
+                        # 前も受け取れなかった文書が、まだ受け取れないのは、変わっていないのと同じ。
+                        if (Test-CWKey $Plan.Responses[$url] 'Refused') { continue }
+                        $changed = $true
+                        break
+                    }
+                    if ($status -ne 304) { $changed = $true; break }
                 }
             }
             if (-not $changed) { return @{ Same = $true } }
@@ -50,8 +70,19 @@ function Invoke-CWOracleMySqlInvestigation {
         $responses.Add($rss.Entry)
         $documents = [Collections.Generic.List[object]]::new()
         $broken = [Collections.Generic.List[object]]::new()
+        $refused = [TimeSpan]::Zero
         foreach ($url in (ConvertFrom-CWOracleRss -Text $rssText)) {
-            $response = Get-CWSiteResponse -Context $Context -Plan $Plan -Url $url -Unconditional
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            try { $response = Get-CWSiteResponse -Context $Context -Plan $Plan -Url $url -Unconditional }
+            catch {
+                $reason = Get-CWOracleRefusal $_.Exception
+                $refused += $watch.Elapsed
+                if ($null -eq $reason -or $refused.TotalSeconds -gt $script:CWOracleRefusedSeconds) { throw }
+                $broken.Add((New-CWUnread $url.Split('/')[-1] ('文書を受け取れない: ' + $reason)))
+                # 次の調査が、値を付けずに、もう一度求めるための印。
+                $responses.Add([ordered]@{ Url = $url; LastModified = $null; ETag = $null; Refused = $true })
+                continue
+            }
             $responses.Add($response.Entry)
             try { $documents.Add((ConvertFrom-CWOracleCsaf -Text $response.Text -Url $url)) }
             catch {

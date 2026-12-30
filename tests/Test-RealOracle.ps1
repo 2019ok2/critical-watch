@@ -11,10 +11,16 @@
 #       加えて合わせても、内容は前の記録と同じで、「変わっていない」で終わる。
 #   (5) 読めていた文書が読めなくなっても、前の記録の記載を加えて合わせるので、どの CVE の行も
 #       スコアも減らない。実際の文書を、1つずつ除いて確かめる。
+#   (6) 1つの文書だけが受け取れない（404）ときは、その文書だけが読めない記録になり、ほかの文書と、
+#       前の記録の記載が使われる。続けて収集すると「変わっていない」で終わり、受け取れるように
+#       なると、読み直す。
+#   (7) 文書のサーバーが応答しないときは、1つ目の文書でやめて、「取得できず」になる。
 # 収集に渡す通信の部品は、実際の通信の部品（Invoke-CWHttpGet）を呼び、受け取った応答を控える
 # だけで、応答は変えない。偽の取得元も、手で作ったデータも使わない。
 # (5) の、文書が途中から読めなくなることは、実際には起きるのを待てない。実際の文書を1つ除いて
 # 合わせることで、その代わりにする。
+# (6) は、文書1つの要求だけを、Oracle の、存在しない URL に向けて、本物の 404 を受け取る。(7) は、
+# 文書の要求を、つながらない宛先（この PC の、使っていないポート）に向ける。応答は作らない。
 #   動かし方: tests\Test-RealOracle.ps1 -Online
 param([switch]$Online)
 $ErrorActionPreference = 'Stop'
@@ -213,5 +219,62 @@ foreach ($url in $documents.Keys) {
 }
 Assert-CWTrue ($lowered.Count -gt 0) '(5) 前の記載を加えなければ、スコアが下がる CVE がある（確かめが、意味を持つ）。'
 Write-Output ('確かめた: (5) 文書 ' + $documents.Count + ' 個を1つずつ除いても、行とスコアは減らない。前の記載を加えなければ、消える記載 ' + $lost + ' 件、スコアが下がる ' + $lowered.Count + ' 件')
+
+# (6) 読めていた文書の1つが、404 になる。時計は2日進め、すべてを受け取り直させる。
+$script:turned = @([string[]]$own.Keys)[-1]
+$turnedName = $script:turned.Split('/')[-1]
+$script:nowhere = 'https://www.oracle.com/docs/tech/security-alerts/critical-watch-no-such-file.json'
+$script:asked = 0
+# $fetch とだけ書くと、Invoke-CWCollection の引数 -Fetch（この部品そのもの）を指し、自分を呼び続ける。
+$turn = {
+    param($Request)
+    if ([string]$Request['Url'] -like '*.json') { $script:asked++ }
+    if ([string]$Request['Url'] -ceq $script:turned) { $Request = @{ Url = $script:nowhere; LimitSeconds = $Request['LimitSeconds']; KeepGzip = $Request['KeepGzip']; IfModifiedSince = $Request['IfModifiedSince']; IfNoneMatch = $Request['IfNoneMatch'] } }
+    & $script:fetch $Request
+}
+function Get-TestUnread($Site) {
+    $keys = [Collections.Generic.List[string]]::new()
+    foreach ($entry in (Get-CWItems $Site['Unread'])) { $keys.Add([string]$entry['Key']) }
+    $keys.Sort([StringComparer]::Ordinal)
+    return ($keys.ToArray() -join '、')
+}
+$later = { [DateTimeOffset]::UtcNow.AddDays(2) }
+$fourth = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'OracleMySQL' -Fetch $turn -Clock $later -Echo)
+$failure = ''
+if (Test-CWKey $fourth 'Failure') { $failure = [string]$fourth['Failure'] }
+Assert-CWEqual 'Partial' $fourth['Result'] ('(6) 文書の1つが 404 でも、読めた文書は使う。失敗の理由: ' + $failure)
+$names = [Collections.Generic.List[string]]::new($broken)
+$names.Add($turnedName)
+$names.Sort([StringComparer]::Ordinal)
+Assert-CWEqual ($names.ToArray() -join '、') (Get-TestUnread $fourth) '(6) 読めない記録に、受け取れない文書が加わる。'
+foreach ($entry in (Get-CWItems $fourth['Unread'])) {
+    if ([string]$entry['Key'] -cne $turnedName) { continue }
+    $detail = [string]$entry['Detail']
+    Assert-CWTrue ($detail.Contains('HTTP 404')) ('(6) 理由に HTTP 404 がある: ' + $detail)
+}
+foreach ($cve in $site['Records'].Keys) {
+    Assert-CWTrue (Test-CWKey $fourth['Records'] $cve) ('(6) ' + $cve + ' の観測が残る。')
+    $now = Get-TestMarks $fourth['Records'][$cve]
+    foreach ($mark in (Get-TestMarks $site['Records'][$cve])) { Assert-CWTrue ($now -ccontains $mark) ('(6) ' + $cve + ' の記載が残る: ' + $mark) }
+}
+$fifth = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'OracleMySQL' -Fetch $turn -Clock $later -Echo)
+Assert-CWEqual 'Same' $fifth['Result'] '(6) 受け取れないままなら、「変わっていない」で終わる。'
+Assert-CWEqual ([string]$fourth['RunId']) ([string]$fifth['Same']) '(6) 404 になった回の記録を指す。'
+$sixth = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'OracleMySQL' -Fetch $fetch -Clock $later -Echo)
+Assert-CWEqual $wanted $sixth['Result'] '(6) 受け取れるようになった文書を、同じ日のうちに読み直す。'
+Assert-CWEqual ($broken.ToArray() -join '、') (Get-TestUnread $sixth) '(6) 読めない記録から、受け取れた文書が消える。'
+Write-Output ('確かめた: (6) ' + $turnedName + ' だけが 404 のとき')
+
+# (7) 文書のサーバーが応答しない。
+$script:asked = 0
+$silence = {
+    param($Request)
+    if ([string]$Request['Url'] -like '*.json') { $script:asked++; $Request = @{ Url = 'https://127.0.0.1:9/none.json'; LimitSeconds = $Request['LimitSeconds']; KeepGzip = $Request['KeepGzip'] } }
+    & $script:fetch $Request
+}
+$seventh = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'OracleMySQL' -Fetch $silence -Clock { [DateTimeOffset]::UtcNow.AddDays(3) } -Echo)
+Assert-CWEqual 'Failed' $seventh['Result'] '(7) 応答が無ければ、「取得できず」。'
+Assert-CWEqual 1 $script:asked '(7) 応答が無ければ、次の文書を求めない。'
+Write-Output '確かめた: (7) 応答が無いときは、1つ目の文書でやめる'
 
 Write-Output ('合格 Test-RealOracle（PowerShell ' + $PSVersionTable.PSVersion + '）: 文書 ' + ($own.Count + $broken.Count) + ' 個、読めない文書 ' + $broken.Count + ' 個、MySQL の CVE ' + $expected.Count + ' 件')

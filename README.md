@@ -40,6 +40,7 @@
 ### 知っておくこと
 
 - **MySQL:** 2026-12-25 の時点で、Oracle の2026年12月の文書（`cspudec2026csaf.json`）が正しい形ではなく、読めません。ほかの33個の文書は、判定に使います。読めない文書の名前を「読めない記録」として知らせ、直るまで、収集の終了コードは 2 になります。12月に加わった MySQL の脆弱性は、Oracle の勧告のページで確かめてください。文書が直れば、次の収集で自動で入ります。
+- **RDS for MySQL:** 設定には `MySQL` と書きます。重大か重要かは Oracle のスコアで決め、「RDS で直った版」を AWS のページから添えます。ふつうのマイナーバージョン（`8.4.13` など）で直ったものは、AWS のページに載りません。知らせた後に修正版が出たことは、知らせません。
 - **個別に入れたソフト（NVD）:** 収集を始める5分前までの変更を取ります。それより後の変更は、次の調査で分かります。NVD の案内に合わせて、約2時間おきに取ります。
 
 ## 動かし方
@@ -69,7 +70,7 @@ Copy-Item .\config\settings.sample.json .\config\settings.json
 | 項目 | 書くこと |
 |---|---|
 | `Products` | 基本の製品。`RHEL 8`、`Amazon Linux 2023`、`MySQL` から選ぶ。RHEL 8 と Amazon Linux 2023 の配布元のパッケージ（openssl、openssh など）は、すべて対象に入るので、1つずつ書かない |
-| `Software` | 配布元のほかから、個別に入れたソフトの名前。無ければ空（`[]`）にする |
+| `Software` | 配布元のほかから、個別に入れたソフトの名前。無いか、まだ調べていなければ、空（`[]`）にする。調べ方は、下の「4. サーバーに入っているパッケージの一覧を作る」の「個別に入れたソフトを調べる」 |
 | `Level` | 通知の範囲。製品とソフトの1つずつに書く。`Important` は重要まで、`Critical` は重大と悪用を確認済みだけ。書かなければ `Important` |
 | `Except` | 通知から除く行の名前。入れていないパッケージ（`webkit2gtk3` など）や、名前の似た別の製品（`openssl_encrypt` など）を書く。入れていないことは、下の「4. サーバーに入っているパッケージの一覧を作る」で確かめる。はじめは空のままでよい |
 | `ScoreChange` | スコアの変化の通知のしかた |
@@ -120,7 +121,7 @@ powershell -NoProfile -File .\Set-CriticalWatchTeams.ps1
 powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 ```
 
-- 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。プロキシは、Windows の設定に従います。Windows の認証を使うプロキシには、収集を動かしているアカウントで応じます。名前とパスワードを入力させる方式（Basic）のプロキシには、対応していません。
+- 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。MySQL では、AWS の RDS のページも読み、「RDS のどの版で直ったか」を知らせに添えます。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。プロキシは、Windows の設定に従います。Windows の認証を使うプロキシには、収集を動かしているアカウントで応じます。名前とパスワードを入力させる方式（Basic）のプロキシには、対応していません。
 - Teams には、送り先を最初に保存した後の結果だけを、古い順に送ります。1通につき3回試し、送れなければ、次の収集で続きから送ります。
 - 最初の回は、その時点で当たるものを「監視の開始」の1通にまとめます。2回目からは、変わったものだけを出来事にします。
 - 取得元が前から変わっていなければ、本文を受け取りません。NVD は、前の続きだけを取ります。
@@ -161,6 +162,39 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 - 切れたファイルなど、使えないものが1つでもあれば、理由を出して、一覧を作りません（終了コード 2）。
 - `RHEL8_標準パッケージ.csv` と `AmazonLinux2023_標準パッケージ.csv` は、2026-12-24 に公開の情報から作った参考です。サーバーの中身とは違うので、`Except` の根拠に使いません。
 - サーバーの名前と、入っているものの一覧は、公開しません。`output\` は、Git の管理に入りません。
+
+#### 個別に入れたソフトを調べる
+
+設定の `Software` に書く名前を選ぶための手順です。本番サーバーを動かせるようになってから行います。運用を始めた後でもかまいません。**`Software` に書くまで、配布元のほかから入れたソフトの脆弱性は届きません。**
+
+1. `Get-ServerSoftware.sh` を、RHEL 8 と Amazon Linux 2023 の、すべてのサーバーに写し、サーバーごとに1回動かします。読むだけで、サーバーの設定やパッケージは変えません。
+
+   ```bash
+   sudo bash Get-ServerSoftware.sh
+   ```
+
+2. 今のフォルダーにできた2つのファイルを、そのまま、この PC の `output\サーバーの一覧\` に写します。`<サーバーの名前>.txt` は、上の1のコマンドと同じ形なので、`New-InstalledList.ps1` にそのまま使えます。上の1を、別に動かす必要はありません。
+3. `<サーバーの名前>.software.tsv` を見ます。最後の行が `# end` で始まらなければ、途中で切れているので、取り直します。使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
+
+   | 種類 | 中身 |
+   |---|---|
+   | `rpm-other` | OS の配布元でない RPM |
+   | `running`、`service` | RPM のものでない、動いているプログラムとサービス |
+   | `path` | `/opt`、`/usr/local`、`/srv` の中身 |
+   | `java`、`python`、`npm` | Java、Python、npm の部品 |
+   | `container` | コンテナーのイメージ。中身は見ない |
+
+4. 設定が通るかを確かめます。
+
+   ```powershell
+   powershell -NoProfile -File .\Test-Settings.ps1
+   ```
+
+5. 次の収集で届く「監視の開始」で、ソフトごとの、当たった件数と製品名を見ます。0件のソフトと、知らない製品名が混じるソフトは、書いた名前を見直します。ソフトを加えた回の収集は、約26分かかります。
+
+- 1つのファイルだけのプログラムなどは、置き場所しか分かりません。製品名は、人が決めます。
+- 確かめたのは、公開コンテナーだけです。実際のサーバーでは、まだ動かしていません。
+- ソフトを加えたら、もう一度調べて、`Software` を見直します。
 
 ### 5. 自動で動かす
 
@@ -230,6 +264,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `Set-CriticalWatchTeams.ps1` | Teams の Webhook の URL の保存、テスト、取りやめ |
 | `Test-Settings.ps1` | 設定ファイルが通るかと、通らない場所と理由を出す |
 | `New-InstalledList.ps1` | サーバーの RPM の記録から、入っているパッケージと、入っていない名前の一覧を作る |
+| `Get-ServerSoftware.sh` | サーバーで動かし、RPM の一覧と、配布元のほかから入れたソフトの一覧を作る |
 | `Test-CriticalWatch.ps1` | オフラインの全テストの入口 |
 | `config\settings.sample.json` | 設定の見本 |
 | `docs\design.md` | 設計、規則（R1〜R10）、経緯、決定の記録、未決事項、実験の記録。コードより先に更新する |
@@ -262,12 +297,14 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\investigations\CisaKev.ps1` | CISA KEV の調査 |
 | `src\investigations\Alas.ps1` | Amazon Linux 2023 の調査 |
 | `src\investigations\OracleMySql.ps1` | Oracle の MySQL の調査 |
+| `src\investigations\RdsMySql.ps1` | RDS の修正版の調査。判定には使わず、知らせに添える |
 | `src\investigations\RedHat.ps1` | Red Hat の調査 |
 | `src\sources\Nvd.ps1` | NVD の URL と、1ページの読み取り |
 | `src\sources\CisaKev.ps1` | CISA KEV のカタログの URL と読み取り |
 | `src\sources\Alas.ps1` | Amazon Linux 2023 の勧告の一覧の URL と読み取り |
 | `src\sources\OracleRss.ps1` | Oracle の RSS の URL と読み取り |
 | `src\sources\OracleCsaf.ps1` | Oracle の文書（CSAF）の読み取り。MySQL の製品だけを読む |
+| `src\sources\RdsMySql.ps1` | AWS の RDS のページの URL と、版ごとの直した CVE の読み取り |
 | `src\sources\RedHatCveMap.ps1` | Red Hat のすべての CVE を載せたファイル（`cvemap.xml`）の URL と読み取り |
 
 ### テスト（`tests`）
@@ -276,7 +313,8 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 |---|---|
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
-| `tests\Test-RealCisaKev.ps1` | 実際の CISA KEV を公式サイトから取って、記録が一覧とすべて同じことを確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealRds.ps1` | 実際の AWS のページから取って、版ごとの CVE が、テストが別に数えたものと同じこと、知らせに載ること、取得できなくても MySQL の判定が進むことを確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealCisaKev.ps1` | 実際の CISA KEV を公式サイトから取って、記録が一覧とすべて同じことと、ソフトの名前（`Log4j`）が、一覧の表記（Log4j2）に当たることを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealLevel.ps1` | 実際の取得元から取って、重大、重要、悪用を確認済みの判定、範囲の切り替え、出来事が、テストが別に数えたものと同じことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |

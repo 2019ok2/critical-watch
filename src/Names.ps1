@@ -2,7 +2,8 @@
 # 取得元が書いた製品名を比べる、ただ1つの決まり。設定の読み取り、NVD の調査、判定が使う。
 #   そろえ方: 英字を小文字にし、英数字でない文字を空白に変え、続いた空白を1つにする。
 #   当て方:   設定の名前の語が、製品名の中に、同じ順に、続いて現れれば当たり。語の途中には
-#             当たらない（git は gitlab に当たらない）。
+#             当たらない（git は gitlab に当たらない）。ただし、英字で終わる名前は、最後の語の
+#             すぐ後に数字だけが続く語にも当たる（log4j は log4j2 に当たる）。
 #   除き方:   そろえた名前の全体が同じときだけ（kernel は kernel-rt を除かない）。
 # 追加の部品は要らない。
 
@@ -26,7 +27,19 @@ function Test-CWNamePhrase {
     # Words（そろえた製品名）の中に、Phrase（そろえた設定の名前）が、語のまとまりとして入っているか。
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Words, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Phrase)
     if ($Phrase.Length -eq 0 -or $Words.Length -lt $Phrase.Length) { return $false }
-    return (' ' + $Words + ' ').Contains(' ' + $Phrase + ' ')
+    $text = ' ' + $Words + ' '
+    if ($text.Contains(' ' + $Phrase + ' ')) { return $true }
+    # 英字で終わる名前は、すぐ後に続く数字を飛ばして、そこで語が終われば当たり。数字で終わる名前は、
+    # 別の番号に当たるので（Foo 2 と Foo 21）、飛ばさない。
+    if ([char]::IsDigit($Phrase[$Phrase.Length - 1])) { return $false }
+    $at = $text.IndexOf(' ' + $Phrase, [StringComparison]::Ordinal)
+    while ($at -ge 0) {
+        $end = $at + 1 + $Phrase.Length
+        while ([char]::IsDigit($text[$end])) { $end++ }
+        if ($text[$end] -ceq ' ') { return $true }
+        $at = $text.IndexOf(' ' + $Phrase, $at + 1, [StringComparison]::Ordinal)
+    }
+    return $false
 }
 
 function Get-CWCpeNames {

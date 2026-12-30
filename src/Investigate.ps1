@@ -15,7 +15,7 @@
 
 $script:CWSiteResults = @('Complete', 'Same', 'Partial', 'Failed', 'Unused')
 # 進行ログに出す、調査の名前（8章）。
-$script:CWSiteLabels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RedHat = 'Red Hat' }
+$script:CWSiteLabels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
 $script:CWTimeTextFormat = 'yyyy-MM-ddTHH:mm:ss.fffZ'
 $script:CWInvestigateInvariant = [Globalization.CultureInfo]::InvariantCulture
 
@@ -219,7 +219,7 @@ function New-CWSiteRecord {
 }
 
 function Invoke-CWListInvestigation {
-    # 一覧やファイルのすべてを読む取得元（CISA KEV、ALAS、Oracle の MySQL、Red Hat）の、1回の調査。
+    # 一覧やファイルのすべてを読む取得元（CISA KEV、ALAS、Oracle の MySQL、RDS の修正版、Red Hat）の、1回の調査。
     # Read は、その取得元の取り方。Context、Plan（Get-CWSitePlan）、Previous（前の記録）を受け取り、
     # 次のどちらかを返す。失敗は、例外で知らせる。
     #   @{ Same = $true; Tail }  取得元が、前に受け取ったときから変わっていないと答えた

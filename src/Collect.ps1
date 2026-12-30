@@ -17,7 +17,7 @@ $script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Comp
 $script:CWUnreadShown = 10
 $script:CWUnreadReasonLength = 80
 # Red Hat のファイルが、調査を始めた時刻より、この時間を超えて古ければ、取得元の警告（7.1）。
-$script:CWRedHatStaleHours = 6
+$script:CWRedHatStaleHours = 24
 $script:CWProblemNames = @{
     SourceFailed = 'source-failed'; SourceWarning = 'source-warning'; SourceUnread = 'source-unread'; UnreadableFile = 'unreadable-file'
     SettingsProblem = 'settings-problem'; SecretUnreadable = 'secret-unreadable'; CollectionStopped = 'collection-stopped'
@@ -468,7 +468,7 @@ function Invoke-CWCollection {
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
         [string]$SettingsPath = $script:CWSettingsPath,
-        [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')][string]$Source = '',
+        [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = '',
         [string]$SecretDirectory = '',
         [scriptblock]$Fetch = {
             param($Request)
@@ -531,7 +531,7 @@ function Invoke-CWCollection {
         # 調査（8章の手順4）。1つの調査が失敗しても、次の調査は、そのまま始まる。
         $steps = [Collections.Generic.List[object]]::new()
         if ($null -ne $settings) {
-            foreach ($name in $script:CWSourceOrder) {
+            foreach ($name in $script:CWInvestigationOrder) {
                 if ($Source -and $Source -cne $name) { continue }
                 $step = $null
                 if ($use -cnotcontains $name) { $step = Write-CWUnusedSite -Context $context -Source $name }
@@ -539,6 +539,7 @@ function Invoke-CWCollection {
                 elseif ($name -ceq 'CISAKEV') { $step = Invoke-CWCisaKevInvestigation -Context $context }
                 elseif ($name -ceq 'AmazonLinux2023') { $step = Invoke-CWAlasInvestigation -Context $context }
                 elseif ($name -ceq 'OracleMySQL') { $step = Invoke-CWOracleMySqlInvestigation -Context $context }
+                elseif ($name -ceq 'RdsMySQL') { $step = Invoke-CWRdsMySqlInvestigation -Context $context }
                 else { $step = Invoke-CWRedHatInvestigation -Context $context }
                 if ($null -ne $step) { $steps.Add([ordered]@{ RunId = $step.RunId; Kind = $step.Source; Result = $step.Result }) }
             }
@@ -570,7 +571,8 @@ function Invoke-CWCollection {
             }
             else {
                 $found = Resolve-CWListInput -DataDirectory $DataDirectory -Source $name -PreviousInput $wasInput -PreviousCompleted $wasCompleted
-                if ([string]$found.Input -cne [string]$wasInput) { $same = $false }
+                # RDS の修正版は、判定に使わないので、変わっても判定し直さない（7.1）。
+                if ($name -cne 'RdsMySQL' -and [string]$found.Input -cne [string]$wasInput) { $same = $false }
             }
             $resolved[$name] = $found
             foreach ($path in $found.Unreadable) { if (-not $unreadable.Contains($path)) { $unreadable.Add($path) } }
@@ -581,7 +583,7 @@ function Invoke-CWCollection {
         # 監視の開始を知らせるため（5.5）。
         if ($same) {
             if ((ConvertTo-CWJson (Get-CWOrderedCopy $since)) -cne (ConvertTo-CWJson (Get-CWOrderedCopy $previousSince))) { $same = $false }
-            if ((@($completed.Keys) -join '|') -cne (@((Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder).Keys) -join '|')) { $same = $false }
+            if ((@((Get-CWOrderedCopy $completed -Order $script:CWSourceOrder).Keys) -join '|') -cne (@((Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder).Keys) -join '|')) { $same = $false }
         }
 
         $judged = $null
@@ -590,6 +592,7 @@ function Invoke-CWCollection {
             # 使う調査の記録の観測を読む。前の判定で使った記録も、もう一度使う（7.1）。
             $inputs = [ordered]@{}
             foreach ($name in $use) {
+                if ($name -ceq 'RdsMySQL') { continue }
                 $found = $resolved[$name]
                 if ($name -ceq 'NVD') { if ($found.Reads.Length -gt 0) { $inputs[$name] = $found.Reads }; continue }
                 if ($found.Broken -or -not $found.Input) { continue }
@@ -695,12 +698,21 @@ function Invoke-CWCollection {
             $start = $judged.Start
             $warnings = @($judged.Warnings)
             $important = [Collections.Generic.List[object]]::new()
+            # MySQL の知らせに添える、RDS で直った版（7.1）。読めた記録が無ければ、Records は $null。
+            $rds = $null
+            if ($resolved.Contains('RdsMySQL')) {
+                $found = $resolved['RdsMySQL']
+                $rds = [ordered]@{ Records = $null; Failed = ($failed -ccontains 'RdsMySQL') }
+                $read = $found.Record
+                if ($null -eq $read -and $found.Input) { $read = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'RdsMySQL' -Id $found.Input }
+                if ($null -ne $read -and (Test-CWKey $read 'Records')) { $rds['Records'] = $read['Records'] }
+            }
             foreach ($event in $events) {
                 if ([string]$event['Level'] -ceq 'Important') { $important.Add($event); continue }
-                $message = New-CWEventMessage -Event $event -Failed $failed.ToArray() -Collection $runId -Zone $Zone
+                $message = New-CWEventMessage -Event $event -Failed $failed.ToArray() -Rds $rds -Collection $runId -Zone $Zone
                 $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
             }
-            foreach ($message in (New-CWImportantMessages -Events $important.ToArray() -RunId $judgementId -Failed $failed.ToArray() -Collection $runId -Zone $Zone)) {
+            foreach ($message in (New-CWImportantMessages -Events $important.ToArray() -RunId $judgementId -Failed $failed.ToArray() -Rds $rds -Collection $runId -Zone $Zone)) {
                 $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
             }
             if ($null -ne $start) {
@@ -723,7 +735,7 @@ function Invoke-CWCollection {
                     $coverage.Add($entry)
                 }
                 $counts = [ordered]@{ Products = @($settings.Products).Count; Software = @($settings.Software).Count }
-                $message = New-CWStartMessage -Start $start -Coverage $coverage.ToArray() -Counts $counts -Collection $runId -Zone $Zone
+                $message = New-CWStartMessage -Start $start -Coverage $coverage.ToArray() -Counts $counts -Rds $rds -Collection $runId -Zone $Zone
                 $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
             }
         }

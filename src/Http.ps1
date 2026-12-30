@@ -83,7 +83,9 @@ function Invoke-CWHttpGet {
     # Status 304:    IfModifiedSince か IfNoneMatch を付けた要求に、取得元が「変わっていない」と
     #                答えた。本文は無い。
     # それ以外の応答と、応答が無いことは、WaitSeconds の秒数を順に待って試し直す。すべて失敗
-    # したら、試行ごとの結果を並べた例外を投げる。gzip のほかの圧縮の応答と、解けない gzip も、
+    # したら、試行ごとの結果を並べた例外を投げる。どの試行にも応答があったときだけ、例外の
+    # Data['CWAnswered'] に、その結果の文を入れる。応答が無い失敗（通信の全体が止まっているときを
+    # 含む）と見分けるため。gzip のほかの圧縮の応答と、解けない gzip も、
     # 失敗。KeepGzip のときは、gzip でない応答も失敗で、その本文は受け取らない。
     # TimeoutSeconds は、1回の試行で、要求を送ってから本文を受け取り終えるまでに待つ秒数。
     # LimitSeconds は、この呼び出しの全体に使える秒数（待ち時間を含む）。尽きたら、例外を投げる。
@@ -101,6 +103,7 @@ function Invoke-CWHttpGet {
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $failures = [Collections.Generic.List[string]]::new()
     $outOfTime = $false
+    $silent = $false
     for ($attempt = 0; $attempt -le $WaitSeconds.Length -and -not $outOfTime; $attempt++) {
         if ($attempt -gt 0) {
             $wait = $WaitSeconds[$attempt - 1]
@@ -160,7 +163,7 @@ function Invoke-CWHttpGet {
             # 理由を問わず、試し直す。待つ時間を過ぎたときは、.NET が要求を取り消す。
             # 取り消しの例外の形は .NET の版で違うので、取り消したかどうかで見分ける。
             if ($cancel.IsCancellationRequested) { $late = $true }
-            else { $failure = '応答なし（' + $_.Exception.GetBaseException().Message + '）' }
+            else { $silent = $true; $failure = '応答なし（' + $_.Exception.GetBaseException().Message + '）' }
         }
         finally {
             # 本文を受け取っている途中の応答は、ここで閉じると、接続ごと打ち切られる。
@@ -170,6 +173,7 @@ function Invoke-CWHttpGet {
         }
         if ($late) {
             if ($LimitSeconds -ge 0 -and $clock.Elapsed.TotalSeconds -ge $LimitSeconds) { $outOfTime = $true; break }
+            $silent = $true
             $failure = '応答なし（' + [Math]::Round($timeout) + '秒待った）'
         }
         $failures.Add($failure)
@@ -179,5 +183,8 @@ function Invoke-CWHttpGet {
         if ($failures.Count -gt 0) { $text += '（' + ($failures.ToArray() -join '、') + '）' }
         throw $text
     }
-    throw ($Url + ': ' + ($failures.ToArray() -join '、'))
+    $reasons = $failures.ToArray() -join '、'
+    $problem = [InvalidOperationException]::new($Url + ': ' + $reasons)
+    if (-not $silent) { $problem.Data['CWAnswered'] = $reasons }
+    throw $problem
 }

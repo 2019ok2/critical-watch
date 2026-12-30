@@ -28,6 +28,6 @@ foreach ($target in $read.Settings.Targets) {
     if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
     Write-Host $line
 }
-$labels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RedHat = 'Red Hat' }
+$labels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
 Write-Host ('使う取得元: ' + ((Get-CWUsedSources $read.Settings | ForEach-Object { $labels[$_] }) -join '、'))
 exit 0

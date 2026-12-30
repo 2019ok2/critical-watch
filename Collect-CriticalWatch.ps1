@@ -11,7 +11,7 @@ param(
     # 設定ファイル。既定は、クローンの中の config\settings.json（7.3）。
     [string]$SettingsPath = (Join-Path $PSScriptRoot 'config\settings.json'),
     # 渡すと、その取得元の調査と、判定だけを行う（8章）。
-    [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')][string]$Source = ''
+    [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0

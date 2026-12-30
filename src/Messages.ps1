@@ -17,7 +17,7 @@ $script:CWToastDetailLength = 60
 $script:CWShownRows = 5
 $script:CWRowStatusLabels = @{ Affected = '影響あり'; NotAffected = '影響なし'; UnderInvestigation = '調査中' }
 $script:CWShownInvariant = [Globalization.CultureInfo]::InvariantCulture
-$script:CWSourceLabels = @{ NVD = 'NVD'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle'; CISAKEV = 'CISA KEV' }
+$script:CWSourceLabels = @{ NVD = 'NVD'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV' }
 # リンクの並び（5.8）: 監視製品の取得元を先に、CISA KEV を最後に。
 $script:CWLinkOrder = @('RedHat', 'AmazonLinux2023', 'OracleMySQL', 'NVD', 'CISAKEV')
 # 理由の名前（5.3 の表）。
@@ -262,6 +262,23 @@ function Format-CWReasonLine {
     return $label + ': ' + ($parts.ToArray() -join '。')
 }
 
+function Get-CWRdsLine {
+    # MySQL の知らせに添える、RDS で直った版の1行（5.8）。添えないときは $null。Rds は、
+    # @{ Records = CVE -> @{ Versions }（一度も読めていなければ $null）; Failed = 今回は取得できなかったか }。
+    # RDS を使わないときは、Rds が $null。ページに載っていないことを、直っていないとは書かない（7.1）。
+    param([Parameter(Mandatory = $true)][string]$Key, [Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)]$Product, [AllowNull()]$Rds)
+    if ($null -eq $Rds -or $Name -cne 'MySQL' -or [string]$Product['Kind'] -cne 'Product') { return $null }
+    $tail = ''
+    if ($Rds['Failed']) { $tail = '。今回は取得できず。前に読めた内容' }
+    if ($null -ne $Rds['Records'] -and (Test-CWKey $Rds['Records'] $Key)) { return 'RDS で直った版（AWS の記載）: ' + ((Get-CWItems $Rds['Records'][$Key]['Versions']) -join '、') + $tail }
+    # RDS で動くのは MySQL Server だけ。MySQL Workbench などの CVE には、書かない。
+    $server = $false
+    foreach ($row in (Get-CWItems $Product['Rows'])) { if ([string]$row['Item'] -ceq 'MySQL Server') { $server = $true } }
+    if (-not $server) { return $null }
+    if ($null -eq $Rds['Records']) { return 'RDS で直った版: AWS のページを読めていないので、分からない' }
+    return 'RDS で直った版: AWS の一覧に、まだ無い。ふつうのマイナーバージョン（8.4.13 など）で直ったものは、一覧に載らない' + $tail
+}
+
 function Get-CWLinkText {
     # 記録を持つ取得元ごとの、その記録へのリンク。決まった形の URL で作る（5.8）。
     param([Parameter(Mandatory = $true)][string]$Key, [AllowNull()]$Links)
@@ -320,7 +337,7 @@ function New-CWEventMessage {
     # 重大の出来事（5.8）。1つの CVE に1通。Failed は、その回に取得できなかった取得元。Collection は、収集の
     # 実行ID（フッターの時刻）。上限を超えるメッセージは、説明文を、次に根拠の行を載せない。
     param(
-        [Parameter(Mandatory = $true)]$Event, [AllowEmptyCollection()][string[]]$Failed = @(),
+        [Parameter(Mandatory = $true)]$Event, [AllowEmptyCollection()][string[]]$Failed = @(), [AllowNull()]$Rds,
         [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
     )
     $now = $Event.Now
@@ -338,6 +355,8 @@ function New-CWEventMessage {
         }
         foreach ($name in (Get-CWItems $now['Related'])) {
             foreach ($line in (Format-CWProductLines -Name $name -Product $now['Products'][$name] -Failed $Failed -Zone $Zone -NoRows:($detail -ceq 'NoRows'))) { $body.Add((New-CWCardLine -Text $line)) }
+            $line = Get-CWRdsLine -Key $Event.Key -Name $name -Product $now['Products'][$name] -Rds $Rds
+            if ($line) { $body.Add((New-CWCardLine -Text $line)) }
         }
         if ($now['KevAdded']) {
             $line = 'CISA KEV 掲載 ' + (Format-CWShownDate -Time $now['KevAdded'] -Zone $Zone)
@@ -360,7 +379,7 @@ function New-CWEventMessage {
 
 function Get-CWImportantBlocks {
     # 重要のまとめの1件（5.8）: CVE と理由、理由ごとの1行、関係ありの製品の1行、リンク。
-    param([Parameter(Mandatory = $true)]$Event, [AllowEmptyCollection()][string[]]$Failed = @(), [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
+    param([Parameter(Mandatory = $true)]$Event, [AllowEmptyCollection()][string[]]$Failed = @(), [AllowNull()]$Rds, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
     $now = $Event.Now
     $labels = [Collections.Generic.List[string]]::new()
     $lines = [Collections.Generic.List[string]]::new()
@@ -378,6 +397,8 @@ function Get-CWImportantBlocks {
         $label = $name
         if ($shown.Count -gt 0) { $label += '（' + ($shown.ToArray() -join '、') + '）' }
         $lines.Add([string](Format-CWProductLines -Name $label -Product $product -Failed $Failed -Zone $Zone -NoRows)[0])
+        $line = Get-CWRdsLine -Key $Event.Key -Name $name -Product $product -Rds $Rds
+        if ($line) { $lines.Add($line) }
     }
     $blocks = [Collections.Generic.List[object]]::new()
     $blocks.Add((New-CWCardLine -Text ($Event.Key + '  ' + ($labels.ToArray() -join '・')) -Bold -Separator))
@@ -392,7 +413,7 @@ function New-CWImportantMessages {
     # RunId は判定の実行ID（メッセージの ID に使う）。返すもの: メッセージの一覧。無ければ、空。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Events, [Parameter(Mandatory = $true)][string]$RunId,
-        [AllowEmptyCollection()][string[]]$Failed = @(), [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
+        [AllowEmptyCollection()][string[]]$Failed = @(), [AllowNull()]$Rds, [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
     )
     if (-not $Collection) { $Collection = $RunId }
     $build = {
@@ -409,7 +430,7 @@ function New-CWImportantMessages {
     $group = $null
     $size = 0
     foreach ($event in $Events) {
-        $blocks = Get-CWImportantBlocks -Event $event -Failed $Failed -Zone $Zone
+        $blocks = Get-CWImportantBlocks -Event $event -Failed $Failed -Rds $Rds -Zone $Zone
         $bytes = $blocks.Length
         foreach ($block in $blocks) { $bytes += [Text.Encoding]::UTF8.GetByteCount((ConvertTo-CWJson $block)) }
         if ($null -eq $group -or $size + $bytes -gt $script:CWTeamsLimitBytes) { $group = [Collections.Generic.List[object]]::new(); $groups.Add($group); $size = $empty }
@@ -437,8 +458,8 @@ function Format-CWStartCounts {
 }
 
 function Get-CWStartItemLine {
-    # 監視の開始の1件（5.8）: CVE、関係ありの製品、その製品でのいちばん高いスコア、悪用の確認。
-    param([Parameter(Mandatory = $true)]$Item)
+    # 監視の開始の1件（5.8）: CVE、関係ありの製品、その製品でのいちばん高いスコア、悪用の確認、RDS で直った版。
+    param([Parameter(Mandatory = $true)]$Item, [AllowNull()]$Rds)
     $names = [Collections.Generic.List[string]]::new()
     $rating = $null
     foreach ($name in $Item['Products'].Keys) {
@@ -453,6 +474,9 @@ function Get-CWStartItemLine {
     if ($null -ne $Item['MaxScore']) { $parts.Add('CVSS ' + (Format-CWScoreValue $Item['MaxScore'])) }
     elseif ($null -ne $rating) { $parts.Add($rating.Rater + ' の評価 ' + $rating.Level) }
     if ($Item['KevAdded']) { $parts.Add('KEV') }
+    if ($null -ne $Rds -and $null -ne $Rds['Records'] -and (Test-CWKey $Item['Products'] 'MySQL') -and (Test-CWKey $Rds['Records'] ([string]$Item.Key))) {
+        $parts.Add('RDS で直った版 ' + ((Get-CWItems $Rds['Records'][[string]$Item.Key]['Versions']) -join '、'))
+    }
     return $Item.Key + '  ' + ($parts.ToArray() -join '・')
 }
 
@@ -494,6 +518,8 @@ function Get-CWStartScopeLines {
             if ($pending.Count -gt 0) { $unchecked.Add($label + ' は、' + ($pending -join '、') + ' をまだ確かめていない') }
         }
         elseif (-not $entry['Read']) { $unchecked.Add($label + ' は取得できず') }
+        # AWS のページは、直った CVE のすべてを載せてはいないので、「全件」とは書かない（7.1）。
+        elseif ([string]$entry['Source'] -ceq 'RdsMySQL') { $checked.Add($label + ' は AWS のページにある分') }
         else { $whole.Add($label) }
         if ($entry['Unread'] -and [int]$entry['Unread'] -gt 0) { $unchecked.Add($label + ' の読めない記録 ' + [int]$entry['Unread'] + '件') }
     }
@@ -545,7 +571,7 @@ function New-CWStartMessage {
     # 監視の開始（5.5、5.8）: 何を数え、何を確かめ、何を確かめていないか。監視を始めた製品の内訳。
     # そして、1通に収まるだけの記録を、1件1行で載せる。Coverage と Counts は Get-CWStartScopeLines の形。
     param(
-        [Parameter(Mandatory = $true)]$Start, [AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts,
+        [Parameter(Mandatory = $true)]$Start, [AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [AllowNull()]$Rds,
         [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
     )
     if (-not $Collection) { $Collection = [string]$Start.RunId }
@@ -561,7 +587,7 @@ function New-CWStartMessage {
         foreach ($line in $scopeLines) { $body.Add((New-CWCardLine -Text $line)) }
         foreach ($entry in (Get-CWItems $Start['Breakdown'])) { $body.Add((New-CWCardLine -Text (Get-CWStartBreakdownLine -Entry $entry -Covered $covered.ToArray()))) }
         for ($i = 0; $i -lt $Shown; $i++) {
-            $line = New-CWCardLine -Text (Get-CWStartItemLine $items[$i])
+            $line = New-CWCardLine -Text (Get-CWStartItemLine -Item $items[$i] -Rds $Rds)
             if ($i -eq 0) { $line.separator = $true; $line.spacing = 'Medium' }
             $body.Add($line)
         }
@@ -607,6 +633,12 @@ function New-CWProblemMessage {
         elseif ($Problem['Detail']) { $line += (Get-CWShortText -Text $Problem['Detail'] -Length $script:CWDetailLength) }
         $body.Add((New-CWCardLine -Text $line))
         switch ($type) {
+            { $_ -ceq 'SourceUnread' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } { $body.Add((New-CWCardLine -Text '読めた版は、知らせに添える。MySQL の判定には使っていない。AWS のページで確かめる')); break }
+            { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } {
+                $body.Add((New-CWCardLine -Text 'この間、RDS で直った版は、新しくならない。MySQL の判定は、Oracle の勧告で続けている'))
+                $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
+                break
+            }
             'SourceUnread' { $body.Add((New-CWCardLine -Text ('読めた記録は判定に使った。読めない記録が重大かどうかは分からない。' + $subject + ' の原典で確かめる'))) }
             'SourceFailed' {
                 $body.Add((New-CWCardLine -Text ('この間、' + $subject + ' の範囲は確かめていない。0件という意味ではない')))

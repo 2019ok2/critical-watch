@@ -34,7 +34,7 @@
 ## 2. 文字と書式
 
 - 人が読む文は、すべて日本語（R10）。コメント、例外の文、画面とログの文、テストの確かめの文、コミットの文。
-- `.ps1` は、UTF-8 の BOM 付き。Windows PowerShell 5.1 は、BOM の無いファイルを Windows の既定の文字コードで読むので、日本語が壊れる。`.md` は、BOM なし。
+- `.ps1` は、UTF-8 の BOM 付き。Windows PowerShell 5.1 は、BOM の無いファイルを Windows の既定の文字コードで読むので、日本語が壊れる。`.md` と `.sh` は、BOM なし。
 - 改行は LF。
 - 対象は、Windows PowerShell 5.1 だけ（2026-12-25 の指示）。PowerShell 7 用のコードは書かない。確かめるのも 5.1 だけ。
 
@@ -56,11 +56,12 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealRds.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealLevel.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
@@ -71,6 +72,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 `tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
 
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。約3分かかります。
+
+`tests\Test-RealRds.ps1` は、AWS の RDS のページを、収集のコードで取り、テストが別の切り方で数えた、版ごとの CVE と比べます。失敗は、本物の 404 が返る URL へ向けて起こします。`-Part Page`（約1分）と `-Part Notice`（約3分）に分けて、同時に動かせます。
 
 `tests\Test-RealCisaKev.ps1` は、CISA KEV を、収集のコードで公式サイトから取り、テストが自分で取って読んだ一覧と、すべての項目を比べます。約25秒かかります。
 
@@ -105,6 +108,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 - **画面に出す文に「〜」を使わない。** 5.1 の画面の文字コード（CP932）で、`?` になる。
 - **すべての記録を判定に通すと遅い。** 約2万件で100秒かかる。`Test-CWMayBeKept` で、当たり得ないものを先に外す。
 - **最上位では、`$script:名前` と `$名前` は同じ変数。** 控えておく変数と、結果を受ける変数に、同じ名前を付けると、上書きされる。
+- **スクリプトブロックの中の `$名前` は、呼んだ側の変数を見る。** テストが `Invoke-CWCollection -Fetch` に渡したブロックの中で `& $fetch` と書くと、関数の引数 `$Fetch`（そのブロック自身）を呼び、終わりなく呼び直して失敗した。取得元の失敗と見分けにくいので、`$script:fetch` と書く。
+- **`$Matches` は、次に成功した `-match` で上書きされる。** 1つの条件に `-match` を2つ書くと、前の結果は読めない。正規表現を1つにまとめる。
 - **エラーを隠さない。** 出力の捨て先への書き込み、`-ErrorAction SilentlyContinue`、空の `catch` は、R10 の検査が見つける。
 
 ## 5. NVD について測って分かったこと
@@ -128,9 +133,16 @@ Oracle について測って分かったことは、次のとおりです（15�
 - 文書の URL が HTTP 200 を返しても、中身が文書とは限らない。2026-12-25 に、12月の文書の URL に、RSS の XML が置かれていた。
 - 同じ CVE が、違うスコアで、複数の文書に載る。文書が1つ欠けると、重大な CVE のスコアが下がったように見える。一部しか読めなかった回は、無いことから、減ったと決めない。
 
+AWS の RDS のページについて分かったことは、次のとおりです（15章の実験 AI）。
+
+- ユーザーガイドのページは、URL の末尾を `.md` にすると、同じ内容の Markdown で取れる。更新時刻と印のどちらを付けた要求にも、304 が返る。
+- 載っているのは、RDS の修正版（`8.4.13.R5` など）と、延長サポートの版だけ。載っていないことを、「直っていない」と書かない。
+- MySQL の CVE でも、`MySQL Shell` のように、RDS に入らない製品だけのものがある。
+
 公開元の一覧と突き合わせて分かったことは、次のとおりです（15章の実験 AE）。
 
 - CISA KEV の GitHub の写しは、CISA の公式サイトより、数時間から半日遅れる。収集は、公式サイトから取る。写しや二次の置き場を使うときは、元の置き場との時刻の差を、先に測る。
+- 同じソフトでも、取得元によって、名前の後に番号が付く（KEV は Log4j を「Log4j2」と書く）。名前の当て方を変えるときは、KEV の実際の表記で確かめる（15章の実験 AJ）。
 - Red Hat の公開の検索（`cve.json`）の `affected_packages` で、`.el8` の後に字が続くもの（`.el8sat`、`.el8jbcs`、`.el8ost`、`.el8sso`）は、RHEL 8 ではなく、別の製品のパッケージ。
 - 調査の記録の文字を探すと、`Cleared`（影響なしだけだった CVE の ID）にも当たる。記載があるかは、`"<ID>":{` の形で探す。
 - ALAS の勧告は、1件に数百の CVE を含む。ほかの製品で当たる CVE の「関係ありの製品が増えた」を、そのまま知らせると、勧告1件が、数十件の知らせになる。その製品だけで条件に当たるかを、先に見る（`docs/design.md` 5.3）。
