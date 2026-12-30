@@ -46,7 +46,7 @@ owned() { rpm -qf --quiet "$1" >/dev/null 2>&1; }
   find / -regextype posix-extended "${skip[@]}" -o -type d -name node_modules -prune -print 2>/dev/null |
     while IFS= read -r dir; do
       for file in "$dir"/*/package.json "$dir"/@*/*/package.json; do
-        [ -f "$file" ] && ! owned "$file" && printf 'npm\t%s\t%s\t%s\n' "$(sed -n 's/^ *"name": *"\([^"]*\)".*/\1/p' "$file" | head -1)" "$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$file" | head -1)" "$file"
+        [ -f "$file" ] && ! owned "$file" && printf 'npm\t%s\t%s\t%s\n' "$(sed -n 's/^[[:space:],]*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -1)" "$(sed -n 's/^[[:space:],]*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$file" | head -1)" "$file"
       done
     done
   # コンテナーのイメージ

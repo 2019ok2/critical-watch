@@ -16,8 +16,6 @@
 
 $script:CWObservationInvariant = [Globalization.CultureInfo]::InvariantCulture
 $script:CWCvePattern = '^CVE-[0-9]{4}-[0-9]{4,}$'
-# 公開元の深刻度の語。取得元によって大文字と小文字の書き方が違うので、判定が知っている形にそろえる。
-$script:CWLevelNames = @{ critical = 'Critical'; important = 'Important'; high = 'High'; moderate = 'Moderate'; medium = 'Medium'; low = 'Low' }
 
 function New-CWObservation {
     # 応答に記載の無い Scores と Rows は $null にする。
@@ -91,14 +89,6 @@ function Get-CWJsonValue {
         'Count' { if (-not ($value -is [int] -or $value -is [long]) -or $value -lt 0) { throw ($Where + ': ' + $Name + ' が0以上の整数ではありません。') } }
     }
     return $value
-}
-
-function ConvertTo-CWLevel {
-    # 公開元の深刻度の語を、判定が知っている形にする。知らない語は、そのまま返す。
-    param([Parameter(Mandatory = $true)][string]$Text)
-    $name = $Text.Trim().ToLowerInvariant()
-    if ($script:CWLevelNames.ContainsKey($name)) { return $script:CWLevelNames[$name] }
-    return $Text.Trim()
 }
 
 function Get-CWCvssVersion {
