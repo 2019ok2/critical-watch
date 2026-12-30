@@ -14,6 +14,7 @@
 | 設定、取得元ごとの調査、判定、記録の保存 | 作った。手で動かす |
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
 | Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
+| サーバーに入っているパッケージの一覧（`Except` に書く名前を選ぶため） | 作った。公開コンテナーで確かめた。運用中のサーバーでは、まだ動かしていない |
 | 定期報告、タスクの登録（自動で動かすこと）、状態のまとめ | まだ無い |
 | Windows 通知、画面 | まだ無い |
 
@@ -40,7 +41,7 @@ Copy-Item .\config\settings.sample.json .\config\settings.json
 |---|---|
 | `Products` | 基本の製品。`RHEL 8`、`Amazon Linux 2023`、`MySQL` から選ぶ。RHEL 8 と Amazon Linux 2023 の配布元のパッケージ（openssl、openssh など）は、すべて対象に入るので、1つずつ書かない |
 | `Software` | 配布元のほかから、個別に入れたソフトの名前。無ければ空（`[]`）にする |
-| `Except` | 通知から除く行の名前。入れていないパッケージ（`webkit2gtk3` など）や、名前の似た別の製品（`openssl_encrypt` など）を書く |
+| `Except` | 通知から除く行の名前。入れていないパッケージ（`webkit2gtk3` など）や、名前の似た別の製品（`openssl_encrypt` など）を書く。入れていないことは、下の「4. サーバーに入っているパッケージの一覧を作る」で確かめる。はじめは空のままでよい |
 | `ScoreChange` | スコアの変化の通知のしかた |
 
 書いた後に、次で確かめます。取得元にはつなぎません。書き方の詳しい決まりは、設計の 7.3 にあります。
@@ -77,6 +78,38 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 - 終了コードは、0 が成功、2 が運用の問題あり（取得元の失敗、読めない記録、設定の問題、Teams に送れなかったなど）、1 が記録を読めないか保存できないときです。
 - 同時に2つ動かさないでください。同じ出来事が2回確定することがあります。
 
+### 4. サーバーに入っているパッケージの一覧を作る
+
+`Except` に書く名前を選ぶための一覧です。収集は、この一覧を使わないので、作らなくても、検知は変わりません。
+
+1. RHEL 8 と Amazon Linux 2023 の、すべてのサーバーで、次を1回ずつ動かします。読むだけで、サーバーの設定やパッケージは変えません。今のフォルダーに、`<サーバーの名前>.txt` ができます。
+
+   ```bash
+   f="$(uname -n).txt"
+   rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{SUMMARY}\n' > "$f" && echo "# end $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$f"
+   ```
+
+2. できたファイルを、そのまま、この PC の `output\サーバーの一覧\` に写します。画面の文字を写して貼ると、タブが空白に変わって使えません。1台につき、いちばん新しい1つだけを置きます。
+3. 収集（上の3）を1回は動かした後で、次を動かします。1分ほどかかります。
+
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\New-InstalledList.ps1
+   ```
+
+4. `output\標準ソフト一覧\` に、OS ごとに2つの CSV ができます。
+
+| ファイル | 中身 |
+|---|---|
+| `<OS>_導入済みパッケージ_<時刻>.csv` | 入っているパッケージ。版、入っているサーバー、関係する CVE の数 |
+| `<OS>_入っていない名前_<時刻>.csv` | 入っていると分からなかった名前。`Except` に書いてよいのは、区分が「入っていない」のものだけ。件数の多い順に並ぶので、上から選ぶ |
+
+- `Except` に書く前に、その名前のソフトを使っていないことを、人が確かめます。除いたパッケージの脆弱性は、届きません。
+- サーバーが1台でも抜けると、そこにだけ入っているものが「入っていない」に出ます。すべてのサーバーのファイルをそろえます。
+- パッケージを加えたら、一覧を作り直し、`Except` を見直します。
+- 切れたファイルなど、使えないものが1つでもあれば、理由を出して、一覧を作りません（終了コード 2）。
+- `RHEL8_標準パッケージ.csv` と `AmazonLinux2023_標準パッケージ.csv` は、2026-12-24 に公開の情報から作った参考です。サーバーの中身とは違うので、`Except` の根拠に使いません。
+- サーバーの名前と、入っているものの一覧は、公開しません。`output\` は、Git の管理に入りません。
+
 ## ファイル
 
 ### 入口、設定、文書
@@ -86,6 +119,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 | `Collect-CriticalWatch.ps1` | 収集の入口。1回の収集をして、終了コードを返す |
 | `Set-CriticalWatchTeams.ps1` | Teams の Webhook の URL の保存、テスト、取りやめ |
 | `Test-Settings.ps1` | 設定ファイルが通るかと、通らない場所と理由を出す |
+| `New-InstalledList.ps1` | サーバーの RPM の記録から、入っているパッケージと、入っていない名前の一覧を作る |
 | `Test-CriticalWatch.ps1` | オフラインの全テストの入口 |
 | `config\settings.sample.json` | 設定の見本 |
 | `docs\design.md` | 設計、規則（R1〜R10）、経緯、決定の記録、未決事項、実験の記録。コードより先に更新する |
@@ -129,6 +163,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの `rpm` と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
 | `tests\SourceRules.ps1` | 規則（R1、R4、R10）を、ソースの構文から確かめる検査 |
 | `tests\Assert.ps1` | 確かめの関数と、別のプロセスを動かす補助 |
 | `tests\SourceTests.ps1` | 読み取りと判定のテストが共通に使う補助 |
@@ -159,6 +194,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Collect-CriticalWatch.ps1
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealTeams.ps1 -Online
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Test-RealInstalledList.ps1 -Online
 ```
 
 手で作ったデータや、偽の取得元を使うオフラインのテストも残っています。どうするかは、決めていません（設計の14章）。`Test-Collect.ps1` が失敗するので、次の全テストは、今は最後まで通りません。

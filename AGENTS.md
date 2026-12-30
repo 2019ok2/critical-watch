@@ -52,12 +52,13 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File Test-CriticalWatch.ps1
 
 - 今ある、偽の取得元を使うテスト（`tests\FakeSources.ps1`、`tests\Test-Collect.ps1` など）を、残すか外すかは、依頼者がまだ決めていません（`docs/design.md` 14章）。勝手に消さず、勝手に直しません。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealTeams.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1` です。
 
 ```
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealTeams.ps1 -Online
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealInstalledList.ps1 -Online
 ```
 
 `tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
@@ -65,6 +66,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealTeams.ps1
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。約3分かかります。
 
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
+
+`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、本物の `rpm` で、設計書 7.4 のコマンドを、設計書から取り出して動かします。一覧を、`dnf` で別に数えたものと比べます。約5分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
 
 実際のデータで確かめるときの手順は、次のとおりです。
 
@@ -85,6 +88,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\Test-RealTeams.ps1
 - **数は、JSON に書く前に、`[decimal]` などに型をそろえる。**
 - **コマンドレットが返す文字列は、そのまま JSON に書けないことがある。** `ConvertFrom-SecureString` の結果を `ConvertTo-CWJson` に渡すと、「循環参照」で失敗した。`[string]( )` で、普通の文字列に直す。
 - **Windows PowerShell 5.1 は、JSON を読むのが遅い。** NVD の1ページ（2,000件）を読むのに、中央値で約17秒かかった。時間の見積もりは、5.1 で測る。
+- **BOM の無い `.ps1` は、手元の試しのスクリプトでも動かない。** 日本語があると、構文の誤りになる。
+- **画面に出す文に「〜」を使わない。** 5.1 の画面の文字コード（CP932）で、`?` になる。
+- **すべての記録を判定に通すと遅い。** 約2万件で100秒かかる。`Test-CWMayBeKept` で、当たり得ないものを先に外す。
 - **エラーを隠さない。** 出力の捨て先への書き込み、`-ErrorAction SilentlyContinue`、空の `catch` は、R10 の検査が見つける。
 
 ## 5. NVD について測って分かったこと
@@ -107,6 +113,13 @@ Oracle について測って分かったことは、次のとおりです（15�
 
 - 文書の URL が HTTP 200 を返しても、中身が文書とは限らない。2026-12-25 に、12月の文書の URL に、RSS の XML が置かれていた。
 - 同じ CVE が、違うスコアで、複数の文書に載る。文書が1つ欠けると、重大な CVE のスコアが下がったように見える。一部しか読めなかった回は、無いことから、減ったと決めない。
+
+サーバーに入っているパッケージについて分かったことは、次のとおりです（`docs/design.md` 7.4、15章の実験 AA、AB）。
+
+- 入っているパッケージの一覧は、**運用しているサーバーの RPM の記録**から作る（2026-12-31 の指示）。公開イメージ、インストーラーの定義、互換 OS からは作らない。運用で変わった分が載らず、`rhc` や `insights-client` のような RHEL だけのものも抜ける。
+- 公開元の名前は、モジュールの名札（`httpd:2.4`）、元のパッケージの名前（`openssl`）、パッケージの名前（`mod_http2`）の、どれかで書かれる。1つでも省くと、入っているものを「入っていない」と間違える。実際のデータで、どれも起きた。
+- `dnf module list --enabled` は、パッケージを消した後も、モジュールを「使う」と示す。入っているかどうかは、パッケージの `MODULARITYLABEL` で見る。
+- WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
 
 ## 6. 取得元と、通知の範囲
 
