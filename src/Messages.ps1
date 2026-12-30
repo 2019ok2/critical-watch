@@ -13,7 +13,7 @@ $script:CWTeamsLimitBytes = 25600
 $script:CWDescriptionLength = 120
 $script:CWDetailLength = 200
 $script:CWToastDetailLength = 60
-# メッセージに製品ごとに載せる行の数。画面にはすべて載る（5.8）。
+# メッセージに製品ごとに載せる行の数と、重要のまとめに載せる行の名前の数（5.8）。
 $script:CWShownRows = 5
 $script:CWRowStatusLabels = @{ Affected = '影響あり'; NotAffected = '影響なし'; UnderInvestigation = '調査中' }
 $script:CWShownInvariant = [Globalization.CultureInfo]::InvariantCulture
@@ -188,7 +188,7 @@ function Format-CWProductLines {
     $lines.Add($first)
     $rows = Get-CWItems $Product['Rows']
     if ($NoRows) {
-        if ($rows.Count -gt 0) { $lines.Add('  根拠の ' + $rows.Count + '行は、収集の PC の画面で見られる') }
+        if ($rows.Count -gt 0) { $lines.Add('  根拠の ' + $rows.Count + '行は、大きさの上限に収まらないので載せない。収集の PC の判定の記録にある') }
         return , $lines.ToArray()
     }
     $shown = [Math]::Min($rows.Count, $script:CWShownRows)
@@ -245,6 +245,7 @@ function Format-CWReasonLine {
             if ($before['KevAdded'] -and -not $Now['KevAdded']) { $parts.Add('CISA KEV の掲載が終わった') }
             if ((Get-CWItems $Now['Related']).Count -eq 0) { $parts.Add('関係ありの監視製品が無くなった') }
             elseif ($before['Critical'] -and -not $Now['Critical']) { $parts.Add('重大の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
+            elseif (-not $before['Critical'] -and -not $before['KevAdded']) { $parts.Add('重要の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
             if ($parts.Count -eq 0) { $parts.Add('通知の条件に当たらなくなった') }
         }
         'Corrected' {
@@ -299,7 +300,7 @@ function New-CWCardLine {
 function New-CWCardLinks([string]$Markdown) { return [ordered]@{ type = 'TextBlock'; text = $Markdown; wrap = $true } }
 
 function New-CWTeamsMessage {
-    # Id と Kind のメッセージ。今の版と同じく、Body を Adaptive Card に入れる。
+    # Id と Kind のメッセージ。Body を Adaptive Card に入れる。
     param([Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Kind, [Parameter(Mandatory = $true)][object[]]$Body)
     $card = [ordered]@{
         '$schema' = 'http://adaptivecards.io/schemas/adaptive-card.json'
@@ -316,7 +317,7 @@ function New-CWFooter {
 }
 
 function New-CWEventMessage {
-    # 1つの CVE の出来事（5.8）。Failed は、その回に取得できなかった取得元。Collection は、収集の
+    # 重大の出来事（5.8）。1つの CVE に1通。Failed は、その回に取得できなかった取得元。Collection は、収集の
     # 実行ID（フッターの時刻）。上限を超えるメッセージは、説明文を、次に根拠の行を載せない。
     param(
         [Parameter(Mandatory = $true)]$Event, [AllowEmptyCollection()][string[]]$Failed = @(),
@@ -357,14 +358,91 @@ function New-CWEventMessage {
     throw ($Event.Id + ' のメッセージは、説明文と根拠の行を除いても ' + $script:CWTeamsLimitBytes + ' バイトを超えます。')
 }
 
+function Get-CWImportantBlocks {
+    # 重要のまとめの1件（5.8）: CVE と理由、理由ごとの1行、関係ありの製品の1行、リンク。
+    param([Parameter(Mandatory = $true)]$Event, [AllowEmptyCollection()][string[]]$Failed = @(), [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
+    $now = $Event.Now
+    $labels = [Collections.Generic.List[string]]::new()
+    $lines = [Collections.Generic.List[string]]::new()
+    foreach ($reason in (Get-CWItems $Event.Reasons)) {
+        $labels.Add($script:CWReasonLabels[[string]$reason['Name']])
+        $line = Format-CWReasonLine -Reason $reason -Now $now -Zone $Zone
+        if ($line) { $lines.Add((Get-CWShortText -Text $line -Length $script:CWDetailLength)) }
+    }
+    foreach ($name in (Get-CWItems $now['Related'])) {
+        $product = $now['Products'][$name]
+        $names = Get-CWRowNames $product['Rows']
+        $shown = [Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt [Math]::Min($names.Length, $script:CWShownRows); $i++) { $shown.Add((Get-CWShortText -Text $names[$i] -Length $script:CWToastDetailLength)) }
+        if ($names.Length -gt $shown.Count) { $shown.Add('ほか ' + ($names.Length - $shown.Count)) }
+        $label = $name
+        if ($shown.Count -gt 0) { $label += '（' + ($shown.ToArray() -join '、') + '）' }
+        $lines.Add([string](Format-CWProductLines -Name $label -Product $product -Failed $Failed -Zone $Zone -NoRows)[0])
+    }
+    $blocks = [Collections.Generic.List[object]]::new()
+    $blocks.Add((New-CWCardLine -Text ($Event.Key + '  ' + ($labels.ToArray() -join '・')) -Bold -Separator))
+    foreach ($line in $lines) { $blocks.Add((New-CWCardLine -Text $line)) }
+    $links = Get-CWLinkText -Key $Event.Key -Links $now['Links']
+    if ($links) { $blocks.Add((New-CWCardLinks $links)) }
+    return , $blocks.ToArray()
+}
+
+function New-CWImportantMessages {
+    # 重要の出来事のまとめ（5.8）。1通に収まるだけ載せ、残りは次の1通に続ける。どの件も省かない。
+    # RunId は判定の実行ID（メッセージの ID に使う）。返すもの: メッセージの一覧。無ければ、空。
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Events, [Parameter(Mandatory = $true)][string]$RunId,
+        [AllowEmptyCollection()][string[]]$Failed = @(), [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
+    )
+    if (-not $Collection) { $Collection = $RunId }
+    $build = {
+        param([object[]]$Blocks, [int]$Number, [int]$Total)
+        $headline = '重要  ' + $Events.Length + '件'
+        if ($Total -gt 1) { $headline += '（' + $Number + '/' + $Total + '）' }
+        $id = $RunId + '_important_' + $Number
+        $body = @(New-CWCardLine -Text $headline -Bold -Size 'Large' -Color 'Accent') + $Blocks + @(New-CWFooter -RunId $Collection -Id $id -Zone $Zone)
+        return New-CWTeamsMessage -Id $id -Kind 'Important' -Body $body
+    }
+    # 1件ごとの大きさを足して分ける。区切りの「,」の分と、見出しの番号の桁の分を、余分に見る。
+    $empty = (& $build @() 9999 9999).Bytes
+    $groups = [Collections.Generic.List[object]]::new()
+    $group = $null
+    $size = 0
+    foreach ($event in $Events) {
+        $blocks = Get-CWImportantBlocks -Event $event -Failed $Failed -Zone $Zone
+        $bytes = $blocks.Length
+        foreach ($block in $blocks) { $bytes += [Text.Encoding]::UTF8.GetByteCount((ConvertTo-CWJson $block)) }
+        if ($null -eq $group -or $size + $bytes -gt $script:CWTeamsLimitBytes) { $group = [Collections.Generic.List[object]]::new(); $groups.Add($group); $size = $empty }
+        foreach ($block in $blocks) { $group.Add($block) }
+        $size += $bytes
+    }
+    $messages = [Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $groups.Count; $i++) {
+        $message = & $build $groups[$i].ToArray() ($i + 1) $groups.Count
+        if ($message.Bytes -gt $script:CWTeamsLimitBytes) { throw ($message.Id + ' のメッセージが、' + $script:CWTeamsLimitBytes + ' バイトを超えました（' + $message.Bytes + ' バイト）。') }
+        $messages.Add($message)
+    }
+    return , $messages.ToArray()
+}
+
+function Format-CWLevelCounts {
+    # 「40件（KEV 12件、重大 8件、重要 20件）」。KEV に載っているものは、評価にかかわらず KEV に数える。
+    param([Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][int]$Kev, [Parameter(Mandatory = $true)][int]$Important)
+    return ([string]$Count + '件（KEV ' + $Kev + '件、重大 ' + ($Count - $Kev - $Important) + '件、重要 ' + $Important + '件）')
+}
+
+function Format-CWStartCounts {
+    param([Parameter(Mandatory = $true)]$Start)
+    return Format-CWLevelCounts -Count ([int]$Start['Count']) -Kev ([int]$Start['KevCount']) -Important ([int]$Start['ImportantCount'])
+}
+
 function Get-CWStartItemLine {
     # 監視の開始の1件（5.8）: CVE、関係ありの製品、その製品でのいちばん高いスコア、悪用の確認。
     param([Parameter(Mandatory = $true)]$Item)
-    $now = $Item.Now
     $names = [Collections.Generic.List[string]]::new()
     $rating = $null
-    foreach ($name in (Get-CWItems $now['Related'])) {
-        $product = $now['Products'][$name]
+    foreach ($name in $Item['Products'].Keys) {
+        $product = $Item['Products'][$name]
         if ([string]$product['Value'] -ceq 'UnderInvestigation') { $names.Add($name + '（調査中）') } else { $names.Add($name) }
         if ($product['Rating'] -and ($null -eq $rating -or [int]$script:CWRatingRanks[[string]$product['Rating']] -gt [int]$script:CWRatingRanks[[string]$rating['Level']])) {
             $rating = [ordered]@{ Rater = [string]$product['Rater']; Level = [string]$product['Rating'] }
@@ -372,9 +450,9 @@ function Get-CWStartItemLine {
     }
     $parts = [Collections.Generic.List[string]]::new()
     $parts.Add(($names.ToArray() -join '、'))
-    if ($null -ne $now['MaxScore']) { $parts.Add('CVSS ' + (Format-CWScoreValue $now['MaxScore'])) }
+    if ($null -ne $Item['MaxScore']) { $parts.Add('CVSS ' + (Format-CWScoreValue $Item['MaxScore'])) }
     elseif ($null -ne $rating) { $parts.Add($rating.Rater + ' の評価 ' + $rating.Level) }
-    if ($now['KevAdded']) { $parts.Add('KEV') }
+    if ($Item['KevAdded']) { $parts.Add('KEV') }
     return $Item.Key + '  ' + ($parts.ToArray() -join '・')
 }
 
@@ -434,7 +512,7 @@ function Get-CWStartBreakdownLine {
     param([Parameter(Mandatory = $true)]$Entry, [AllowEmptyCollection()][string[]]$Covered = @())
     $name = [string]$Entry['Product']
     $names = Format-CWCountedNames -Names $Entry['Names'] -More ([int]$Entry['More'])
-    if ([string]$Entry['Kind'] -ceq 'Software') {
+    if ($null -ne $Entry['Matched']) {
         $byNvd = $Covered -ccontains $name
         if ([int]$Entry['Matched'] -eq 0) {
             if ($byNvd) { return $name + ': 過去120日に変更された CVE と、KEV に、この名前に当たるものは無かった。名前の書き方が違うかもしれない' }
@@ -456,6 +534,8 @@ function Get-CWStartScopeText {
     $products = Get-CWItems $Start['Products']
     if ($products.Count -gt 0) { $scopes.Add(($products -join '、') + ' の監視を始めた') }
     elseif ((Get-CWItems $Start['Sources']).Count -gt 0) { $scopes.Add((Get-CWSourceLabels $Start['Sources']) + ' の監視を始めた') }
+    $widened = Get-CWItems $Start['Widened']
+    if ($widened.Count -gt 0) { $scopes.Add(($widened -join '、') + ' の通知の範囲を、重要までに広げた') }
     foreach ($entry in (Get-CWItems $Start['Excepts'])) { $scopes.Add([string]$entry['Product'] + ' の Except から ' + ((Get-CWItems $entry['Names']) -join '、') + ' を外した') }
     if ($scopes.Count -eq 0) { return '' }
     return ($scopes.ToArray() -join '。') + '。'
@@ -469,7 +549,7 @@ function New-CWStartMessage {
         [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
     )
     if (-not $Collection) { $Collection = [string]$Start.RunId }
-    $headline = '監視の開始  ' + (Get-CWStartScopeText $Start) + [int]$Start.Count + '件（うち KEV ' + [int]$Start.KevCount + '件）'
+    $headline = '監視の開始  ' + (Get-CWStartScopeText $Start) + (Format-CWStartCounts $Start)
     $scopeLines = Get-CWStartScopeLines -Coverage $Coverage -Counts $Counts -Zone $Zone
     $covered = [Collections.Generic.List[string]]::new()
     foreach ($entry in $Coverage) { foreach ($item in (Get-CWItems $entry['Since'])) { $covered.Add([string]$item['Name']) } }
@@ -485,12 +565,13 @@ function New-CWStartMessage {
             if ($i -eq 0) { $line.separator = $true; $line.spacing = 'Medium' }
             $body.Add($line)
         }
-        if ($Shown -lt $items.Count) { $body.Add((New-CWCardLine -Text ('本文に ' + $Shown + '件。全 ' + $items.Count + '件は収集の PC の画面で見られる') -Separator)) }
+        if ($Shown -lt $items.Count) { $body.Add((New-CWCardLine -Text ('本文に ' + $Shown + '件。全 ' + $items.Count + '件は、収集の PC の判定の記録 judgements\' + $Start.RunId + '.json にある') -Separator)) }
         $body.Add((New-CWFooter -RunId $Collection -Id $Start.Id -Zone $Zone))
         return New-CWTeamsMessage -Id $Start.Id -Kind 'Start' -Body $body.ToArray()
     }
     # 1通に収まる最も多い件数を、半分ずつ絞って見つける。
-    $low = 0; $high = $items.Count; $fit = $null
+    # 1行は 60 バイトより大きいので、上限までに入る件数より多くは、試さない。
+    $low = 0; $high = [Math]::Min($items.Count, [int]($script:CWTeamsLimitBytes / 60)); $fit = $null
     while ($low -le $high) {
         $middle = [int][Math]::Floor(($low + $high) / 2)
         $message = & $build $middle
@@ -559,8 +640,8 @@ function New-CWReportMessage {
     # Id; RunId（報告を作った収集）; Previous（前の報告を作った判定。最初の報告では、最初の判定）;
     # FinishedAt; Runs（前の報告から後の、収集の回数）;
     # Sources: @{ Source; LastSuccess; FailedSince（最後の取得が成功なら $null）; FileTime（Red Hat のファイルの時点）};
-    # EventReasons: 前の報告から後の各出来事の、最初の理由;
-    # Counts: @{ Products; Software }（監視製品の数）;
+    # EventReasons: 前の報告から後の各出来事の、最初の理由; ImportantCount: そのうち、重要の出来事の数;
+    # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $today = ConvertTo-CWShownTime -Time $Report.RunId -Zone $Zone
@@ -571,11 +652,13 @@ function New-CWReportMessage {
     $failed = [Collections.Generic.List[object]]::new()
     foreach ($entry in $sources) { if ($entry['FailedSince']) { $failed.Add($entry) } }
     $reasons = Get-CWItems $Report.EventReasons
-    if ($failed.Count -eq 0) { $summary = '使っている' + $sources.Count + 'つの取得元をすべて確かめた。通知の対象の更新は' + $reasons.Count + '件' }
+    $updates = [string]$reasons.Count + '件'
+    if ($reasons.Count -gt 0) { $updates += '（重大 ' + ($reasons.Count - [int]$Report.ImportantCount) + '件、重要 ' + [int]$Report.ImportantCount + '件）' }
+    if ($failed.Count -eq 0) { $summary = '使っている' + $sources.Count + 'つの取得元をすべて確かめた。通知の対象の更新は' + $updates }
     else {
         $names = [Collections.Generic.List[string]]::new()
         foreach ($entry in $failed) { $names.Add((Get-CWSourceLabel ([string]$entry['Source']))) }
-        $summary = ($sources.Count - $failed.Count).ToString() + 'つの取得元を確かめた。確かめた範囲で更新は' + $reasons.Count + '件。' + ($names.ToArray() -join '、') + ' は取得できず'
+        $summary = ($sources.Count - $failed.Count).ToString() + 'つの取得元を確かめた。確かめた範囲で更新は' + $updates + '。' + ($names.ToArray() -join '、') + ' は取得できず'
     }
     $body.Add((New-CWCardLine -Text $summary))
     $body.Add((New-CWCardLine -Text ('期間: ' + (Format-CWShownTime -Time $Report.Previous -Zone $Zone) + ' から。収集 ' + $Report.Runs + '回。確認を終えた時刻 ' + (Format-CWShownTime -Time $Report.FinishedAt -Zone $Zone))))
@@ -603,7 +686,13 @@ function New-CWReportMessage {
         $times.Add((Get-CWSourceLabel ([string]$entry['Source'])) + ' ' + $when)
     }
     $body.Add((New-CWCardLine -Text ('最後に成功した時刻: ' + ($times.ToArray() -join '、'))))
-    $body.Add((New-CWCardLine -Text ('監視製品: 基本の製品 ' + [int]$Report.Counts['Products'] + '、個別に入れたソフト ' + [int]$Report.Counts['Software'])))
+    $range = 'すべて重要まで'
+    $narrow = Get-CWItems $Report.Narrow
+    if ($narrow.Count -gt 0) {
+        $range = '重大だけ（' + ($narrow -join '、') + '）'
+        if ($narrow.Count -lt [int]$Report.Counts['Products'] + [int]$Report.Counts['Software']) { $range += '、ほかは重要まで' }
+    }
+    $body.Add((New-CWCardLine -Text ('監視製品: 基本の製品 ' + [int]$Report.Counts['Products'] + '、個別に入れたソフト ' + [int]$Report.Counts['Software'] + '。通知の範囲: ' + $range)))
     $unchecked = 'なし'
     if ($failed.Count -gt 0) {
         $parts = [Collections.Generic.List[string]]::new()
@@ -665,16 +754,17 @@ function New-CWRunToast {
     param([AllowEmptyCollection()][object[]]$Events = @(), $Start)
     $entries = [Collections.Generic.List[string]]::new()
     if ($Events.Count -gt 0) {
-        if ($null -ne $Start) { $entries.Add('監視の開始 ' + [int]$Start.Count + '件（うち KEV ' + [int]$Start.KevCount + '件）') }
+        if ($null -ne $Start) { $entries.Add('監視の開始 ' + (Format-CWStartCounts $Start)) }
         $kev = 0
+        $important = 0
         foreach ($event in $Events) {
             $entries.Add((Get-CWToastEventLine $event))
-            if ($event.Now['KevAdded']) { $kev++ }
+            if ($event.Now['KevAdded']) { $kev++ } elseif ([string]$event.Level -ceq 'Important') { $important++ }
         }
-        $title = 'Critical Watch: 脆弱性 ' + $Events.Count + '件（うち KEV ' + $kev + '件）'
+        $title = 'Critical Watch: 脆弱性 ' + (Format-CWLevelCounts -Count $Events.Count -Kev $kev -Important $important)
     }
     elseif ($null -ne $Start) {
-        $title = 'Critical Watch: 監視の開始 ' + [int]$Start.Count + '件（うち KEV ' + [int]$Start.KevCount + '件）'
+        $title = 'Critical Watch: 監視の開始 ' + (Format-CWStartCounts $Start)
         foreach ($item in (Get-CWItems $Start.Items)) { $entries.Add((Get-CWStartItemLine $item)) }
     }
     else { return $null }

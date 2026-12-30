@@ -1,30 +1,36 @@
 # Critical Watch
 
-公開情報源から、監視している製品の重大な脆弱性の情報を集め、Teams と Windows 通知で知らせる仕組みです。[docs\design.md](docs/design.md) の設計で作っています。作業の進め方と落とし穴は [AGENTS.md](AGENTS.md) にあります。
+公開情報源から、監視している製品の、対応を急ぐ脆弱性の情報を集め、Teams と Windows 通知で知らせる仕組みです。[docs\design.md](docs/design.md) の設計で作っています。作業の進め方と落とし穴は [AGENTS.md](AGENTS.md) にあります。
 
-知らせるのは、設定に書いた製品に関係があり、次のどちらかに当たる脆弱性だけです。
+知らせるのは、設定に書いた製品に関係があり、次のどれかに当たる脆弱性だけです。
 
-- 重大: その製品の公開元の評価が Critical。または、スコアが 9.0 以上で、評価が Moderate でも Low でもない
-- 悪用を確認済み: CISA KEV に載っている
+| 区分 | 条件 | Teams への届き方 |
+|---|---|---|
+| 悪用を確認済み | CISA KEV に載っている | 1件に1通 |
+| 重大 | その製品の公開元の評価が Critical。または、スコアが 9.0 以上で、評価が Moderate でも Low でもない | 1件に1通 |
+| 重要 | その製品の公開元の評価が Important か High。評価の無い取得元（Oracle、NVD）では、スコアが 7.0 以上 | 収集の回ごとに、1通か数通にまとめる |
+
+「重要」を知らせるかどうかは、製品ごとに、設定で切り替えられます（下の「監視の範囲を切り替える」）。
 
 ## 今の状況
 
 | 段階 | 状況 |
 |---|---|
 | 設定、取得元ごとの調査、判定、記録の保存 | 作った |
+| 重大、悪用を確認済み、重要の通知と、製品ごとの範囲の切り替え | 作った。実際の取得元のデータで、テストが別に数えたものと、すべて同じことを確かめた |
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
 | Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
 | サーバーに入っているパッケージの一覧（`Except` に書く名前を選ぶため） | 作った。公開コンテナーで確かめた。運用中のサーバーでは、まだ動かしていない |
 | 定期報告、収集の止まりの見張り、二重に動かさない仕組み | 作った。実際の取得元のデータと、進めた時計で確かめた |
 | Windows 通知 | 作った。実際の画面に出ることは、まだ確かめていない |
+| 認証の要るプロキシ | Windows の認証（NTLM、Negotiate、Kerberos）に応じるようにした。実際のプロキシでは、まだ確かめていない |
 | 自動で動かすこと | 人が、Windows の「タスク スケジューラ」の画面で登録する（下の「5. 自動で動かす」）。登録したタスクでの動作は、まだ確かめていない |
 
 ### まだ作っていないもの
 
 | もの | 無いときの影響 |
 |---|---|
-| 「重要」（Important）の通知 | 公開元の評価が Important で、スコアが 9.0 未満か、スコアの無いものは、KEV に載るまで届かない |
-| 画面（`Open-CriticalWatch.ps1`） | 知らせに「画面で見られる」と出る全件と根拠を、コマンドで見る（[docs\operation-check.md](docs/operation-check.md) の3章）。CSV の出力も、画面で行う予定 |
+| 画面（`Open-CriticalWatch.ps1`） | 監視の開始の全件と根拠を、コマンドで見る（[docs\operation-check.md](docs/operation-check.md) の3章）。CSV の出力も、画面で行う予定 |
 | 確認の記録（未確認、確認中、確認済みとメモ） | 誰が何を確認したかを、このシステムには残せない。画面と一緒に作る |
 | NVD の API キー | ほとんど無い。キーで縮むのは要求の間の待ち時間で、今は、1ページを読む時間（約17秒）のほうが、待ち時間（6.5秒）より長い |
 | 状態のまとめ | 記録が増えると、収集が少しずつ遅くなる。10週間分で約4秒なので、急がない |
@@ -64,6 +70,7 @@ Copy-Item .\config\settings.sample.json .\config\settings.json
 |---|---|
 | `Products` | 基本の製品。`RHEL 8`、`Amazon Linux 2023`、`MySQL` から選ぶ。RHEL 8 と Amazon Linux 2023 の配布元のパッケージ（openssl、openssh など）は、すべて対象に入るので、1つずつ書かない |
 | `Software` | 配布元のほかから、個別に入れたソフトの名前。無ければ空（`[]`）にする |
+| `Level` | 通知の範囲。製品とソフトの1つずつに書く。`Important` は重要まで、`Critical` は重大と悪用を確認済みだけ。書かなければ `Important` |
 | `Except` | 通知から除く行の名前。入れていないパッケージ（`webkit2gtk3` など）や、名前の似た別の製品（`openssl_encrypt` など）を書く。入れていないことは、下の「4. サーバーに入っているパッケージの一覧を作る」で確かめる。はじめは空のままでよい |
 | `ScoreChange` | スコアの変化の通知のしかた |
 
@@ -72,6 +79,27 @@ Copy-Item .\config\settings.sample.json .\config\settings.json
 ```powershell
 powershell -NoProfile -File .\Test-Settings.ps1
 ```
+
+#### 監視の範囲を切り替える
+
+`config\settings.json` を書き換えて保存し、`Test-Settings.ps1` で確かめます。次の収集から効きます。タスクの登録は、変えません。
+
+```json
+{ "Name": "RHEL 8", "Level": "Critical", "Except": ["webkit2gtk3", "firefox", "thunderbird"] },
+{ "Name": "Amazon Linux 2023", "Level": "Important" }
+```
+
+| 切り替えたいこと | 書き換えるところ | 次の収集で届くもの |
+|---|---|---|
+| 重大だけにする | その製品の `Level` を `Critical` にする | 何も届かない。その後の「重要」が止まる |
+| 重要まで広げる | その製品の `Level` を `Important` にする | 新しく範囲に入った分が、「監視の開始」の1通で届く |
+| 製品やソフトを加える | `Products` か `Software` に書く | 加えた分が、「監視の開始」の1通で届く |
+| 製品やソフトを外す | `Products` か `Software` から消す | 何も届かない |
+| 入れていないパッケージを除く | その製品の `Except` に書く | 何も届かない |
+
+- `Critical` にした製品の「重要」は、KEV に載るか、重大に上がるまで届きません。`Critical` にしている製品の名前は、毎日の定期報告に出ます。
+- 「重要」の数は、製品で大きく違います。`Except` が空のとき、RHEL 8 では、この3か月の平日に平均15件、多い日に138件ありました。
+- 書き間違い（`critical`、`High` など）は、通りません。直すまで、前の設定で監視を続け、「設定の問題」として知らせます。
 
 ### 2. Teams の送り先を保存する
 
@@ -92,7 +120,7 @@ powershell -NoProfile -File .\Set-CriticalWatchTeams.ps1
 powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 ```
 
-- 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。
+- 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。プロキシは、Windows の設定に従います。Windows の認証を使うプロキシには、収集を動かしているアカウントで応じます。名前とパスワードを入力させる方式（Basic）のプロキシには、対応していません。
 - Teams には、送り先を最初に保存した後の結果だけを、古い順に送ります。1通につき3回試し、送れなければ、次の収集で続きから送ります。
 - 最初の回は、その時点で当たるものを「監視の開始」の1通にまとめます。2回目からは、変わったものだけを出来事にします。
 - 取得元が前から変わっていなければ、本文を受け取りません。NVD は、前の続きだけを取ります。
@@ -249,8 +277,9 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealCisaKev.ps1` | 実際の CISA KEV を公式サイトから取って、記録が一覧とすべて同じことを確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealLevel.ps1` | 実際の取得元から取って、重大、重要、悪用を確認済みの判定、範囲の切り替え、出来事が、テストが別に数えたものと同じことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
-| `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔を確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
+| `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
 | `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの `rpm` と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
 | `tests\SourceRules.ps1` | 規則（R1、R4、R10）を、ソースの構文から確かめる検査 |
 | `tests\Assert.ps1` | 確かめの関数と、別のプロセスを動かす補助 |
@@ -267,6 +296,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 ```powershell
 powershell -NoProfile -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell -NoProfile -File .\tests\Test-RealCisaKev.ps1 -Online
+powershell -NoProfile -File .\tests\Test-RealLevel.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealTeams.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealMonitor.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealInstalledList.ps1 -Online

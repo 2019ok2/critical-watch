@@ -1,5 +1,5 @@
-﻿# Windows 通知の表示（docs/design.md 5.7）。表示の方法は、本番の今の版（main）の
-# src/WindowsNotification.ps1 と同じ。送信元は、Windows に元から登録されている「Windows PowerShell」を
+﻿# Windows 通知の表示（docs/design.md 5.7）。表示の方法は、前の版と同じ。
+# 送信元は、Windows に元から登録されている「Windows PowerShell」を
 # 使うので、レジストリにもスタートメニューにも書き込まない（4.1）。
 
 $script:CWToastSender = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'

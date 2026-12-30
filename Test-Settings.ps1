@@ -24,7 +24,7 @@ Write-Host '通った。'
 foreach ($target in $read.Settings.Targets) {
     $kind = '個別に入れたソフト'
     if ($target.Kind -ceq 'Product') { $kind = '基本の製品' }
-    $line = $kind + ': ' + $target.Name
+    $line = $kind + ': ' + $target.Name + '（通知の範囲: ' + $script:CWSettingsLevels[$target.Level] + '）'
     if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
     Write-Host $line
 }

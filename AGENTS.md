@@ -56,12 +56,13 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealLevel.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealInstalledList.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
@@ -73,11 +74,13 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealCisaKev.ps1` は、CISA KEV を、収集のコードで公式サイトから取り、テストが自分で取って読んだ一覧と、すべての項目を比べます。約25秒かかります。
 
+`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲の切り替え（約9分）。`-Part Change -Past <前の記録のフォルダー>` は、前に保存した実際の記録から今までの変化（約5分）。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。
+
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
 `tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、本物の `rpm` で、設計書 7.4 のコマンドを、設計書から取り出して動かします。一覧を、`dnf` で別に数えたものと比べます。約5分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
 
-`tests\Test-RealMonitor.ps1` は、実際の CISA KEV、Amazon Linux 2023、NVD から取ったデータで、定期報告、収集の止まり、Windows 通知の内容、二重に動かさないこと、NVD の間隔を確かめます。時計だけを進めて渡します。タスクの登録と、本物の Windows 通知の表示はしません。Teams の代わりに、つながらない送り先を使います。`-Part Monitor` と `-Part Nvd` に分けて、同時に動かせます。
+`tests\Test-RealMonitor.ps1` は、実際の CISA KEV、Amazon Linux 2023、NVD から取ったデータで、定期報告、収集の止まり、Windows 通知の内容、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめます。時計だけを進めて渡します。タスクの登録と、本物の Windows 通知の表示はしません。Teams の代わりに、つながらない送り先を使います。`-Part Monitor` と `-Part Nvd` に分けて、同時に動かせます。
 
 実際のデータで確かめるときの手順は、次のとおりです。
 
@@ -130,6 +133,8 @@ Oracle について測って分かったことは、次のとおりです（15�
 - CISA KEV の GitHub の写しは、CISA の公式サイトより、数時間から半日遅れる。収集は、公式サイトから取る。写しや二次の置き場を使うときは、元の置き場との時刻の差を、先に測る。
 - Red Hat の公開の検索（`cve.json`）の `affected_packages` で、`.el8` の後に字が続くもの（`.el8sat`、`.el8jbcs`、`.el8ost`、`.el8sso`）は、RHEL 8 ではなく、別の製品のパッケージ。
 - 調査の記録の文字を探すと、`Cleared`（影響なしだけだった CVE の ID）にも当たる。記載があるかは、`"<ID>":{` の形で探す。
+- ALAS の勧告は、1件に数百の CVE を含む。ほかの製品で当たる CVE の「関係ありの製品が増えた」を、そのまま知らせると、勧告1件が、数十件の知らせになる。その製品だけで条件に当たるかを、先に見る（`docs/design.md` 5.3）。
+- 判定だけを、前の実際の記録で動かし直すには、記録のフォルダーを写し、必ず失敗する通信の部品を `-Fetch` に渡す。取得元につながず、同じ入力で、直す前と後を比べられる。
 - 運用の手順に書いたコマンドは、文書から取り出して、実際の記録の写しで動かしてから渡す。
 
 サーバーに入っているパッケージについて分かったことは、次のとおりです（`docs/design.md` 7.4、15章の実験 AA、AB）。
@@ -142,7 +147,8 @@ Oracle について測って分かったことは、次のとおりです（15�
 ## 6. 取得元と、通知の範囲
 
 - 目的は、監視製品（RHEL 8、Amazon Linux 2023、MySQL と、設定に書いた、個別に入れたソフト）の、緊急の対応が要る脆弱性を、早く知らせること。製品を問わない通知は、しない。
-- 重大かどうかは、その製品についての、公開元の評価で決める（`docs/design.md` 5.1）。
+- 重大か重要かは、その製品についての、公開元の評価で決める（`docs/design.md` 5.1）。
+- 何を知らせるかは、設定で、製品ごとに切り替える（`Level`。`docs/design.md` 7.3）。省くと、重要まで。知らせが減る側を、既定にしない。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
 - 今できるのは、調査、判定、定期報告、Teams への送信、監視（Windows 通知と、収集の止まり）まで。画面は、まだ作っていない。タスクは、人が画面で登録する。
 - Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。

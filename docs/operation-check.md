@@ -20,9 +20,8 @@
 
 - 確認の期間に突き合わせを毎日するのは、見逃しがあっても、次の平日には人が気づけるようにするためです。
 - 2週間にするのは、週末を2回またぐためです。1回目に問題が見つかっても、直した後の週末をもう一度見られます。
-- 新しい脆弱性の知らせは、`Except` が空なら、ほとんどの週に届きます（2026年10月から12月の公開元の情報で、12週のうち10週）。
-
-> **今、知らせるのは、「重大」（Critical 相当）と、CISA KEV に載ったものだけです。** 「重要」（Important）の通知は、これから作ります。できたら、その通知についても、3.2 の突き合わせをします。
+- 新しい脆弱性の知らせは、`Except` が空なら、ほとんどの週に届きます。2026年10月から12月の公開元の情報では、重大なものは12週のうち10週、RHEL 8 の重要なものは平日65日のうち46日に出ました。重大なものは1件に1通、重要なものは回ごとに「重要」の1通か数通にまとまって届きます。
+- 確認の期間は、どの製品も `Level` を `Important`（重要まで）のままにします。多すぎると分かった製品は、確認を終えた後に `Critical`（重大だけ）にします。
 
 ## 2. 準備
 
@@ -54,29 +53,46 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 - 「監視の開始　初めての収集で n件」
 - 「発生　読めない記録: Oracle」（Oracle の2026年12月の文書が壊れているため。直るまで続く、分かっている問題です。このため、終了コードは 2 になります）
 
-「監視の開始」の1通に載るのは、一部だけです。通知には「全 n件は収集の PC の画面で見られる」と出ますが、画面はまだありません。全件は、次のコマンドで CSV にして見ます。
+「監視の開始」の1通に載るのは、一部だけです。`Except` が空で、3つの製品を書くと、6,000件ほどになります。全件は、次のコマンドで CSV にして見ます。
 
 ```powershell
 $null = New-Item -ItemType Directory -Force .\output
 Get-ChildItem .\records\judgements\*.json |
-    ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Start.Items } |
-    Select-Object @{n='ID';e={$_.Key}}, @{n='製品';e={$_.Now.Related -join '、'}}, @{n='公開元の評価で重大';e={$_.Now.Critical}}, @{n='いちばん高いスコア';e={$_.Now.MaxScore}}, @{n='KEV に載った日';e={$_.Now.KevAdded}} |
+    ForEach-Object { (Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Start.Items } | Where-Object { $_ } |
+    Select-Object @{n='ID';e={$_.Key}},
+        @{n='区分';e={ if ($_.KevAdded) { 'KEV' } elseif ($_.Level -eq 'Critical') { '重大' } else { '重要' } }},
+        @{n='製品と評価';e={ @($_.Products.PSObject.Properties | ForEach-Object { ($_.Name + ' ' + $_.Value.Rating + ' ' + $_.Value.MaxScore).Trim() }) -join '、' }},
+        @{n='パッケージか製品名';e={ @($_.Products.PSObject.Properties | ForEach-Object { $_.Value.Names }) -join '、' }},
+        @{n='KEV に載った日';e={$_.KevAdded}} |
     Export-Csv .\output\監視の開始の一覧.csv -NoTypeInformation -Encoding UTF8
 ```
 
 ### 3.2 見逃しが無いかを、突き合わせる
 
-公開元の一覧から、最近30日の重大なものを集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。30秒ほどかかります。
+公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。1分ほどかかります。
 
 ```powershell
 $from = (Get-Date).AddDays(-30).ToString('yyyy-MM-dd')
+# 設定の通知の範囲。書いていない製品は、集めない
+$level = @{}
+foreach ($item in (Get-Content .\config\settings.json -Raw -Encoding UTF8 | ConvertFrom-Json).Products) {
+    $level[$item.Name] = @('critical', 'important')
+    if ($item.Level -ceq 'Critical') { $level[$item.Name] = @('critical') }
+}
 $ids = @(
-    # Amazon: 深刻度が Critical の勧告
+    # Amazon: 深刻度が Critical か Important の勧告
+    $words = $level['Amazon Linux 2023'] -join '|'
     $page = (Invoke-WebRequest -UseBasicParsing -UserAgent CriticalWatch -Uri 'https://alas.aws.amazon.com/alas2023.html').Content
-    foreach ($row in ($page -split "<tr id='")) { if ($row -match '>Critical</td>' -and $row -match '>(\d{4}-\d\d-\d\d)</td>' -and $Matches[1] -ge $from) { ($row -split "'")[0] } }
-    # Red Hat: 評価が Critical で、RHEL 8 のパッケージの修正が出たもの
-    $found = Invoke-RestMethod -UserAgent CriticalWatch -Uri "https://access.redhat.com/hydra/rest/securitydata/cve.json?after=$from&severity=critical&per_page=1000"
-    foreach ($cve in $found) { if (@($cve.affected_packages) -match '\.el8(_\d+)?(\.\d+)*$|\+el8') { $cve.CVE } }
+    foreach ($row in ($page -split "<tr id='")) { if ($words -and $row -match ('>(' + $words + ')</td>') -and $row -match '>(\d{4}-\d\d-\d\d)</td>' -and $Matches[1] -ge $from) { ($row -split "'")[0] } }
+    # Red Hat: 評価が Critical か Important で、RHEL 8 のパッケージの修正が出たもの
+    foreach ($word in $level['RHEL 8']) {
+        $number = 0
+        do {
+            $number++
+            $found = Invoke-RestMethod -UserAgent CriticalWatch -Uri "https://access.redhat.com/hydra/rest/securitydata/cve.json?after=$from&severity=$word&per_page=1000&page=$number"
+            foreach ($cve in $found) { if (@($cve.affected_packages) -match '\.el8(_\d+)?(\.\d+)*$|\+el8') { $cve.CVE } }
+        } while (@($found).Count -eq 1000)
+    }
     # CISA: 悪用を確認した脆弱性の一覧（KEV）に加わったもの
     $kev = Invoke-RestMethod -UserAgent CriticalWatch -Uri 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
     foreach ($item in $kev.vulnerabilities) { if ($item.dateAdded -ge $from) { $item.cveID } }
@@ -103,7 +119,7 @@ $result | Where-Object { -not $_.知らせた -and $_.記載のある取得元 -
 | 「記載のある取得元」 | 意味 | すること |
 |---|---|---|
 | 空 | 収集がまだ読んでいないか、読み落とした | 「KEV の製品」に、使っていない製品の名前があれば問題ない。ほかは、もう一度収集してから、突き合わせ直す。「KEV の製品」が空の `CVE-`（Red Hat のもの）だけは、次の平日の朝の収集の後まで待つ。それでも残れば、**見逃し** |
-| `RedHat` か `AmazonLinux2023` | 読んだうえで、知らせなかった | 公開元のページを開く。次のどれかなら問題ない。(1) 監視製品は影響なし。(2) その製品での評価が Critical でなく、スコアも 9.0 未満。(3) その製品での評価が Moderate か Low。(4) その行の名前を `Except` に書いた。どれでもなければ、**見逃し**。KEV に載っているものは、(1) と (4) だけを見る |
+| `RedHat` か `AmazonLinux2023` | 読んだうえで、知らせなかった | 公開元のページを開く。次のどれかなら問題ない。(1) 監視製品は影響なし。(2) RHEL 8（か Amazon Linux 2023）での評価が Moderate か Low。Red Hat は、CVE の全体の評価と、製品ごとの評価が違うことがあるので、ページの表の RHEL 8 の行で見る。(3) その行の名前を `Except` に書いた。どれでもなければ、**見逃し**。KEV に載っているものは、(1) と (3) だけを見る |
 
 公開元のページは、Red Hat が `https://access.redhat.com/security/cve/<CVE の番号>`、Amazon が [Amazon Linux 2023 の一覧](https://alas.aws.amazon.com/alas2023.html)、CISA が [KEV カタログ](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) です。
 
@@ -111,7 +127,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 
 この突き合わせに入らないものは、人が見ます。
 
-- **MySQL:** [Oracle の勧告のページ](https://www.oracle.com/security-alerts/) で、いちばん新しい勧告を開き、MySQL の表でスコアが 9.0 以上の CVE を探します。知らせたかどうかは、`$told -contains 'CVE-2026-12345'` のように打つと、`True` か `False` で出ます。**2026年12月の勧告は、収集が読めないので、必ず人が見ます。**
+- **MySQL:** [Oracle の勧告のページ](https://www.oracle.com/security-alerts/) で、いちばん新しい勧告を開き、MySQL の表でスコアが 7.0 以上（`Level` を `Critical` にしたら 9.0 以上）の CVE を探します。知らせたかどうかは、`$told -contains 'CVE-2026-12345'` のように打つと、`True` か `False` で出ます。**2026年12月の勧告は、収集が読めないので、必ず人が見ます。**
 - **Red Hat の、修正がまだ出ていないもの:** Red Hat の公開の検索では、RHEL 8 のものかを一覧で見分けられません。この突き合わせで分かるのは、KEV に載ったものだけです。
 - **個別に入れたソフト:** 「監視の開始」の知らせに、書いたソフトごとの件数と、当たった製品名が載ります。0件のソフトと、知らない製品名が混じるソフトは、書いた名前を見直します。
 
@@ -156,7 +172,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
        Format-Table @{n='受け取られた時刻';e={([datetime]$_.Accepted).ToString('MM-dd HH:mm')}}, Kind, Message -AutoSize
    ```
 
-2. **新しい脆弱性の知らせ:** その週に届いたものを、すべて公開元のページと見比べます。見るのは、製品、評価、スコアと、公開から知らせまでの時間です。Amazon と CISA は、一覧に載った後の、次の収集（30分おき）で届きます。個別に入れたソフトは、2時間ほどです。Red Hat は、まとめのファイルへの反映を待つので、さらに数時間かかることがあります。平日に1日を超えて遅れたものは、知らせてください。
+2. **新しい脆弱性の知らせ:** その週に届いたものを、すべて公開元のページと見比べます。見るのは、製品、評価、スコアと、公開から知らせまでの時間です。「重要」にまとまったものは、多ければ、1通につき3件を選んで見ます。Amazon と CISA は、一覧に載った後の、次の収集（30分おき）で届きます。個別に入れたソフトは、2時間ほどです。Red Hat は、まとめのファイルへの反映を待つので、さらに数時間かかることがあります。平日に1日を超えて遅れたものは、知らせてください。
 3. **ウイルス対策ソフトの履歴:** `C:\CriticalWatch` と `powershell.exe` についての検知が、0件であることを見ます。
 
 ## 6. 起きたときに確かめること
@@ -172,6 +188,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 取得元の失敗が届いた | 直った後に、同じ取得元の「復旧」が届く。失敗していた間に公開されたものが、復旧の後に届いている（3.2 の突き合わせで見る） |
 | 平日の祝日に PC を止めた | 次に動かした日に、「収集の止まり」と定期報告が届く。止めていたためなので、問題ない |
 | 設定を変えた | `Test-Settings.ps1` が通る。次の収集の後に「設定の問題」が届かない。製品かソフトを加えたときは、その分の「監視の開始」が届く |
+| 設定の `Level` を変えた | `Important` に広げたときは、増えた分が「監視の開始」の1通で届く。`Critical` に狭めたときは、何も届かない。次の日の定期報告の「通知の範囲」に、狭めた製品の名前が出る |
 | 新しい脆弱性の知らせが届いた | 5章の2のとおりに、公開元のページと見比べる |
 
 `Except` は、動かし始めて1週間たち、その間の見逃しが0件だったら書きます。書く名前は、README の「4. サーバーに入っているパッケージの一覧を作る」で選びます。書いた後は、その名前だけの脆弱性が、3.2 の2つ目の表に「読んだうえで、知らせなかった」として並びます。

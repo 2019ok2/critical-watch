@@ -11,10 +11,11 @@
 #   (7) 定期報告は、日付が変わった最初の収集だけが作る。収集の回数は、記録のファイルの数と同じ。
 #   (8) 収集が動いている間は、次の収集を始めない。何も書かない。
 #   (9) NVD は、前の調査から約2時間たつまで取らない。
+#   (10) 個別に入れたソフトの範囲を、重大だけから重要までに広げると、増えた分だけを知らせる。
 # 時計だけは、進めたり戻したりして渡す。予定の時刻まで待てないため。取得元の応答は変えない。
 # タスクの登録と、本物の Windows 通知の表示は、しない（4.1）。表示の代わりに、内容を控える。
 #   動かし方: tests\Test-RealMonitor.ps1 -Online [-Part Monitor|Nvd]（約4分）
-# Part: Monitor は (1) から (8) だけ、Nvd は (9) だけ。互いに頼らないので、別々の窓で同時に動かせる。
+# Part: Monitor は (1) から (8) だけ、Nvd は (9) と (10) だけ。互いに頼らないので、別々の窓で同時に動かせる。
 param([switch]$Online, [ValidateSet('', 'Monitor', 'Nvd')][string]$Part = '')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
@@ -29,9 +30,9 @@ $tokyo = [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time')
 $root = New-CWTestFolder 'monitor'
 $data = Join-Path $root 'records'
 $settingsPath = Join-Path $root 'settings.json'
-# 設定は、見本（config\settings.sample.json）と同じ形。
+# 設定は、見本（config\settings.sample.json）と同じ形。通知の範囲は、重大だけにする。
 $scoreChange = '"ScoreChange":{"Notify":true,"Direction":"Both","MinimumDifference":0.1,"NotifyNewScorer":true}'
-$products = '{"Products":[{"Name":"Amazon Linux 2023","Except":[]}],'
+$products = '{"Products":[{"Name":"Amazon Linux 2023","Level":"Critical","Except":[]}],'
 Write-CWNewFile -Path $settingsPath -Text ($products + '"Software":[],' + $scoreChange + '}')
 
 # 基準の日は、明日より後の、最初の月曜から木曜。次の日も平日になる。今日にしないのは、(5) で保存する
@@ -201,6 +202,7 @@ Assert-CWTrue (([string]$last['Text']).Contains('収集 ' + $runs + '回')) ('�
 $events = 0
 foreach ($path in [IO.Directory]::GetFiles((Join-Path $data 'judgements'))) { $events += @((Read-CWJsonFile -Path $path).Value['Events']).Count }
 Assert-CWTrue (([string]$last['Text']).Contains('出来事: ' + $events + '件')) ('定期報告の出来事の件数は、判定の記録の数（' + $events + '）と同じ')
+Assert-CWTrue (([string]$last['Text']).Contains('通知の範囲: 重大だけ（Amazon Linux 2023）')) '定期報告に、範囲を狭めている製品が載る'
 Set-TestTime $day.AddDays(1) '10:30:03'
 $five = Invoke-TestCollection
 foreach ($message in (Read-TestJudgement $five.JudgementId)['Messages']) { Assert-CWTrue ([string]$message['Kind'] -cne 'Report') '次の収集は、定期報告を重ねて作らない' }
@@ -236,7 +238,8 @@ if ($Part -ceq 'Monitor') { Write-Output '合格 Test-RealMonitor（(1) から (
 $script:CWNvdWindowDays = 1
 $data = Join-Path $root 'nvd'
 $nvdSettings = Join-Path $root 'settings-nvd.json'
-Write-CWNewFile -Path $nvdSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat","Except":[]},{"Name":"OpenSSL","Except":[]}],' + $scoreChange + '}')
+# Linux は、1日の変更に、スコアが 7.0 以上 9.0 未満のものが、ほぼ必ずある名前として加える（(10)）。
+Write-CWNewFile -Path $nvdSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat","Level":"Critical"},{"Name":"OpenSSL","Level":"Critical"},{"Name":"WordPress","Level":"Critical"},{"Name":"Linux","Level":"Critical"}],' + $scoreChange + '}')
 $results = [Collections.Generic.List[string]]::new()
 $begin = [DateTimeOffset]::UtcNow.AddHours(-4)
 foreach ($step in @(@(0, 0), @(30, 0), @(90, 0), @(120, -2), @(150, 0))) {
@@ -249,4 +252,32 @@ foreach ($step in @(@(0, 0), @(30, 0), @(90, 0), @(120, -2), @(150, 0))) {
 }
 Assert-CWEqual 'Complete 取らない 取らない Complete 取らない' ($results.ToArray() -join ' ') 'NVD は、始めと、約2時間後にだけ取る'
 Write-Output '合格 (9) NVD の間隔'
+
+# (10) 個別に入れたソフトの、通知の範囲を広げる。NVD からは取り直さない。増えた分は、調査の記録の、
+# スコアが 7.0 以上 9.0 未満の CVE と同じ（調査の記録には、名前に当たる CVE だけが載る）。
+$wideSettings = Join-Path $root 'settings-nvd-wide.json'
+Write-CWNewFile -Path $wideSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat"},{"Name":"OpenSSL"},{"Name":"WordPress","Level":"Important"},{"Name":"Linux"}],' + $scoreChange + '}')
+$script:offset = $begin.AddMinutes(160) - [DateTimeOffset]::UtcNow
+$run = Invoke-CWCollection -DataDirectory $data -SettingsPath $wideSettings -Clock $clock -Zone $tokyo -Source 'NVD'
+$start = (Read-TestJudgement $run.JudgementId)['Start']
+$latest = @{}
+$paths = [IO.Directory]::GetFiles((Join-Path $data 'sites\NVD'))
+[Array]::Sort($paths, [StringComparer]::Ordinal)
+foreach ($path in $paths) { $site = (Read-CWJsonFile -Path $path).Value; if (Test-CWKey $site 'Records') { foreach ($key in $site['Records'].Keys) { $latest[[string]$key] = $site['Records'][$key] } } }
+$wanted = [Collections.Generic.List[string]]::new()
+foreach ($key in $latest.Keys) {
+    $top = 0.0
+    foreach ($score in $latest[$key]['Scores']) { $top = [Math]::Max($top, [double]$score['Score']) }
+    $listed = @($latest[$key]['Rows'] | Where-Object { $_['Status'] -cne 'NotAffected' }).Count
+    if ($latest[$key]['Rejected'] -ne $true -and $listed -gt 0 -and $top -ge 7 -and $top -lt 9) { $wanted.Add($key) }
+}
+$wanted.Sort([StringComparer]::Ordinal)
+Assert-CWTrue ($wanted.Count -gt 0) '名前に当たる、スコアが 7.0 以上 9.0 未満の CVE がある（確かめが、意味を持つ）'
+Assert-CWTrue ($null -ne $start) '範囲を広げると、監視の開始を知らせる'
+$told = [Collections.Generic.List[string]]::new()
+foreach ($item in $start['Items']) { $told.Add([string]$item['Key']) }
+$told.Sort([StringComparer]::Ordinal)
+Assert-CWEqual ($wanted.ToArray() -join ' ') ($told.ToArray() -join ' ') '広げて増えたものは、調査の記録から数えたものと同じ'
+Assert-CWEqual 'Apache Tomcat OpenSSL WordPress Linux' (@($start['Widened']) -join ' ') '広げたソフトの名前'
+Write-Output ('合格 (10) ソフトの範囲を広げる（増えた ' + $told.Count + ' 件）')
 Write-Output ('合格 Test-RealMonitor。記録: ' + $root)

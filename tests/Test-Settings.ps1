@@ -69,6 +69,20 @@ $soft = (Read-Text '{"Products":[],"Software":[{"Name":"Apache Tomcat"}],"ScoreC
 Assert-CWEqual 'NVD,CISAKEV' ((Get-CWUsedSources $soft) -join ',') 'ソフトだけなら、NVD と CISA KEV。'
 Assert-CWEqual 'apache tomcat' $soft.Software[0].Key 'ソフトの名前の、そろえた形。'
 
+# 2の2. 通知の範囲（Level）: 製品ごとに選ぶ。省くと、広いほう（重要まで）。書き間違いは通らない。
+Assert-CWEqual 'Important|Important|Important|Important|Important' (@($settings.Targets | ForEach-Object { $_.Level }) -join '|') '範囲を省くと、重要まで。'
+$levels = Read-Text $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Level": "Critical" }').Replace('{ "Name": "Zabbix" }', '{ "Name": "Zabbix", "Level": "Critical" }').Replace('"Name": "RHEL 8",', '"Name": "RHEL 8", "Level": "Important",')
+Assert-CWTrue $levels.Ok ('範囲は、製品とソフトの両方に書ける: ' + $levels.Reason)
+Assert-CWEqual 'Important|Critical|Important|Important|Critical' (@($levels.Settings.Targets | ForEach-Object { $_.Level }) -join '|') '範囲は、製品ごとに持つ。'
+$written = Get-CWSettingsText $settings
+Assert-CWTrue ((Get-CWSettingsText $levels.Settings) -cne $written) '範囲が違えば、違う設定（次の収集で判定し直す）。'
+Assert-CWEqual $written (Get-CWSettingsText (Read-Text $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Level": "Important" }')).Settings) '省いたときと、重要までと書いたときは、同じ設定。'
+$again = ConvertTo-CWSettings (ConvertFrom-CWJson -Text (Get-CWSettingsText $levels.Settings))
+Assert-CWEqual 'Critical' $again.Products[1].Level '記録に残した設定からも、範囲を読み直せる。'
+foreach ($bad in @('"critical"', '"High"', '"重大"', '""', 'null', '1', '["Critical"]')) {
+    Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Level": ' + $bad + ' }') @('Products[1].Level', 'Critical（重大だけ）', 'Important（重要まで）') ('範囲の書き間違い ' + $bad)
+}
+
 # 3. 名前の書き方: RHEL-8 や rhel 8 は RHEL 8 と同じ。RHEL8 は違う名前。
 foreach ($name in @('RHEL-8', 'rhel 8', ' RHEL  8 ')) {
     $read = Read-Text $sample.Replace('"RHEL 8"', '"' + $name + '"')

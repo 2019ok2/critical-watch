@@ -1,6 +1,6 @@
 ﻿# 設定（docs/design.md 7.3）: 何を監視し、どう通知するか。1つのファイル（config\settings.json）に、
 # 人が書く。このシステムは、読むだけで、書かない。
-# 人が書くのは、名前だけ。使う取得元と、製品名への当て方は、プログラムが持つ
+# 人が書くのは、名前と、通知の範囲（Level）だけ。使う取得元と、製品名への当て方は、プログラムが持つ
 # （下の表と、src/Names.ps1）。
 # ファイルは、全体が通ったときだけ使う。1か所でも通らなければ、そのファイルは使わない。
 # 通る項目だけを使うことも、既定の値に切り替えることもしない。通らなかったときは、場所と理由を
@@ -18,6 +18,9 @@ $script:CWBasicProducts = @(
 )
 # 調査を行う順（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトがあるときだけ。
 $script:CWSourceOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')
+# 通知の範囲（5.1）: Critical は、重大と悪用の確認だけ。Important は、それに加えて、重要も。省いたときは、
+# 知らせが多いほうにする（7.3）。
+$script:CWSettingsLevels = [ordered]@{ Critical = '重大だけ'; Important = '重要まで' }
 $script:CWSettingsInvariant = [Globalization.CultureInfo]::InvariantCulture
 $script:CWSettingsNumber = [regex]::new('\G-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 
@@ -217,12 +220,22 @@ function ConvertTo-CWSettingsExcept {
     return [ordered]@{ Names = $names.ToArray(); Keys = $keys.ToArray() }
 }
 
+function ConvertTo-CWSettingsLevel {
+    # 通知の範囲。無ければ、広いほう。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Item, [Parameter(Mandatory = $true)][string]$Where)
+    if (@($Item.Keys) -cnotcontains 'Level') { return 'Important' }
+    $level = $Item['Level']
+    if ($level -isnot [string] -or @($script:CWSettingsLevels.Keys) -cnotcontains $level) { throw ($Where + '.Level が、Critical（重大だけ）でも Important（重要まで）でもありません: ' + [string]$level) }
+    return $level
+}
+
 function ConvertTo-CWSettings {
     # 読んだ設定（ConvertFrom-CWSettingsJson の結果か、判定の記録に残した設定の中身）を確かめ、
     # 使う形にして返す。最初に見つけた問題で、項目の場所と理由を示して例外を投げる。
     # 返すもの: Products（基本の製品）、Software（個別に入れたソフト）、Targets（その両方。監視
     # 製品）、ScoreChange。監視製品は @{ Name; Key = そろえた名前; Kind = Product か Software;
-    # Source = 基本の製品の取得元; Except = 書かれた除く名前; ExceptKeys = そろえた除く名前 }。
+    # Source = 基本の製品の取得元; Level = 通知の範囲; Except = 書かれた除く名前; ExceptKeys = そろえた
+    # 除く名前 }。
     param([AllowNull()]$Value)
     Assert-CWSettingsObject $Value @('Products', 'Software', 'ScoreChange') -Where '設定'
     $taken = [Collections.Generic.List[string]]::new()
@@ -231,7 +244,7 @@ function ConvertTo-CWSettings {
     $list = ConvertTo-CWSettingsList $Value['Products'] 'Products'
     for ($i = 0; $i -lt $list.Length; $i++) {
         $where = 'Products[' + $i + ']'
-        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Except') -Where $where
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except') -Where $where
         $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
         $key = ConvertTo-CWNameWords $name
         $basic = $null
@@ -240,19 +253,19 @@ function ConvertTo-CWSettings {
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Except = $except.Names; ExceptKeys = $except.Keys })
+        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
     }
     $software = [Collections.Generic.List[object]]::new()
     $list = ConvertTo-CWSettingsList $Value['Software'] 'Software'
     for ($i = 0; $i -lt $list.Length; $i++) {
         $where = 'Software[' + $i + ']'
-        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Except') -Where $where
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except') -Where $where
         $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
         $key = ConvertTo-CWNameWords $name
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Except = $except.Names; ExceptKeys = $except.Keys })
+        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
     }
     if ($products.Count + $software.Count -eq 0) { throw 'Products と Software が、どちらも空です。監視するものを、1つ以上書きます。' }
     $change = $Value['ScoreChange']
@@ -279,7 +292,7 @@ function ConvertTo-CWSettingsData {
     $data = [ordered]@{ Products = @(); Software = @() }
     foreach ($part in @('Products', 'Software')) {
         $items = [Collections.Generic.List[object]]::new()
-        foreach ($item in $Settings.$part) { $items.Add([ordered]@{ Name = $item.Name; Except = @($item.Except) }) }
+        foreach ($item in $Settings.$part) { $items.Add([ordered]@{ Name = $item.Name; Level = $item.Level; Except = @($item.Except) }) }
         $data[$part] = $items.ToArray()
     }
     $change = $Settings.ScoreChange

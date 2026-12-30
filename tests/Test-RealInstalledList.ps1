@@ -150,7 +150,8 @@ function Read-TestCounts([string]$Source) {
         $top = 0.0
         foreach ($score in $record['Scores']) { $top = [Math]::Max($top, [double]$score['Score']) }
         $exploited = $latest['CISAKEV'].ContainsKey($key) -and [bool]$latest['CISAKEV'][$key]['KevAdded']
-        $problem = $rank -eq 4 -or ($top -ge 9 -and $rank -ne 1 -and $rank -ne 2) -or $exploited
+        # 重大（評価が重大、評価が中と低以外でスコア 9.0 以上）、重要（評価が重要、評価が無くスコア 7.0 以上）、KEV。
+        $problem = $rank -ge 3 -or ($rank -eq 0 -and $top -ge 7) -or $exploited
         foreach ($item in $items) {
             if (-not $counts.ContainsKey($item)) { $counts[$item] = @{ Cves = [Collections.Generic.HashSet[string]]::new(); Problems = [Collections.Generic.HashSet[string]]::new() } }
             if ($key -like 'CVE-*') { [void]$counts[$item].Cves.Add($key) }
@@ -269,20 +270,16 @@ Test-TestLists -Label 'Amazon Linux 2023' -Folder $first -System 'AmazonLinux202
 Test-TestLists -Label 'httpd を消した後の RHEL 8' -Folder $second -System 'RHEL8' -Counts $rhelCounts -Packages (Read-TestDnf (Join-Path $wslFolder 'rhel-2.dnf')) -Modules @('python39:3.9')
 Test-TestLists -Label 'httpd を消した後の Amazon Linux 2023' -Folder $second -System 'AmazonLinux2023' -Counts $amazonCounts -Packages (Read-TestDnf (Join-Path $wslFolder 'amazon-2.dnf')) -Modules @()
 
-# (3) 監視の開始の知らせの内訳（名前ごとの件数の、多い順の10個）とも同じ。内訳は、ほかの製品で重大な
-# CVE も、行があれば数える（7.4）。Amazon Linux の行には、RHEL 8 で条件に当たる CVE を足して比べる。
+# (3) 監視の開始の知らせの内訳（名前ごとの件数の、多い順の10個）とも同じ。内訳は、その製品だけで見て、
+# 通知の条件に当たるものを数える（7.4）。
 $start = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value['Start']
 $checked = 0
-$rhelProblems = [Collections.Generic.HashSet[string]]::new()
-foreach ($count in $rhelCounts.Values) { $rhelProblems.UnionWith([Collections.Generic.IEnumerable[string]]$count.Problems) }
 foreach ($part in $start['Breakdown']) {
     $counts = $rhelCounts
     if ($part['Product'] -cne 'RHEL 8') { $counts = $amazonCounts }
     foreach ($item in $part['Names']) {
         $name = [string]$item['Name']
-        $wanted = [Collections.Generic.HashSet[string]]::new([Collections.Generic.IEnumerable[string]]$counts[$name].Problems)
-        if ($part['Product'] -cne 'RHEL 8') { foreach ($cve in $counts[$name].Cves) { if ($rhelProblems.Contains($cve)) { [void]$wanted.Add($cve) } } }
-        Assert-CWEqual $item['Count'] $wanted.Count ('(3) 監視の開始の内訳の件数と同じ: ' + $name)
+        Assert-CWEqual $item['Count'] $counts[$name].Problems.Count ('(3) 監視の開始の内訳の件数と同じ: ' + $name)
         $checked++
     }
 }

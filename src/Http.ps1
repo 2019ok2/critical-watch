@@ -12,11 +12,14 @@ $script:CWHttpUserAgent = 'CriticalWatch'
 $script:CWHttpClient = $null
 
 Add-Type -AssemblyName System.Net.Http
-# Windows PowerShell 5.1 は、構成によっては TLS 1.2 を使わない。今の版と同じく、使うものに加える。
+# Windows PowerShell 5.1 は、構成によっては TLS 1.2 を使わない。使うものに加える。
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+# 既定のプロキシが認証を求めたら、動かしている Windows のアカウントで応じる（NTLM、Negotiate、Kerberos
+# だけ）。TLS と同じく、プロセスの全体に効くので、Teams への送信（src/Teams.ps1）にも効く。
+if ($null -ne [Net.WebRequest]::DefaultWebProxy) { [Net.WebRequest]::DefaultWebProxy.Credentials = [Net.CredentialCache]::DefaultCredentials }
 
 function Get-CWHttpClient {
-    # 1つのプロセスで1つだけ作って使い回す。プロキシは Windows の既定の設定に従う。待つ時間は
+    # 1つのプロセスで1つだけ作って使い回す。プロキシは Windows の既定の設定に従う（認証は上）。待つ時間は
     # 要求ごとに決めるので、ここでは決めない。圧縮を解くことは、.NET に任せない。任せると、
     # Red Hat のファイルを、解かずに受け取れない。
     if ($null -eq $script:CWHttpClient) {

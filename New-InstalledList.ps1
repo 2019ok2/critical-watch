@@ -63,7 +63,7 @@ function Read-VendorNames {
     # 公開元の名前 -> @{ Words = そろえた名前; Cves = 関係する CVE; Problems = 通知の条件に当たる記録 }。
     # 影響なしの行だけの名前は、入れない。件数は、判定の部品で、設定の Except を無いものとして数える。
     param([Parameter(Mandatory = $true)][string]$Product, [Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)]$Records, [Parameter(Mandatory = $true)]$Kev)
-    $scope = Get-CWScope @{ Targets = @(@{ Name = $Product; Key = (ConvertTo-CWNameWords $Product); Kind = 'Product'; Source = $Source; ExceptKeys = @() }) }
+    $scope = Get-CWScope @{ Targets = @(@{ Name = $Product; Key = (ConvertTo-CWNameWords $Product); Kind = 'Product'; Source = $Source; Level = 'Important'; ExceptKeys = @() }) }
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($key in $Records.Keys) {
         $items = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)

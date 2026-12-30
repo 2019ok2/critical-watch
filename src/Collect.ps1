@@ -262,13 +262,16 @@ function Get-CWReport {
     )
     $from = [string]$Previous['Judgement']
     $reasons = [Collections.Generic.List[string]]::new()
+    $important = 0
     foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'judgements') -Extension '.json' -Pattern $script:CWRunIdPattern)) {
         if ([string]::CompareOrdinal($id, $from) -le 0) { continue }
         $read = Read-CWJsonFile -Path (Join-Path $DataDirectory ('judgements\' + $id + '.json'))
         if (-not (Test-CWJudgementRecord -Read $read -Id $id)) { continue }
-        foreach ($event in (Get-CWItems $read.Value['Events'])) { $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']) }
+        foreach ($event in (Get-CWItems $read.Value['Events'])) { $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']); if ([string]$event['Level'] -ceq 'Important') { $important++ } }
     }
-    foreach ($event in $Events) { $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']) }
+    foreach ($event in $Events) { $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']); if ([string]$event['Level'] -ceq 'Important') { $important++ } }
+    $narrow = [Collections.Generic.List[string]]::new()
+    foreach ($target in $Settings.Targets) { if ([string]$target.Level -ceq 'Critical') { $narrow.Add([string]$target.Name) } }
     # この収集の記録は、まだ無いので、1つ加える。
     $runs = 1
     foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'runs') -Extension '.json' -Pattern $script:CWRunIdPattern)) { if ([string]::CompareOrdinal($id, $from) -gt 0) { $runs++ } }
@@ -282,7 +285,7 @@ function Get-CWReport {
     }
     return [ordered]@{
         Id = 'report_' + $Day; RunId = $RunId; Previous = $from; FinishedAt = (Format-CWTimeText $Finished); Runs = $runs; Sources = $list.ToArray()
-        EventReasons = $reasons.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
+        EventReasons = $reasons.ToArray(); ImportantCount = $important; Narrow = $narrow.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
         Problems = $Problems; OldestUnsent = $OldestUnsent
     }
 }
@@ -427,8 +430,8 @@ function Get-CWProblemSummary {
 }
 
 function Write-CWSettingsChange {
-    # 設定が前の判定と違うときに、進行ログに出す（7.3）: 加わった名前、外れた名前、Except ごとの
-    # 除いた行の数、設定の変更で通知の対象でなくなった記録の数。
+    # 設定が前の判定と違うときに、進行ログに出す（7.3）: 加わった名前、外れた名前、通知の範囲を変えた
+    # 製品、Except ごとの除いた行の数、設定の変更で通知の対象でなくなった記録の数。
     param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$Before, [Parameter(Mandatory = $true)]$Judged)
     $old = @{}
     if ($null -ne $Before) { foreach ($target in $Before.Targets) { $old[[string]$target.Key] = $target } }
@@ -440,6 +443,9 @@ function Write-CWSettingsChange {
     if ($added.Count -gt 0) { Write-CWProgress $Context ('設定: 加わった監視製品: ' + ($added.ToArray() -join '、')) }
     if ($removed.Count -gt 0) { Write-CWProgress $Context ('設定: 外れた監視製品: ' + ($removed.ToArray() -join '、')) }
     foreach ($target in $Settings.Targets) {
+        if ($old.ContainsKey([string]$target.Key) -and [string]$old[[string]$target.Key].Level -cne [string]$target.Level) {
+            Write-CWProgress $Context ('設定: ' + $target.Name + ' の通知の範囲を、' + $script:CWSettingsLevels[[string]$old[[string]$target.Key].Level] + 'から、' + $script:CWSettingsLevels[[string]$target.Level] + 'に変えた')
+        }
         $names = @($target.Except)
         $keys = @($target.ExceptKeys)
         for ($i = 0; $i -lt $keys.Count; $i++) {
@@ -679,7 +685,7 @@ function Invoke-CWCollection {
         }
         $problems = Get-CWProblemChange -Previous $previousProblems -Current $current.ToArray() -Stopped $stopped -Sources $use -RunId $judgementId
 
-        # 届けるメッセージ（5.7）。並びは送る順: 出来事、監視の開始、運用の問題（5.8）。
+        # 届けるメッセージ（5.7）。並びは送る順: 重大の出来事、重要のまとめ、監視の開始、運用の問題（5.8）。
         $messages = [Collections.Generic.List[object]]::new()
         $events = @()
         $start = $null
@@ -688,8 +694,13 @@ function Invoke-CWCollection {
             $events = @($judged.Events)
             $start = $judged.Start
             $warnings = @($judged.Warnings)
+            $important = [Collections.Generic.List[object]]::new()
             foreach ($event in $events) {
+                if ([string]$event['Level'] -ceq 'Important') { $important.Add($event); continue }
                 $message = New-CWEventMessage -Event $event -Failed $failed.ToArray() -Collection $runId -Zone $Zone
+                $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
+            }
+            foreach ($message in (New-CWImportantMessages -Events $important.ToArray() -RunId $judgementId -Failed $failed.ToArray() -Collection $runId -Zone $Zone)) {
                 $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
             }
             if ($null -ne $start) {
@@ -763,8 +774,8 @@ function Invoke-CWCollection {
         $problemText = Get-CWProblemSummary $problems
         if ($null -ne $judged) {
             if ($null -eq $before -or (Get-CWSettingsText $before) -cne (Get-CWSettingsText $settings)) { Write-CWSettingsChange -Context $context -Settings $settings -Before $before -Judged $judged }
-            $text = '判定: 出来事 ' + (Format-CWCount $events.Count) + ' 件'
-            if ($null -ne $start) { $text += '。監視の開始 ' + (Format-CWCount ([int]$start.Count)) + ' 件（うち KEV ' + (Format-CWCount ([int]$start.KevCount)) + ' 件）' }
+            $text = '判定: 出来事 ' + (Format-CWCount $events.Count) + ' 件（重大 ' + (Format-CWCount ($events.Count - $important.Count)) + ' 件、重要 ' + (Format-CWCount $important.Count) + ' 件）'
+            if ($null -ne $start) { $text += '。監視の開始 ' + (Format-CWStartCounts $start) }
             Write-CWProgress $context ($text + '。残している記録 ' + (Format-CWCount $judged.State.Records.Count) + ' 件（変わった記録 ' + (Format-CWCount $change.Changed.Count) + ' 件）。' + $problemText)
         }
         elseif ($null -eq $settings) { Write-CWProgress $context ('判定: 通った設定が無い。脆弱性の判定は行わない。' + $problemText) }

@@ -1,11 +1,11 @@
 {
   "Products": [
-    { "Name": "RHEL 8", "Except": [] },
-    { "Name": "Amazon Linux 2023", "Except": [] },
-    { "Name": "MySQL", "Except": [] }
+    { "Name": "RHEL 8", "Level": "Important", "Except": [] },
+    { "Name": "Amazon Linux 2023", "Level": "Important", "Except": [] },
+    { "Name": "MySQL", "Level": "Important", "Except": [] }
   ],
   "Software": [
-    { "Name": "Apache Tomcat", "Except": [] }
+    { "Name": "Apache Tomcat", "Level": "Important", "Except": [] }
   ],
   "ScoreChange": {
     "Notify": true,
