@@ -1,8 +1,9 @@
 ﻿# CISA KEV（docs/design.md 7.1）: 悪用が確認された脆弱性のカタログ全体を読む。
-# 取得する URL: https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json
+# 取得する URL: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+# CISA の公式サイトのファイル。GitHub の写しは、数時間から半日遅れるので、使わない（15章の実験 AE）。
 # src/Store.ps1（JSON）と src/Observations.ps1 が要る。
 
-$script:CWKevUrl = 'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json'
+$script:CWKevUrl = 'https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json'
 
 function ConvertFrom-CWKevCatalog {
     # CISA KEV のカタログ全体: @{ Records = CVE -> 観測; Unread = 読めない記録 }。一覧があるとき

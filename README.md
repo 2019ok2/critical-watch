@@ -40,6 +40,12 @@
 
 Windows に入っている Windows PowerShell 5.1（`powershell`）で動かします。PowerShell 7（`pwsh`）には対応しません。
 
+後から動かさない場所に、新しく置きます。
+
+```powershell
+git clone https://github.com/2019ok2/critical-watch.git C:\CriticalWatch
+```
+
 「このシステムではスクリプトの実行が無効になっているため…」と出るときは、次を1回だけ実行します。自分の PC で作ったスクリプトと、`git clone` で取ったスクリプトを、動かせるようになります。会社の決まりで変えられないときは、PC の管理者に相談してください。実行の制限を外す指定（`-ExecutionPolicy Bypass`）は、付けません。ウイルス対策ソフトに、不正なプログラムと見分けてもらえなくなるためです。
 
 ```powershell
@@ -242,6 +248,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 |---|---|
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealCisaKev.ps1` | 実際の CISA KEV を公式サイトから取って、記録が一覧とすべて同じことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔を確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
 | `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの `rpm` と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
@@ -259,6 +266,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ```powershell
 powershell -NoProfile -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
+powershell -NoProfile -File .\tests\Test-RealCisaKev.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealTeams.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealMonitor.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealInstalledList.ps1 -Online

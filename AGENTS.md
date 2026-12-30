@@ -29,7 +29,7 @@
 - **ウイルス対策ソフトに疑われる動きをしない（2026-12-31 の指示）。** スクリプトで、タスクを登録、変更、削除、起動しない。窓を隠して動かさない（`conhost.exe --headless`、`-WindowStyle Hidden`）。`-ExecutionPolicy Bypass` を付けない。レジストリに書かない。試しに1回だけ動かすのも、しない。タスクの登録は、人が画面で行う（`docs/design.md` 4.1、README）。
 - **対策ソフトに止められたら、そこで止まって、すぐに知らせる。** 原因が分からないまま、形を変えて動かし直さない。シェルの起動の失敗（`EUNKNOWN`、`uv_spawn`）も、止められた印のことがある。除外の設定を求めない。
 - **前の版（main）や、今のコードと同じだから正しい、と決めない（2026-12-31 の指示）。** 理屈と、公式の資料と、測った結果で確かめる。main の `VALIDATION.md` には、「未確認」と書かれた項目がある。
-- **コミットとプッシュは、頼まれたときだけ。** `main` ではないブランチ（`rebuild`）で行う。`output/`、秘密（Teams の Webhook の URL）、`environment-report.json` は、コミットしない。
+- **コミットとプッシュは、頼まれたときだけ。** `main` ではないブランチ（`rebuild`）で行う。`main` は人が使う版で、了承を得てから、`rebuild` の内容を入れる。`output/`、秘密（Teams の Webhook の URL）、`environment-report.json` は、コミットしない。
 
 ## 2. 文字と書式
 
@@ -56,11 +56,12 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealInstalledList.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
@@ -69,6 +70,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 `tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
 
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。約3分かかります。
+
+`tests\Test-RealCisaKev.ps1` は、CISA KEV を、収集のコードで公式サイトから取り、テストが自分で取って読んだ一覧と、すべての項目を比べます。約25秒かかります。
 
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
@@ -124,7 +127,7 @@ Oracle について測って分かったことは、次のとおりです（15�
 
 公開元の一覧と突き合わせて分かったことは、次のとおりです（15章の実験 AE）。
 
-- CISA KEV の GitHub の写しは、CISA の公式サイトより、数時間から半日遅れる。写しや二次の置き場を使うときは、元の置き場との時刻の差を、先に測る。
+- CISA KEV の GitHub の写しは、CISA の公式サイトより、数時間から半日遅れる。収集は、公式サイトから取る。写しや二次の置き場を使うときは、元の置き場との時刻の差を、先に測る。
 - Red Hat の公開の検索（`cve.json`）の `affected_packages` で、`.el8` の後に字が続くもの（`.el8sat`、`.el8jbcs`、`.el8ost`、`.el8sso`）は、RHEL 8 ではなく、別の製品のパッケージ。
 - 調査の記録の文字を探すと、`Cleared`（影響なしだけだった CVE の ID）にも当たる。記載があるかは、`"<ID>":{` の形で探す。
 - 運用の手順に書いたコマンドは、文書から取り出して、実際の記録の写しで動かしてから渡す。
