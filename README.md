@@ -172,7 +172,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ### 6. 運用しながら、問題がないことを確かめる
 
-今の版と並べて動かしながら、止まっていないか、見逃しが無いか、届いているかを確かめ、本番のチャネルに切り替えます。手順は [docs\operation-check.md](docs/operation-check.md) にあります。登録の前に読んでください。
+本番の PC で動かしながら、止まっていないか、見逃しが無いか、届いているかを確かめます。手順は [docs\operation-check.md](docs/operation-check.md) にあります。登録の前に読んでください。
 
 ## ファイル
 
@@ -188,7 +188,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `Test-CriticalWatch.ps1` | オフラインの全テストの入口 |
 | `config\settings.sample.json` | 設定の見本 |
 | `docs\design.md` | 設計、規則（R1〜R10）、経緯、決定の記録、未決事項、実験の記録。コードより先に更新する |
-| `docs\operation-check.md` | 運用しながら、問題がないことを確かめ、切り替える手順 |
+| `docs\operation-check.md` | 運用しながら、問題がないことを確かめる手順 |
 | `AGENTS.md` | 作業の進め方と、作業の中で学んだこと |
 | `README.md` | この文書 |
 | `.gitattributes` | 改行コードを変換せずに、保存し、取り出す指定 |
