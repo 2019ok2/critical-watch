@@ -281,22 +281,31 @@ function New-TestProduct([string]$Name) {
     return $entry
 }
 
-function New-TestInstalled([string[]]$Names) {
+function New-TestInstalled([string[]]$Names, [string[]]$Unused = @('コンテナー', 'Flatpak')) {
     # 入っている名前（dnf が数えたもの）から、公開元の名前を分けるための表。7.4 の「名前の合わせ方」を、部品を使わずに
     # 書いたもの。Names は、パッケージ、元のパッケージ、モジュールの「名前:ストリーム」。
+    # Unused は、どのサーバーでも使っていないもの。
     $own = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($name in $Names) { [void]$own.Add([regex]::Replace($name.ToLowerInvariant(), '[^a-z0-9]+', ' ').Trim()) }
-    return @{ Own = $own; Kinds = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal) }
+    return @{ Own = $own; Unused = $Unused; Kinds = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal) }
 }
 
 function Get-TestKind($Installed, [string]$Item) {
     # Installed（入っている）、Unsure（決められない）、Absent（入っていない）。
     if ($Installed.Kinds.ContainsKey($Item)) { return $Installed.Kinds[$Item] }
-    $words = [regex]::Replace($Item.ToLowerInvariant(), '[^a-z0-9]+', ' ').Trim()
+    # RPM の記録に出ない名前。
+    $needs = @()
+    if ($Item -clike '*:flatpak*') { $needs = @('Flatpak') }
+    elseif ($Item -cmatch '/|-container$') { $needs = @('コンテナー'); if ($Item -clike '*flatpak*') { $needs += 'Flatpak' } }
+    $parts = @($Item)
+    if ($Item -cnotlike '*flatpak*' -and $Item -cmatch '^([^/]+:[^/]+)/(.+)$') { $parts += $Matches[1]; $parts += $Matches[2] }
     $kind = 'Absent'
-    if ($Installed.Own.Contains($words)) { $kind = 'Installed' }
-    elseif ($Item -clike '*/*' -or $Item -clike '*-container' -or $Item -clike '*:flatpak') { $kind = 'Unsure' }
-    else { foreach ($name in $Installed.Own) { if ($name.StartsWith($words + ' ', [StringComparison]::Ordinal)) { $kind = 'Unsure'; break } } }
+    foreach ($part in $parts) {
+        $words = [regex]::Replace($part.ToLowerInvariant(), '[^a-z0-9]+', ' ').Trim()
+        if ($Installed.Own.Contains($words)) { if ($part -ceq $Item) { $kind = 'Installed'; break }; $kind = 'Unsure' }
+        foreach ($name in $Installed.Own) { if ($name.StartsWith($words + ' ', [StringComparison]::Ordinal)) { $kind = 'Unsure'; break } }
+    }
+    if ($kind -ceq 'Absent') { foreach ($need in $needs) { if ($Installed.Unused -cnotcontains $need) { $kind = 'Unsure' } } }
     $Installed.Kinds[$Item] = $kind
     return $kind
 }

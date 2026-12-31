@@ -78,7 +78,8 @@ function New-InstalledTable {
     }
     $packages = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
     $matched = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $index = New-CWInstalledIndex
+    # 1台でも使っているか、確かめられなければ、使っていないとはしない。
+    $index = New-CWInstalledIndex -Without ([string[]]@($script:CWListOutside.Keys | Where-Object { $kind = $_; @($Lists | Where-Object { $_.Uses[$kind] -cne 'None' }).Count -eq 0 }))
     foreach ($list in $Lists) {
         foreach ($package in $list.Packages) {
             $id = $package.Name + ' ' + $package.Version

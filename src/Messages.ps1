@@ -839,7 +839,9 @@ function Get-CWStartScopeText {
     if ($null -ne $Start['Lowered']) { $scopes.Add('すぐに知らせるスコアの下限を、' + (Format-CWScoreValue $Start['Lowered']['From']) + ' から ' + (Format-CWScoreValue $Start['Lowered']['To']) + ' に下げた') }
     foreach ($entry in (Get-CWItems $Start['Lists'])) {
         if ($entry['Stopped']) { $scopes.Add([string]$entry['Product'] + ' を、サーバーの一覧で絞るのをやめた'); continue }
-        $scopes.Add([string]$entry['Product'] + ' のサーバーの一覧に、' + (Format-CWLimitedNames (Get-CWItems $entry['Names'])) + ' が加わった')
+        if ((Get-CWItems $entry['Names']).Length -gt 0) { $scopes.Add([string]$entry['Product'] + ' のサーバーの一覧に、' + (Format-CWLimitedNames (Get-CWItems $entry['Names'])) + ' が加わった') }
+        $kinds = [string[]]@(foreach ($kind in (Get-CWItems $entry['Kinds'])) { [string]$script:CWListOutside[[string]$kind] })
+        if ($kinds.Length -gt 0) { $scopes.Add([string]$entry['Product'] + ' のサーバーに、' + ($kinds -join 'と') + 'があるか、無いと確かめられなくなった') }
     }
     foreach ($name in (Get-CWItems $Start['Updates'])) { $scopes.Add($name + ' のサーバーの一覧が変わった（更新済みと確かめられなくなったものを知らせる）') }
     if ($scopes.Count -eq 0) { return '' }
@@ -994,7 +996,7 @@ function New-CWReportMessages {
     # StandingImportant: 今も条件に当たる重要なものの数; UrgentScore: すぐに知らせるスコアの下限;
     # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Pending、NoPlan: 知らせた重大と KEV のうち、更新では直せないもののキー（修正待ちと、直す予定なし）;
-    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated: 更新済みなので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）;
+    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated: 更新済みなので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）; Unused: 使っていないコンテナーか Flatpak の分の数（同じ）;
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $today = ConvertTo-CWShownTime -Time $Report.RunId -Zone $Zone
@@ -1066,6 +1068,7 @@ function New-CWReportMessages {
     if ($lists.Count -gt 0) {
         $body.Add((Format-CWListLine -Lists $lists -Zone $Zone))
         $body.Add('更新済みなので知らせていないもの: ' + [int]$Report['Updated'] + '件（どのサーバーでも、修正版が入っていて、その後に再起動している）')
+        if ([int]$Report['Unused'] -gt 0) { $body.Add('コンテナーか Flatpak の分で、どのサーバーでも使っていないので知らせていないもの: ' + [int]$Report['Unused'] + '件') }
         $restart = Get-CWItems $Report['Restart']
         if ($restart.Length -gt 0) { $body.Add('再起動が要るもの: ' + (Format-CWShownPackages $restart) + '。更新は入っているが、その後に再起動していないので、古いものが動いているおそれがある。再起動してから、サーバーの一覧を取り直す') }
     }

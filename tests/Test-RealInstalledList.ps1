@@ -14,6 +14,9 @@
 #   (5) httpd を消した後の一覧では、「入っていない」に移る。
 #   (6) 切れたファイル、最後の行の無いファイル、OS の決まらないファイルが1つでもあるとき、ファイルや
 #       調査の記録が無いときは、一覧を作らず、終了コード 2 で終わり、ファイルの名前か理由を出す。
+#   (7) 対話の端末への貼り付け、(8) 改行と文字コードの印の変わったファイル。
+#   (9) コンテナーと Flatpak を使っているかを、本物の podman と flatpak で確かめる。道具だけがある、root でない利用者が
+#       使っている、消した後の3つで、「無い」「ある」「無い」になる。
 # WSL と、その中の curl が要る。WSL には何も入れず、使ったフォルダーは消す。
 #   動かし方: tests\Test-RealInstalledList.ps1 -Online
 param([switch]$Online)
@@ -102,7 +105,36 @@ amazon() { # 名前、札、手順の種類、パッケージ
   token=$(get https://public.ecr.aws/token/ | sed 's/.*"token":"\([^"]*\)".*/\1/') || return 1
   image $name https://public.ecr.aws amazonlinux/amazonlinux $tag "Authorization: Bearer $token" && steps $name "$@"
 }
+uses() { # RHEL 8 に、本物の podman と flatpak を入れて、使う前、使っている間、消した後の一覧を取る
+  image uses https://registry.access.redhat.com ubi8/ubi latest '' || return 1
+  local root="$T/uses" top="$T/uses.top"
+  mkdir -p "$top" "$root/lists" "$root/old"; cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"
+  cat > "$root/uses.sh" <<'INNER'
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+take() { mkdir /lists/$1; (cd /lists/$1 && bash /command.sh); [ $? = $2 ]; }
+own() { su op -c "cd; $1"; }
+alma=https://repo.almalinux.org/almalinux/8
+dnf -y -q install podman util-linux dbus-daemon || exit 1
+# newuidmap の権限は、イメージを広げるときに落ちる
+dnf -y -q reinstall shadow-utils || exit 1
+umount -l /old || exit 1
+# flatpak は、UBI の置き場に無い
+dnf -y -q --nogpgcheck --repofrompath=a,$alma/AppStream/x86_64/os/ --repofrompath=b,$alma/BaseOS/x86_64/os/ install flatpak || exit 1
+useradd -m op; pod='podman --storage-driver=vfs --cgroup-manager=cgroupfs'; pak='dbus-run-session flatpak'
+own "$pod images"; take 0 0 || exit 1
+own "$pod pull -q public.ecr.aws/docker/library/busybox:latest" || exit 1
+own "$pak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo && $pak install --user -y --noninteractive --no-deps flathub runtime/org.gtk.Gtk3theme.Adwaita-dark/x86_64/3.22" || exit 1
+take 1 0 || take 1b 2 || exit 1
+own "$pod rmi -af; $pak uninstall --user -y --noninteractive --all"; take 2 0 || exit 1
+echo '終わり uses'
+INNER
+  unshare --mount --propagation private --pid --fork bash -c "mount --bind '$root' '$top'; mount -t proc proc '$top/proc'; mount -t tmpfs tmpfs '$top/run'
+    for x in null zero random urandom tty; do touch '$top/dev/'\$x; mount --bind /dev/\$x '$top/dev/'\$x; done
+    cd '$top'; pivot_root . old; exec /bin/bash /uses.sh" || return 1
+  for n in 0 1 1b 2; do for f in "$root"/lists/$n/*.txt; do [ ! -f "$f" ] || cp "$f" "$OUT/uses-${n%b}.txt"; done; done
+}
 code=0; jobs=
+uses & jobs="$jobs $!"
 rhel & jobs="$jobs $!"
 rhelold & jobs="$jobs $!"
 amazon amazon 2023 new httpd bind-utils & jobs="$jobs $!"
@@ -286,18 +318,12 @@ function Test-TestLists {
     # (1) パッケージ。
     Assert-TestSame @($Packages | ForEach-Object { $_.Name + ' ' + $_.Version }) @($installed | ForEach-Object { $_.'パッケージ' + ' ' + $_.'版' }) ($Label + ' (1) パッケージと版が、dnf の数えたものと同じ。')
     # (2) 名前。
-    $own = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($package in $Packages) { [void]$own.Add((ConvertTo-TestWords $package.Name)); [void]$own.Add((ConvertTo-TestWords $package.Source)) }
-    foreach ($module in $Modules) { [void]$own.Add((ConvertTo-TestWords $module)) }
+    $table = New-TestInstalled (@($Packages | ForEach-Object { $_.Name; $_.Source }) + $Modules)
     $in = [Collections.Generic.List[string]]::new()
     $unsure = [Collections.Generic.List[string]]::new()
     $out = [Collections.Generic.List[string]]::new()
     foreach ($item in $Counts.Keys) {
-        $words = ConvertTo-TestWords $item
-        if ($own.Contains($words)) { $in.Add($item); continue }
-        $longer = $false
-        foreach ($name in $own) { if ($name.StartsWith($words + ' ', [StringComparison]::Ordinal)) { $longer = $true; break } }
-        if ($longer -or $item.Contains('/') -or $item.EndsWith('-container') -or $item.EndsWith(':flatpak')) { $unsure.Add($item) } else { $out.Add($item) }
+        switch (Get-TestKind $table $item) { 'Installed' { $in.Add($item) } 'Unsure' { $unsure.Add($item) } default { $out.Add($item) } }
     }
     $none = '（公開元の記録に無い）'
     $shown = @($installed | ForEach-Object { $_.'公開元の名前' } | Where-Object { $_ -cne $none } | ForEach-Object { $_ -split '、' })
@@ -435,6 +461,12 @@ Write-Output '確かめた: (7) 対話の端末への、正しい貼り付け3�
 $path = Join-Path $root 'changed.txt'
 Write-CWNewFile -Path $path -Text (Read-CWText -Path (Join-Path $wslFolder 'rhel-1.txt')).Replace("`n", "`r`n") -Bom
 Assert-CWEqual (ConvertTo-CWJson (Read-CWServerFile -Path (Join-Path $wslFolder 'rhel-1.txt')).Updates) (ConvertTo-CWJson (Read-CWServerFile -Path $path).Updates) '(8) CRLF と BOM が付いても、同じに読む。'
+foreach ($case in @(@('uses-0', 'None'), @('uses-1', 'Used'), @('uses-2', 'None'))) {
+    $read = Read-CWServerFile -Path (Join-Path $wslFolder ($case[0] + '.txt'))
+    Assert-CWTrue ($null -eq $read.Reason -and $read.Packages.Count -gt 0) ('(9) 使える一覧: ' + $case[0] + ' ' + $read.Reason)
+    foreach ($kind in @('Container', 'Flatpak')) { Assert-CWEqual $case[1] $read.Uses[$kind] ('(9) ' + $case[0] + ' の ' + $kind) }
+}
+Write-Output '確かめた: (9) 本物の podman と flatpak の、使う前、root でない利用者が使っている間、消した後'
 Write-Output '確かめた: (8) 改行が CRLF で、BOM の付いた一覧'
 $good = Read-CWText -Path (Join-Path $wslFolder 'rhel-1.txt')
 $lines = $good.TrimEnd("`n").Split("`n")

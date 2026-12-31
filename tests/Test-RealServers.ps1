@@ -62,13 +62,21 @@ function New-TestData([string]$Name) {
     Write-Output ('記録の場所: ' + $script:root)
 }
 
-function New-TestLists([Collections.IDictionary]$Files) {
+function New-TestLists([Collections.IDictionary]$Files, [string]$Server = '', [string[]]$Lines = @()) {
     # サーバーの一覧のフォルダーを、新しく作る。Files は、サーバーの名前 -> 本物の一覧のファイル。更新済みの判定は、別のテスト
     # （tests\Test-RealUpdated.ps1）が確かめる。ここでは、起動の時刻を、どのパッケージより前にして、更新済みを無くす。
+    # Server の一覧の2つ目の部分に、Lines を加える。
     $script:step++
     $folder = Join-Path $script:root ('lists-' + $script:step)
     [void][IO.Directory]::CreateDirectory($folder)
-    foreach ($name in $Files.Keys) { Write-CWNewFile -Path (Join-Path $folder ($name + '.txt')) -Text ([regex]::Replace((Read-CWText -Path $Files[$name]), 'boot=\d+', 'boot=0')) }
+    foreach ($name in $Files.Keys) {
+        $text = [regex]::Replace((Read-CWText -Path $Files[$name]), 'boot=\d+', 'boot=0')
+        if ($name -ceq $Server) {
+            $count = [int][regex]::Match($text, ' lines=(\d+)').Groups[1].Value
+            $text = $text.Replace("`n# end ", "`n" + ($Lines -join "`n") + "`n# end ").Replace(' lines=' + $count, ' lines=' + ($count + $Lines.Length))
+        }
+        Write-CWNewFile -Path (Join-Path $folder ($name + '.txt')) -Text $text
+    }
     return $folder
 }
 
@@ -86,12 +94,12 @@ function Invoke-TestCollection([string]$Lists, [DateTimeOffset]$At, [string]$Sou
     return $record
 }
 
-function Read-TestNames([string[]]$Lists, [string[]]$Modules) {
+function Read-TestNames([string[]]$Lists, [string[]]$Modules, [string[]]$Unused = @('コンテナー', 'Flatpak')) {
     # dnf が数えた名前: パッケージと、元のパッケージと、渡したモジュール。
     $found = [Collections.Generic.List[string]]::new()
     foreach ($list in $Lists) { foreach ($line in (Read-CWText -Path (Join-Path $ListFolder ($list + '.dnf'))).Split("`n")) { if ($line) { $found.Add($line.Split('|')[0]); $found.Add($line.Split('|')[1]) } } }
     foreach ($module in $Modules) { $found.Add($module) }
-    return (New-TestInstalled $found.ToArray())
+    return (New-TestInstalled $found.ToArray() $Unused)
 }
 
 function Get-TestState([AllowNull()]$Rhel, [AllowNull()]$Amazon) {
@@ -173,7 +181,7 @@ if ($Part -ceq 'All' -or $Part -ceq 'Narrow') {
     }
     foreach ($pair in @(@('RHEL 8', 'RedHat', $without.Rhel), @('Amazon Linux 2023', @('AmazonLinux2023', 'AmazonLinuxVEX'), $without.Amazon))) {
         $product = $pair[0]
-        $index = New-CWInstalledIndex -Names ([string[]](Get-CWItems $record['Servers'][$product]['Names']))
+        $index = New-CWListIndex $record['Servers'][$product]
         $counts = [ordered]@{ Installed = 0; Unsure = 0; Absent = 0 }
         $items = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         foreach ($source in $pair[1]) {
@@ -195,6 +203,11 @@ if ($Part -ceq 'All' -or $Part -ceq 'Narrow') {
         Write-Output ('確かめた: (1) ' + $product + ' の絞った後: ' + $one['後'])
     }
     Write-Output ('確かめた: (1) 2つの製品を合わせて、絞る前 ' + (Get-TestCountText $all.Told ([string[]]@($all.Told.Keys))) + '、絞った後 ' + (Get-TestCountText $narrow.Told $start))
+    # コンテナーと Flatpak を、使っているか確かめられないとしたときに、増えるもの。
+    $open = Get-TestState (Read-TestNames @('rhel-0', 'rhel-2') @('python39:3.9') @()) (Read-TestNames @('amazon-2') @() @())
+    $wanted = [string[]]@($open.Told.Keys | Where-Object { -not $narrow.Told.ContainsKey($_) })
+    Assert-TestSame $wanted ([string[]](Get-CWItems $record['Unused'])) '(1) コンテナーか Flatpak を使っていないので、知らせていないもの。'
+    Write-Output ('確かめた: (1) コンテナーか Flatpak を使っていないので、知らせないもの ' + $wanted.Length + ' 件')
     Show-TestText (Read-TestText $record 'Start') 8
 
     # (2) httpd が加わる。
@@ -217,6 +230,25 @@ if ($Part -ceq 'All' -or $Part -ceq 'Narrow') {
     $record = Invoke-TestCollection -Lists (New-TestLists $without.Files) -At $began.AddMinutes(30) -Source 'CISAKEV'
     Assert-CWTrue (-not $script:result.Judged) '(3) 一覧も、取得元も同じ回は、判定し直さない。'
     Write-Output '確かめた: (3) httpd が消えても、何も届かない。同じ一覧の回は、判定し直さない'
+
+    # (9) 1台のサーバーが、コンテナーを使い始める、Flatpak を使い始める、調べられない所がある。加える行は、本物の podman と flatpak の
+    # 一覧のもの。どれも、その分だけが、監視の開始に載る。使わなくなると、何も届かない。
+    $used = (Read-CWText -Path (Join-Path $ListFolder 'uses-1.txt')).Split("`n")
+    $minute = 31
+    foreach ($case in @(@('test-b', 'container-store', @('Flatpak'), @('コンテナー', 'Flatpak')), @('test-a', 'flatpak', @('コンテナー'), @('コンテナー', 'Flatpak')), @('test-c', 'unread', @('コンテナー', 'Flatpak'), @()))) {
+        $lines = [string[]]@("unread`tネットワークの先のフォルダー`t`t/mnt/test")
+        if ($case[1] -cne 'unread') { $lines = [string[]]@($used | Where-Object { $_.StartsWith($case[1] + "`t`t", [StringComparison]::Ordinal) -or $_ -cmatch ('^' + $case[1] + '\t[^\t]+\t\t/') }); Assert-CWEqual 1 $lines.Length ('(9) 本物の行: ' + $case[1]) }
+        $record = Invoke-TestCollection -Lists (New-TestLists $without.Files $case[0] $lines) -At $began.AddMinutes($minute) -Source 'CISAKEV'
+        $after = Get-TestState (Read-TestNames @('rhel-0', 'rhel-2') @('python39:3.9') $case[2]) (Read-TestNames @('amazon-2') @() $case[3])
+        $grown = Get-TestGrown $narrow $after
+        Assert-TestSame $grown (Get-TestStart $record) ('(9) 監視の開始に載ったもの: ' + $case[1])
+        Assert-CWEqual 0 (Get-CWItems $record['Events']).Length '(9) 出来事は無い。'
+        Write-Output ('確かめた: (9) ' + $case[1] + ' の行が加わって、監視の開始に載ったもの ' + $grown.Length + ' 件')
+        if ($grown.Length -gt 0) { Show-TestText (Read-TestText $record 'Start') 3 }
+        $record = Invoke-TestCollection -Lists (New-TestLists $without.Files) -At $began.AddMinutes($minute + 1) -Source 'CISAKEV'
+        Assert-TestQuiet $record '(9) 使わなくなった:'
+        $minute += 2
+    }
 
     # (4) 絞るのをやめる。
     $record = Invoke-TestCollection -Lists (New-TestLists ([ordered]@{})) -At $began.AddMinutes(40) -Source 'CISAKEV' -Plain
@@ -286,6 +318,9 @@ if ($Part -ceq 'All' -or $Part -ceq 'Trouble') {
     foreach ($product in @('RHEL 8', 'Amazon Linux 2023')) {
         Assert-CWTrue ($line[0].Contains($product + ' は ' + $taken.ToLocalTime().ToString('yyyy-MM-dd') + ' の時点')) ('(7) ' + $product + ' の一覧の時点: ' + $line[0])
     }
+    Write-Output ('  ' + $line[0])
+    $line = @($text.Split("`n") | Where-Object { $_.StartsWith('コンテナーか Flatpak の分で', [StringComparison]::Ordinal) })
+    Assert-CWTrue ($line.Count -eq 1 -and $line[0].EndsWith(': ' + (Get-CWItems $record['Unused']).Length + '件')) '(7) 定期報告に、コンテナーか Flatpak の分の件数がある。'
     Write-Output ('  ' + $line[0])
     Write-Output ('確かめた: (7) 出来事 ' + $events.Length + ' 件は、どれも、入っているパッケージのもの')
 

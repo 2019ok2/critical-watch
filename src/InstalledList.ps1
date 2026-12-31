@@ -11,12 +11,14 @@ $script:CWListSystems = @(
     [ordered]@{ Product = 'Amazon Linux 2023'; Prefix = 'AmazonLinux2023'; Release = 'system-release'; Version = '^2023\.' }
 )
 # サーバーで取った結果のファイル（docs/server-list.md の命令が作る）の、始めの印と、2つ目の部分（OS の配布元のほかから入れたもの）の印。
-$script:CWListBegin = '# critical-watch 1'
+$script:CWListBegin = '# critical-watch 2'
 $script:CWListSoftware = '# software'
 # RPM の部分の、1行の欄の数。
 $script:CWListFields = 8
 # 最後の行: 終わりの印、一覧を取った時刻、サーバーが起動した時刻（1970年からの秒数）、動いている kernel の版、その前の行の数。
 $script:CWListEnd = [regex]::new('^# end ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) boot=([0-9]+) kernel=(\S+) lines=([0-9]+)$')
+# RPM の記録に出ないもの: 種類 -> 画面に出す名前。使っているかは、一覧の2つ目の部分の行で決める。
+$script:CWListOutside = [ordered]@{ Container = 'コンテナー'; Flatpak = ' Flatpak ' }
 # kernel の、元のパッケージの名前（kernel、kernel-rt、kernel6.12 など）。古い版も一緒に入っていて、動くのは1つ。
 $script:CWListKernel = [regex]::new('^kernel([0-9.]+|-rt)?$')
 # 修正版の名前の形: 「名前-エポック:版-リリース」と、モジュールの「名前:ストリーム-版.印」。
@@ -24,11 +26,12 @@ $script:CWFixPackage = [regex]::new('^(.+)-([0-9]+):([^:/]+-[^:/-]+)$')
 $script:CWFixModule = [regex]::new('^([^:/]+:[^:/-]+)-([0-9]+)\.')
 
 function Read-CWServerFile {
-    # サーバー1台分のファイル。返すもの: @{ Server; Reason; System; Taken; Packages; Software; Updates }。使えなければ、
+    # サーバー1台分のファイル。返すもの: @{ Server; Reason; System; Taken; Packages; Software; Uses; Updates }。使えなければ、
     # Reason に理由を入れる。Packages の1つは @{ Name; Version; Summary; Names = 公開元が使いうる名前 }。
-    # Software は、OS の配布元のほかから入れたものの行（種類、名前、版、場所）。Updates は、更新済みの判定に使う値（Get-CWServerUpdates）。
+    # Software は、OS の配布元のほかから入れたものの行（種類、名前、版、場所）。Uses は、コンテナーと
+    # Flatpak を使っているか（None = 無い、Used = ある、Unknown = 分からない）。Updates は、更新済みの判定に使う値（Get-CWServerUpdates）。
     param([Parameter(Mandatory = $true)][string]$Path)
-    $list = [ordered]@{ Server = [IO.Path]::GetFileNameWithoutExtension($Path); Reason = $null; System = $null; Taken = $null; Packages = [Collections.Generic.List[object]]::new(); Software = [Collections.Generic.List[object]]::new(); Updates = $null }
+    $list = [ordered]@{ Server = [IO.Path]::GetFileNameWithoutExtension($Path); Reason = $null; System = $null; Taken = $null; Packages = [Collections.Generic.List[object]]::new(); Software = [Collections.Generic.List[object]]::new(); Uses = [ordered]@{ Container = 'None'; Flatpak = 'None' }; Updates = $null }
     $lines = (Read-CWText -Path $Path).Replace("`r", '').TrimEnd("`n").Split("`n")
     $end = $script:CWListEnd.Match($lines[$lines.Length - 1])
     if (-not $end.Success) { $list.Reason = '最後の行が、終わりの印（# end）の形ではない。途中で終わったか、持ち出す途中で切れているか、前の形の一覧。docs\server-list.md の手順で取り直す'; return $list }
@@ -39,6 +42,9 @@ function Read-CWServerFile {
     $software = [Array]::IndexOf($lines, $script:CWListSoftware)
     if ($software -lt 0) { $list.Reason = 'RPM の部分の終わりの印（# software）が無い。docs\server-list.md の手順で取り直す'; return $list }
     for ($i = $software + 1; $i -lt $lines.Length - 1; $i++) { $list.Software.Add($lines[$i].Split([char[]]"`t", 4)) }
+    # 調べられなかった所が1つでもあれば、無いとは言えない。
+    foreach ($line in $list.Software) { if ($line[0] -ceq 'unread') { $list.Uses.Container = 'Unknown'; $list.Uses.Flatpak = 'Unknown' } }
+    foreach ($line in $list.Software) { if ($line[0] -ceq 'container' -or $line[0] -ceq 'container-store') { $list.Uses.Container = 'Used' } elseif ($line[0] -ceq 'flatpak') { $list.Uses.Flatpak = 'Used' } }
     for ($i = 1; $i -lt $software; $i++) {
         # 欄: 名前、エポック、版とリリース、CPU の種類、元のパッケージ、モジュールの名札、入れた時刻、説明。
         $fields = $lines[$i].Split([char[]]"`t", $script:CWListFields)
@@ -150,11 +156,39 @@ function New-CWUpdateTable($List) {
 
 function New-CWInstalledIndex {
     # 入っている名前（Names。公開元が使いうる名前）から作る、合わせるための表。Words = そろえた名前。
-    # Starts = 名前の、はじめの語の並び -> その名前の例。Kinds = 一度分けた公開元の名前の結果。
-    param([AllowEmptyCollection()][string[]]$Names = @())
-    $index = [ordered]@{ Words = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal); Starts = [Collections.Hashtable]::new([StringComparer]::Ordinal); Kinds = [Collections.Hashtable]::new([StringComparer]::Ordinal) }
+    # Starts = 名前の、はじめの語の並び -> その名前の例。Kinds = 一度分けた公開元の名前の結果。Without = どのサーバーでも
+    # 使っていないと確かめられた種類（Container、Flatpak）。
+    param([AllowEmptyCollection()][string[]]$Names = @(), [AllowEmptyCollection()][string[]]$Without = @())
+    $index = [ordered]@{ Without = $Without; Words = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal); Starts = [Collections.Hashtable]::new([StringComparer]::Ordinal); Kinds = [Collections.Hashtable]::new([StringComparer]::Ordinal) }
     foreach ($name in $Names) { Add-CWInstalledName -Index $index -Name $name -Package $name }
     return $index
+}
+
+function Get-CWUnusedKinds($List) {
+    # 1つの製品の一覧で、どのサーバーでも使っていないと確かめられた種類。
+    $kinds = [string[]]@(foreach ($kind in $script:CWListOutside.Keys) { if ([string]$List['Uses'][$kind] -ceq 'None') { $kind } })
+    return , $kinds
+}
+
+function New-CWListIndex($List) {
+    # 1つの製品の一覧から作る、合わせるための表。
+    return New-CWInstalledIndex -Names ([string[]](Get-CWItems $List['Names'])) -Without (Get-CWUnusedKinds $List)
+}
+
+function Get-CWOutsideKinds([string]$Item) {
+    # RPM の記録に出ない名前なら、その種類。Flatpak を配るためのコンテナーのイメージは、両方。RPM の名前なら、空。
+    if ($Item.Contains(':flatpak')) { return , [string[]]@('Flatpak') }
+    if (-not $Item.Contains('/') -and -not $Item.EndsWith('-container', [StringComparison]::Ordinal)) { return , [string[]]@() }
+    if ($Item.Contains('flatpak')) { return , [string[]]@('Container', 'Flatpak') }
+    return , [string[]]@('Container')
+}
+
+function Test-CWInstalledPart($Index, [string]$Item) {
+    # 「モジュール:ストリーム/パッケージ」の形の名前で、モジュールかパッケージが入っているか。コンテナーの名前と、形だけでは見分けられない。
+    $place = $Item.IndexOf('/')
+    if ($place -lt 0 -or $Item.Contains('flatpak') -or -not $Item.Substring(0, $place).Contains(':')) { return $false }
+    foreach ($part in @($Item.Substring(0, $place), $Item.Substring($place + 1))) { $words = ConvertTo-CWNameWords $part; if ($Index.Words.Contains($words) -or $Index.Starts.ContainsKey($words)) { return $true } }
+    return $false
 }
 
 function Add-CWInstalledName {
@@ -167,17 +201,22 @@ function Add-CWInstalledName {
 }
 
 function Get-CWInstalledKind {
-    # 公開元の名前（Item）を、3つに分ける（7.4 の「名前の合わせ方」）。返すもの: @{ Kind; Reason }。
+    # 公開元の名前（Item）を、3つに分ける（7.4 の「名前の合わせ方」）。返すもの: @{ Kind; Reason; Unused }。
+    # Unused は、コンテナーか Flatpak を使っていないので、入っていないとしたか。
     # Kind は Installed（入っている）、Unsure（決められない）、Absent（入っていない）。
     param([Parameter(Mandatory = $true)]$Index, [Parameter(Mandatory = $true)][string]$Item)
     $found = $Index.Kinds[$Item]
     if ($null -ne $found) { return $found }
     $words = ConvertTo-CWNameWords $Item
-    $found = [ordered]@{ Kind = 'Unsure'; Reason = '' }
+    $found = [ordered]@{ Kind = 'Unsure'; Reason = ''; Unused = $false }
+    $outside = Get-CWOutsideKinds $Item
+    $open = [Collections.Generic.List[string]]::new()
+    foreach ($kind in $outside) { if ($Index.Without -cnotcontains $kind) { $open.Add([string]$script:CWListOutside[$kind]) } }
     if ($Index.Words.Contains($words)) { $found.Kind = 'Installed' }
-    elseif ($Item.Contains('/') -or $Item.EndsWith('-container', [StringComparison]::Ordinal)) { $found.Reason = 'コンテナーのイメージの名前。RPM の記録には出ない' }
-    elseif ($Item.EndsWith(':flatpak', [StringComparison]::Ordinal)) { $found.Reason = 'Flatpak の名前。RPM の記録には出ない' }
+    elseif ($open.Count -gt 0) { $found.Reason = ($open.ToArray() -join 'と').TrimStart() + 'の名前。RPM の記録には出ない。使っているサーバーがあるか、確かめられない' }
+    elseif ($outside.Length -gt 0 -and (Test-CWInstalledPart $Index $Item)) { $found.Reason = '名前の一部が、入っているモジュールかパッケージと同じ' }
     elseif ($Index.Starts.ContainsKey($words)) { $found.Reason = '名前がこの語で始まるパッケージが入っている（' + $Index.Starts[$words] + '）' }
+    elseif ($outside.Length -gt 0) { $found.Kind = 'Absent'; $found.Unused = $true; $found.Reason = 'コンテナーか Flatpak の名前。どのサーバーでも使っていない' }
     else { $found.Kind = 'Absent'; $found.Reason = 'どのサーバーの RPM の記録にも、この名前が無い' }
     $Index.Kinds[$Item] = $found
     return $found
@@ -191,6 +230,7 @@ function Get-CWListText {
     foreach ($name in (Get-CWSortedKeys $Lists)) {
         $lines.Add('製品 ' + $name)
         foreach ($server in (Get-CWItems $Lists[$name]['Servers'])) { $lines.Add('サーバー ' + [string]$server['Server'] + ' ' + [string]$server['Taken']) }
+        foreach ($kind in $script:CWListOutside.Keys) { $lines.Add($kind + ' ' + [string]$Lists[$name]['Uses'][$kind]) }
         foreach ($item in (Get-CWItems $Lists[$name]['Names'])) { $lines.Add([string]$item) }
         foreach ($item in (Get-CWSortedKeys $Lists[$name]['Packages'])) { $lines.Add($item + ' = ' + ((Get-CWItems $Lists[$name]['Packages'][$item]) -join '、')) }
     }
@@ -201,7 +241,8 @@ function Read-CWServerLists {
     # 設定に Servers を書いた製品の一覧を読み、絞り込みに使う一覧を決める（7.4）。Previous は、前の判定の記録の
     # Servers（製品 -> 一覧）。
     # 返すもの: Lists = 製品 -> @{ Servers = @{ Server; Taken } の一覧; Names = 入っている名前; Packages = 更新済みの
-    # 判定に使う値（そろえた名前 -> 「版 エポック 状態 台数」の一覧。同じ値のサーバーは、まとめる） }。使える一覧の無い製品は無い（絞らない）。Products = Servers を書いた製品の名前。Problems = 運用の問題（5.6）。
+    # 判定に使う値（そろえた名前 -> 「版 エポック 状態 台数」の一覧。同じ値のサーバーは、まとめる）; Uses = コンテナーと Flatpak を
+    # 使っているか。1台でも使っていれば Used、無いと言い切れないサーバーがあれば Unknown }。使える一覧の無い製品は無い（絞らない）。Products = Servers を書いた製品の名前。Problems = 運用の問題（5.6）。
     param([Parameter(Mandatory = $true)]$Settings, [Parameter(Mandatory = $true)][string]$Directory, [AllowNull()]$Previous)
     $lists = [ordered]@{}
     $products = [Collections.Generic.List[string]]::new()
@@ -213,6 +254,7 @@ function Read-CWServerLists {
         $servers = [Collections.Generic.List[object]]::new()
         $names = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::Ordinal)
         $counts = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
+        $uses = [ordered]@{ Container = 'None'; Flatpak = 'None' }
         $reasons = [Collections.Generic.List[string]]::new()
         foreach ($server in $target.Servers) {
             $reason = $null
@@ -228,6 +270,7 @@ function Read-CWServerLists {
             if ($reason) { $reasons.Add([string]$server + '.txt: ' + $reason); continue }
             $servers.Add([ordered]@{ Server = [string]$server; Taken = (Format-CWTimeText $list.Taken) })
             foreach ($package in $list.Packages) { foreach ($name in $package.Names) { $words = ConvertTo-CWNameWords $name; if (-not $names.ContainsKey($words)) { $names[$words] = $name } } }
+            foreach ($kind in $script:CWListOutside.Keys) { if ($uses[$kind] -cne 'Used' -and $list.Uses[$kind] -cne 'None') { $uses[$kind] = $list.Uses[$kind] } }
             foreach ($words in $list.Updates.Keys) {
                 if (-not $counts.ContainsKey($words)) { $counts[$words] = [Collections.Generic.SortedDictionary[string, int]]::new([StringComparer]::Ordinal) }
                 $text = $list.Updates[$words]
@@ -237,7 +280,7 @@ function Read-CWServerLists {
         if ($reasons.Count -eq 0) {
             $packages = [ordered]@{}
             foreach ($words in $counts.Keys) { $packages[$words] = [string[]]@(foreach ($text in $counts[$words].Keys) { $text + ' ' + $counts[$words][$text] }) }
-            $lists[$product] = [ordered]@{ Servers = $servers.ToArray(); Names = [string[]]@($names.Values); Packages = $packages }
+            $lists[$product] = [ordered]@{ Servers = $servers.ToArray(); Names = [string[]]@($names.Values); Packages = $packages; Uses = $uses }
         }
         else {
             $continues = Test-CWKey $Previous $product
