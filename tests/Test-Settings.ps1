@@ -177,6 +177,11 @@ $samplePath = Join-Path $script:CWRepositoryRoot 'config\settings.sample.json'
 $read = Read-CWSettingsFile -Path $samplePath -WaitMilliseconds 0
 Assert-CWTrue $read.Ok ('見本 config\settings.sample.json は通る: ' + $read.Reason)
 Assert-CWEqual (Join-Path $script:CWRepositoryRoot 'config\settings.json') $script:CWSettingsPath '設定ファイルの既定の場所。'
+# 人が動かす入口でも、同じように通る。別のプロセスで動かす。同じプロセスでは、このテストが読み込んだ部品が
+# 見えて、入口の読み込みの抜けが分からない。
+$shown = @(& $script:CWEngine -NoProfile -File (Join-Path $script:CWRepositoryRoot 'Test-Settings.ps1') -SettingsPath $samplePath) -join [Environment]::NewLine
+Assert-CWEqual 0 $LASTEXITCODE ('入口の Test-Settings.ps1 でも、見本は通る: ' + $shown)
+foreach ($target in $read.Settings.Targets) { Assert-CWTrue ($shown.Contains($target.Name)) ('入口は、監視製品の名前を出す: ' + $target.Name) }
 
 Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')) -join [Environment]::NewLine) '設定の部品は、ソースの規則を守る。'
 

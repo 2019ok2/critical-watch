@@ -9,9 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-. (Join-Path $PSScriptRoot 'src\Store.ps1')
-. (Join-Path $PSScriptRoot 'src\Names.ps1')
-. (Join-Path $PSScriptRoot 'src\Settings.ps1')
+. (Join-Path $PSScriptRoot 'src\Load.ps1')
 
 $read = Read-CWSettingsFile -Path ([IO.Path]::GetFullPath($SettingsPath))
 Write-Host ('設定ファイル: ' + $read.Path)
