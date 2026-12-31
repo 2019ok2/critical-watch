@@ -61,7 +61,7 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealNvdScore.ps1`、`tests\Test-RealAlasVex.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealNvdScore.ps1`、`tests\Test-RealAlasVex.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1`、`tests\Test-RealUpdated.ps1` です。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
@@ -75,6 +75,7 @@ powershell.exe -NoProfile -File tests\Test-RealFix.ps1 -Online -Part Count
 powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealInstalledList.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealServers.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealUpdated.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 ```
 
@@ -96,9 +97,11 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
-`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、本物の `rpm` で、設計書 7.4 のコマンドを、設計書から取り出して動かします。一覧を、`dnf` で別に数えたものと比べます。約5分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
+`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、`docs/server-list.md` の命令を取り出して、対話の端末（`bash`）に貼り付けて動かします。壊れた貼り付け（途中で切れた、行が落ちた、字が変わった）で、ファイルができないことも確かめます。一覧を、`dnf` で別に数えたものと比べます。約7分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
 
 `tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、上のテストを動かしておきます。`-Part Narrow` は絞り込み、`-Part Trouble -OldAlas <前の alas2023.html>` は使えない一覧、古い一覧、定期報告です。2つは、同時に動かせます。一覧の読み取り、名前の合わせ方、判定の範囲を変えたら、両方を動かします。
+
+`tests\Test-RealUpdated.ps1` は、同じ本物の一覧を使って、更新済みの判定（`docs/design.md` 7.4）を、`dnf` の答えと本物の `rpm` の答えと比べます。先に、`tests\Test-RealInstalledList.ps1` を動かしておきます。版の比べ方、一覧の読み取り、判定を変えたら、動かします。
 
 `tests\Test-RealMonitor.ps1` は、実際の CISA KEV、Amazon Linux 2023、NVD から取ったデータで、定期報告、収集の止まり、Windows 通知の内容、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめます。時計だけを進めて渡します。タスクの登録と、本物の Windows 通知の表示はしません。Teams の代わりに、つながらない送り先を使います。`-Part Monitor` と `-Part Nvd` に分けて、同時に動かせます。
 
@@ -188,6 +191,10 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - `dnf module list --enabled` は、パッケージを消した後も、モジュールを「使う」と示す。入っているかどうかは、パッケージの `MODULARITYLABEL` で見る。
 - 絞り込みの範囲は、前の一覧と今の一覧の両方で見る。前の一覧で除いていた行が、今の一覧で見えるようになったのは、範囲が広がったため。出来事ではなく、監視の開始にする。
 - 一覧の時刻は、書き換えられない。古い一覧の動きは、実際に前に取った一覧と、進めた時計で確かめる。
+- **`docs/server-list.md` の命令を変えたら、照合値（`cksum`）も直す。** 直し忘れると、貼り付けた命令が「文字が変わっています」で止まる。照合値は、空の行と、コメントだけの行を除いた文字のもの。`tests\Test-RealInstalledList.ps1` が、貼り付けて確かめる。
+- 貼り付ける命令には、タブを入れない（端末が、補完のキーとして受け取る）。全体を1つのヒアドキュメントにすると、`sudo` のパスワードの欄に、続きの文字が入らない。
+- 更新済みと決めるのは、すべてを確かめられたときだけ。1台の中に違う版があれば、いちばん古い版で比べる。確かめられないものは、知らせる。
+- たった今パッケージを入れたコンテナーの一覧は、どれも「再起動が要る」になる。起動の時刻より後に入れたため。
 - WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
 
 Amazon Linux の VEX について測って分かったことは、次のとおりです（15章の実験 AP）。
@@ -206,7 +213,7 @@ Amazon Linux の VEX について測って分かったことは、次のとお�
 - MySQL は、設定の `Version`（RDS の版）に関係する、サーバー本体と接続部品だけを知らせる（`docs/design.md` 7.1）。
 - Teams のカードの投稿は、300秒に25回まで。Webhook の 2xx は、投稿できたことを示さない。続けて送る間隔（13秒）を縮めない（`docs/design.md` 5.7）。
 - Amazon Linux 2023 の、修正版がまだ無い脆弱性は、AWS の CVE ごとの文書（VEX）から読む。直ったかは、VEX ではなく、ALAS の勧告で決める（`docs/design.md` 7.1）。
-- まだ作っていないもの: 更新済みかの判定。設計書には書いてある。
+- このシステムは、サーバーでは動かさない。サーバーには、スクリプトも置かない。人が命令を貼り付けて動かし、できたファイルを PC に持ち出す（`docs/design.md` 2章、7.4）。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
 - 今できるのは、調査、判定、定期報告、Teams への送信、監視（Windows 通知と、収集の止まり）まで。画面は、まだ作っていない。タスクは、人が画面で登録する。
 - Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。

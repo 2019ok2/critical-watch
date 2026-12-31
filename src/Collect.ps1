@@ -312,13 +312,14 @@ function Assert-CWNoRunningCollection {
 function Get-CWReport {
     # 定期報告の内容（5.7）。Previous = 前の判定の記録の Report。Events = その回の出来事。
     # Start = その回の監視の開始（無ければ $null）。Standing = 今の件数（Get-CWStanding の結果）。
-    # Lists = サーバーの一覧で絞る製品（Get-CWListInfo の形）。
+    # Lists = サーバーの一覧で絞る製品（Get-CWListInfo の形）。Updated = 更新済みなので知らせていないものの数。
+    # Restart = 更新は入っているが、再起動が要るパッケージ。
     # Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)]$Previous, [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][string]$Day,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Events, [AllowNull()]$Start, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Problems,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Sources, [Parameter(Mandatory = $true)]$Completed,
-        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [Parameter(Mandatory = $true)]$Standing, [AllowEmptyCollection()][object[]]$Lists = @(), [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
+        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [Parameter(Mandatory = $true)]$Standing, [AllowEmptyCollection()][object[]]$Lists = @(), [int]$Updated, [AllowEmptyCollection()][string[]]$Restart = @(), [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
     )
     $from = [string]$Previous['Judgement']
     $reasons = [Collections.Generic.List[string]]::new()
@@ -364,7 +365,7 @@ function Get-CWReport {
         EventReasons = $reasons.ToArray(); Important = (Get-CWOrdered ([object[]]@($important.Values))); StandingImportant = $Standing.ImportantCount; Narrow = $narrow.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
         Pending = $Standing.Pending; NoPlan = $Standing.NoPlan; UrgentScore = $Settings.UrgentScore; Problems = $Problems; OldestUnsent = $OldestUnsent
     }
-    if ($Lists.Count -gt 0) { $report['Lists'] = $Lists }
+    if ($Lists.Count -gt 0) { $report['Lists'] = $Lists; $report['Updated'] = $Updated; $report['Restart'] = $Restart }
     return $report
 }
 
@@ -721,6 +722,10 @@ function Invoke-CWCollection {
         }
 
         $judged = $null
+        # 更新済みなので知らせていないもの。判定しない回は、前の判定のまま。
+        $updated = @()
+        $restart = @()
+        if ($null -ne $latest -and (Test-CWKey $latest 'Updated')) { $updated = Get-CWItems $latest['Updated']; $restart = Get-CWItems $latest['Restart'] }
         $change = [ordered]@{ Changed = [ordered]@{}; Seen = [ordered]@{}; SeenRows = [ordered]@{} }
         if ($null -ne $settings -and -not $same) {
             # 使う調査の記録の観測を読む。前の判定で使った記録も、もう一度使う（7.1）。
@@ -764,6 +769,8 @@ function Invoke-CWCollection {
             $state.Since = Get-CWOrderedCopy $previousSince
             Write-CWProgress $context ('過去の一覧: 判定の記録 ' + (Format-CWCount $history.Count) + ' 個、残している記録 ' + (Format-CWCount $state.Records.Count) + ' 件')
             $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Since $since -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores
+            $updated = $judged.Updated
+            $restart = $judged.Restart
             $change = Get-CWStateChange -Before $state.Records -After $judged.State.Records -Touched ([string[]]@($judged.Touched))
         }
 
@@ -902,7 +909,7 @@ function Invoke-CWCollection {
                 $after = $null
                 if ($null -ne $judged) { $after = $judged.State } else { $after = Read-CWJudgedRecords -DataDirectory $DataDirectory }
                 $standing = Get-CWStanding -State $after -Settings $settings -Rds $rds -Lists $listRead.Lists
-                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Finished (& $Clock)
+                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Updated $updated.Length -Restart $restart -Finished (& $Clock)
                 foreach ($message in (New-CWReportMessages -Report $report -Zone $Zone)) { $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text }) }
                 $reported = [ordered]@{ Day = $day; Judgement = $judgementId; First = $false }
             }
@@ -928,13 +935,14 @@ function Invoke-CWCollection {
         # 絞り込みに使った一覧。次の収集で、一覧が使えないときと、一覧が変わったかを決めるときに使う（7.4、8章）。
         $usedLists = $listRead.Lists
         if ($null -eq $settings) { $usedLists = $wasLists }
-        if ($null -ne $usedLists -and $usedLists.Count -gt 0) { $record['Servers'] = $usedLists }
+        if ($null -ne $usedLists -and $usedLists.Count -gt 0) { $record['Servers'] = $usedLists; $record['Updated'] = $updated; $record['Restart'] = $restart }
         Write-CWNewFile -Path (Join-Path (Join-Path $DataDirectory 'judgements') ($judgementId + '.json')) -Text (ConvertTo-CWJson $record)
         $problemText = Get-CWProblemSummary $problems
         if ($null -ne $judged) {
             if ($null -eq $before -or (Get-CWSettingsText $before) -cne (Get-CWSettingsText $settings) -or -not $sameLists) { Write-CWSettingsChange -Context $context -Settings $settings -Before $before -Judged $judged }
             $text = '判定: 出来事 ' + (Format-CWCount $events.Count) + ' 件（重大 ' + (Format-CWCount $urgent) + ' 件、重要 ' + (Format-CWCount ($events.Count - $urgent)) + ' 件）'
             if ($null -ne $start) { $text += '。監視の開始 ' + (Format-CWStartCounts $start) }
+            if ($updated.Length -gt 0) { $text += '。更新済みなので知らせないもの ' + (Format-CWCount $updated.Length) + ' 件' }
             Write-CWProgress $context ($text + '。残している記録 ' + (Format-CWCount $judged.State.Records.Count) + ' 件（変わった記録 ' + (Format-CWCount $change.Changed.Count) + ' 件）。' + $problemText)
         }
         elseif ($null -eq $settings) { Write-CWProgress $context ('判定: 通った設定が無い。脆弱性の判定は行わない。' + $problemText) }

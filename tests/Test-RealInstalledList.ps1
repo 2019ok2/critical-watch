@@ -1,9 +1,10 @@
 ﻿#Requires -Version 5.1
 # サーバーに入っているパッケージの一覧の、実際のデータでのテスト（docs/design.md 7.4、11章の
 # 「実際の取得元でのテスト」）。運用中のサーバーは使えないので、Red Hat と AWS が公開しているコンテナー
-# （UBI 8 と Amazon Linux 2023）を、WSL の使い捨てのフォルダーに広げ、その中の本物の rpm で、設計書に
-# 書いてあるコマンドを、そのまま動かす。確かめるのは、コマンドと、一覧への変換だけ。コンテナーの
-# 中身は、サーバーに入っているものの代わりにはならない。
+# （UBI 8 と Amazon Linux 2023）を、WSL の使い捨てのフォルダーに広げ、その中の本物の rpm で、サーバーに
+# 貼り付ける命令（docs/server-list.md から取り出したもの）を、そのまま動かす。確かめるのは、命令と、一覧への変換だけ。コンテナーの
+# 中身は、サーバーに入っているものの代わりにはならない。更新済みの判定のテスト（tests\Test-RealUpdated.ps1）が使う、
+# 古いコンテナーの一覧、dnf の答え、本物の rpm の版の比べも、ここで取る。
 # 公開元の名前と件数は、実際の取得元から、収集のコードで新しく取った記録を使う。
 #   (1) パッケージの数と名前が、dnf で別に数えたものと同じ。どのパッケージも、抜けない。
 #   (2) 公開元の名前の「入っている」「入っていない」「決められない」が、dnf の数えた名前から、
@@ -28,17 +29,12 @@ Assert-CWTrue ([IO.File]::Exists($entry)) '一覧を作る入口（New-Installed
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
 . (Join-Path $PSScriptRoot 'RealCount.ps1')
 
-# 設計書に書いてあるコマンド。人が写して使うものと、同じものを確かめるため、設計書から取り出す。
-$design = Read-CWText -Path (Join-Path $script:CWRepositoryRoot 'docs\design.md')
-$found = [regex]::Match($design, '(?s)\n### 7\.4 .*?\n```bash\n(.*?\n)```')
-Assert-CWTrue $found.Success '設計書の 7.4 に、サーバーで動かすコマンドがある。'
-$command = $found.Groups[1].Value
-
-# 公開コンテナーを取り、加える前（0）、加えた後（1）、消した後（2）の一覧を取るスクリプト。
-# 一覧のコマンドは、root でない利用者で動かす。.dnf と .mod は、比べる相手。
+# 公開コンテナーを取り、加える前（0）、加えた後（1）、消した後（2）の一覧を取るスクリプト。古いコンテナーでは、
+# 古いまま（0）、一部だけ更新した後（1）。.dnf と .mod は、比べる相手。.done と .open は、dnf が答えた、
+# 修正の入っている勧告と、入っていない勧告。.cmp は、本物の rpm が比べた版の組。
 $script:linux = @'
 #!/bin/bash
-# 引数: 結果を置く場所、コマンドのファイル
+# 引数: 結果を置く場所、サーバーに貼り付ける命令。はじめの一覧は、対話の端末に貼り付けて取る（paste.py）
 set -u
 OUT=$1; COMMAND=$2
 exec > "$OUT/wsl.log" 2>&1
@@ -50,7 +46,7 @@ image() { # 名前、置き場、イメージ、札、認証の見出し
   local list digest layer
   mkdir -p "$T/$1"
   list=$(get -H "$ACCEPT" ${5:+-H "$5"} "$2/v2/$3/manifests/$4" | tr -d ' \n') || return 1
-  digest=$(printf '%s' "$list" | grep -o '"digest":"sha256:[0-9a-f]*","platform":{"architecture":"amd64"' | head -1 | cut -d'"' -f4)
+  digest=$(printf '%s' "$list" | tr '{' '\n' | grep -B1 '"architecture":"amd64"' | grep -o 'sha256:[0-9a-f]*' | head -1)
   [ -n "$digest" ] || return 1
   for layer in $(get -H "$ACCEPT" ${5:+-H "$5"} "$2/v2/$3/manifests/$digest" | tr -d ' \n' | sed 's/.*"layers"//' | grep -o 'sha256:[0-9a-f]*'); do
     get ${5:+-H "$5"} "$2/v2/$3/blobs/$layer" -o "$T/$1.tgz" || return 1
@@ -58,42 +54,130 @@ image() { # 名前、置き場、イメージ、札、認証の見出し
     tar -xzf "$T/$1.tgz" -C "$T/$1" || return 1
   done
 }
-steps() { # 名前、加えるパッケージ
+steps() { # 名前、手順の種類、加えるパッケージ
   local root="$T/$1"
-  cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"; mkdir -p "$root/lists"
+  cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"; cp "$OUT/paste.py" "$T/$1.py"; mkdir -p "$root/lists" "$root/dev/pts"
   cat > "$root/steps.sh" <<'INNER'
 take() {
-  mkdir -m 777 /lists/$1
-  chroot --userspec=65534:65534 / /bin/bash -c "cd /lists/$1 && . /command.sh" || return 1
-  dnf -q repoquery --installed --qf '%{name}|%{source_name}|%{version}-%{release}' > /lists/$1.dnf || return 1
-  dnf -q module list --enabled > /lists/$1.mod || return 1
+  mkdir /lists/$1
+  if [ $1 = 0 ]; then while [ ! -e /lists/pasted ]; do sleep 1; done; cp /home/op/right/*.txt /lists/0/
+  else (cd /lists/$1 && bash /command.sh); fi || return 1
+  dnf -q $o repoquery --installed --qf '%{name}|%{source_name}|%{version}-%{release}' > /lists/$1.dnf || return 1
+  dnf -q $o module list --enabled > /lists/$1.mod || return 1
+  dnf -q $o updateinfo list --installed > /lists/$1.done || return 1
+  dnf -q $o updateinfo list --updates > /lists/$1.open || return 1
 }
-name=$1; shift
-take 0 && dnf -y -q install "$@" && take 1 && dnf -y -q remove httpd && take 2 && echo "終わり $name"
+name=$1; kind=$2; shift 2
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+o=''
+case $name in amazon*) o='--releasever=latest'; rpm -q findutils >/dev/null || dnf -y -q $o install findutils ;; esac
+dnf -y -q $o install sudo util-linux shadow-utils passwd && useradd -m op && echo op:Test-1234 | chpasswd && echo 'op ALL=(ALL) ALL' > /etc/sudoers.d/op || exit 1
+touch /lists/ready
+if [ $kind = new ]; then take 0 && dnf -y -q $o install "$@" && take 1 && dnf -y -q $o remove httpd && take 2 || exit 1
+else take 0 && dnf -y -q $o update "$@" && take 1 || exit 1; fi
+dnf -q $o repoquery --showduplicates --qf '%{version}-%{release}' | tr -- '-' '\n' | sort -u > /tmp/v
+paste <(shuf -n 1500 --random-source=<(yes) /tmp/v) <(shuf -n 1500 --random-source=<(yes 1) /tmp/v) > /tmp/p
+paste <(sort -V /tmp/v | head -n -1) <(sort -V /tmp/v | tail -n +2) | shuf -n 1500 --random-source=<(yes) >> /tmp/p
+split -l 300 /tmp/p /tmp/p.
+for part in /tmp/p.*; do
+  { echo '%{lua:'; while IFS=$'\t' read -r a b; do echo "print('$a $b '..rpm.vercmp('$a','$b')..'\\n')"; done < $part; echo '}'; } > /tmp/l
+  rpm --eval "$(cat /tmp/l)" | grep . >> /lists/cmp || exit 1
+done
+echo "終わり $name"
 INNER
-  unshare --mount --pid --fork bash -c "mount -t proc proc '$root/proc'; for x in null zero random urandom; do touch '$root/dev/'\$x; mount --bind /dev/\$x '$root/dev/'\$x; done; chroot '$root' /bin/bash /steps.sh $*" || return 1
+  unshare --mount --pid --fork bash -c "mount -t proc proc '$root/proc'; for x in null zero random urandom; do touch '$root/dev/'\$x; mount --bind /dev/\$x '$root/dev/'\$x; done
+    mount -t devpts devpts '$root/dev/pts' -o newinstance,ptmxmode=666,mode=620,gid=5; ln -s pts/ptmx '$root/dev/ptmx'; touch '$root/dev/tty'; mount --bind /dev/tty '$root/dev/tty'
+    python3 -I '$T/$1.py' '$root' '$OUT/$1.paste' & chroot '$root' /bin/bash /steps.sh $* && wait \$!" || return 1
+  cp "$root/lists/cmp" "$OUT/$1.cmp" || return 1
   for n in 0 1 2; do
-    cp "$root"/lists/$n/*.txt "$OUT/$1-$n.txt" && cp "$root/lists/$n.dnf" "$OUT/$1-$n.dnf" && cp "$root/lists/$n.mod" "$OUT/$1-$n.mod" || return 1
+    [ -d "$root/lists/$n" ] || continue
+    for f in "$root"/lists/$n/*.txt; do cp "$f" "$OUT/$1-$n.txt" || return 1; done
+    for k in dnf mod done open; do cp "$root/lists/$n.$k" "$OUT/$1-$n.$k" || return 1; done
   done
 }
-rhel() { image rhel https://registry.access.redhat.com ubi8/ubi latest '' && steps rhel httpd python39; }
-amazon() {
-  local token
+rhel() { image rhel https://registry.access.redhat.com ubi8/ubi latest '' && steps rhel new httpd python39; }
+rhelold() { image rhelold https://registry.access.redhat.com ubi8/ubi 8.6 '' && steps rhelold old openssl-libs; }
+amazon() { # 名前、札、手順の種類、パッケージ
+  local token name=$1 tag=$2; shift 2
   token=$(get https://public.ecr.aws/token/ | sed 's/.*"token":"\([^"]*\)".*/\1/') || return 1
-  image amazon https://public.ecr.aws amazonlinux/amazonlinux 2023 "Authorization: Bearer $token" && steps amazon httpd bind-utils
+  image $name https://public.ecr.aws amazonlinux/amazonlinux $tag "Authorization: Bearer $token" && steps $name "$@"
 }
-rhel & a=$!
-amazon & b=$!
-wait $a; r=$?
-wait $b; s=$?
-echo "結果 rhel $r amazon $s"
-[ $r = 0 ] && [ $s = 0 ]
+code=0; jobs=
+rhel & jobs="$jobs $!"
+rhelold & jobs="$jobs $!"
+amazon amazon 2023 new httpd bind-utils & jobs="$jobs $!"
+amazon amazonold 2023.5.20240722.0 old openssl-libs & jobs="$jobs $!"
+for job in $jobs; do wait $job || code=1; done
+echo "結果 $code"
+exit $code
+'@
+
+# 対話の端末（bash）に、貼り付ける。端末のソフトと同じように、行の終わりを CR で送り、bash が求めれば、貼り付けの印で
+# 囲む。正しい貼り付け（right と、文字コードの設定が無い plain、行の終わりが CRLF の crlf）と、壊れた貼り付け（途中で切れた cut、
+# 行が落ちた drop、字が変わった garble、はじめの行が落ちた first）を行い、終了コードと、できたファイルの数を書く。
+$script:paste = @'
+import os, pty, re, select, sys, time
+root, out = sys.argv[1:3]
+while not os.path.exists(root + '/lists/ready'):
+    time.sleep(1)
+result = open(out, 'w')
+os.chroot(root)
+os.chdir('/')
+right = open('/command.sh', 'rb').read()
+lines = right.split(b'\n')
+cases = {
+    'right': right, 'plain': right, 'crlf': right.replace(b'\n', b'\r\n'), 'cut': right[:len(right) // 2],
+    'drop': b'\n'.join(line for line in lines if b"printf 'running" not in line),
+    'garble': right.replace(b'/usr/local/sbin', b'/usr/loca1/sbin'), 'first': b'\n'.join(lines[1:])}
+for name in cases:
+    pid, terminal = pty.fork()
+    if pid == 0:
+        os.execve('/usr/bin/su', ['su', '-', 'op'], {'TERM': 'xterm', 'PATH': '/usr/bin:/usr/sbin'})
+    log, start = b'', 0
+    def read(pattern, limit):
+        # 最後に送り始めた所から後の、画面の文字を探す
+        global log
+        end = time.time() + limit
+        while time.time() < end and not re.search(pattern, log[start:]):
+            if select.select([terminal], [], [], 0.2)[0]:
+                log += os.read(terminal, 65536)
+        return re.search(pattern, log[start:])
+    def send(data):
+        global start
+        start = len(log)
+        while data:
+            data = data[os.write(terminal, data[:512]):]
+            read(b'(?!)', 0.02)
+    read(rb'\$ ', 10)
+    text = 'C' if name == 'plain' else 'C.UTF-8'
+    send(('export LC_ALL=%s; mkdir %s; cd %s; bash -i\r' % (text, name, name)).encode())
+    read(rb'\$ $', 5)
+    read(b'(?!)', 1)
+    body = cases[name].replace(b'\n', b'\r') if name != 'crlf' else cases[name]
+    send(b'\x1b[200~' + body + b'\x1b[201~\r' if b'\x1b[?2004h' in log else body)
+    if read(b'password for op', 5):
+        send(b'Test-1234\r')
+        read('(できたファイル|止めました).*\n'.encode(), 300)
+    else:
+        # 人が、Ctrl+C で入力待ちを抜ける
+        for _ in range(2):
+            send(b'\x03')
+            read(b'(?!)', 2)
+    read(b'(?!)', 1)
+    send(b'echo code=$?\r')
+    code = read(rb'code=(\d+)', 5)
+    result.write('%s %s %d\n' % (name, code.group(1).decode() if code else '?', len(os.listdir('/home/op/' + name))))
+    result.flush()
+    if name == 'right':
+        open('/lists/pasted', 'w').close()
+    os.close(terminal)
 '@
 
 function Start-TestWsl {
     # WSL の中で、スクリプトを root で動かす。使い捨てのフォルダーの中に、chroot するため。
     param([Parameter(Mandatory = $true)][string]$Folder)
-    Write-CWNewFile -Path (Join-Path $Folder 'command.sh') -Text $command
+    Write-CWNewFile -Path (Join-Path $Folder 'command.sh') -Text ([regex]::Match((Read-CWText -Path (Join-Path $script:CWRepositoryRoot 'docs\server-list.md')), '(?s)## 貼り付ける命令\n\n```bash\n(.*?)```').Groups[1].Value)
+    Write-CWNewFile -Path (Join-Path $Folder 'paste.py') -Text $script:paste
     Write-CWNewFile -Path (Join-Path $Folder 'linux.sh') -Text $script:linux
     $place = '/mnt/' + $Folder.Substring(0, 1).ToLowerInvariant() + $Folder.Substring(2).Replace('\', '/')
     $info = New-Object Diagnostics.ProcessStartInfo
@@ -252,8 +336,8 @@ Read-TestNvd $data
 $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $script:testReceive -Echo
 Assert-CWEqual 0 $result.ExitCode '実際の取得元からの収集が、成功した。'
 Assert-CWTrue ($wsl.WaitForExit(600000)) '公開コンテナーでの一覧の取得が、10分で終わる。'
-Assert-CWEqual 0 $wsl.ExitCode ('公開コンテナーで、設計書のコマンドが動いた。ログ: ' + $wslLog)
-Write-Output ('確かめた: 公開コンテナーで、設計書のコマンドを、root でない利用者で動かした。' + (Read-CWText -Path $wslLog).Trim().Split("`n")[-1])
+Assert-CWEqual 0 $wsl.ExitCode ('公開コンテナーで、命令が動いた。ログ: ' + $wslLog)
+Write-Output ('確かめた: 公開コンテナーで、サーバーに貼り付ける命令を、そのまま動かした。' + (Read-CWText -Path $wslLog).Trim().Split("`n")[-1])
 
 # 一覧を作る。1回目は、加える前と加えた後の2台分の RHEL 8 と、加えた後の Amazon Linux 2023。
 # 2回目は、httpd を消した後。3回目は、1台だけ。別のプロセスで、同時に動かす。
@@ -340,13 +424,27 @@ function Assert-Refused([string]$Text, [string]$Records, [string]$Wanted, [strin
     Assert-CWTrue ($said.Contains($Wanted)) ('(6) 理由に「' + $Wanted + '」がある: ' + $Label + '。実際: ' + $said)
     Write-Output ('断った文（' + $Label + '）: ' + $said.Trim())
 }
+# 壊れた貼り付けは、結果のファイルを1つも作らない。
+foreach ($name in @('rhel', 'rhelold', 'amazon', 'amazonold')) {
+    $wanted = "right 0 1`nplain 0 1`ncrlf 0 1`ncut 130 0`ndrop 2 0`ngarble 2 0`nfirst 0`n"
+    # はじめの行が落ちると、残りは入力待ちに読まれるだけで、何も動かない。終了コードは、画面の様子で変わるので、比べない。
+    Assert-CWEqual $wanted ([regex]::Replace((Read-CWText -Path (Join-Path $wslFolder ($name + '.paste'))), 'first \S+ ', 'first ')) ('(7) 対話の端末への貼り付け（名前、終了コード、できたファイルの数）: ' + $name)
+}
+Write-Output '確かめた: (7) 対話の端末への、正しい貼り付け3通りと、壊れた貼り付け4通り。4つのコンテナーで'
+# 持ち出すときに、改行と文字コードの印が変わっても、同じに読む。
+$path = Join-Path $root 'changed.txt'
+Write-CWNewFile -Path $path -Text (Read-CWText -Path (Join-Path $wslFolder 'rhel-1.txt')).Replace("`n", "`r`n") -Bom
+Assert-CWEqual (ConvertTo-CWJson (Read-CWServerFile -Path (Join-Path $wslFolder 'rhel-1.txt')).Updates) (ConvertTo-CWJson (Read-CWServerFile -Path $path).Updates) '(8) CRLF と BOM が付いても、同じに読む。'
+Write-Output '確かめた: (8) 改行が CRLF で、BOM の付いた一覧'
 $good = Read-CWText -Path (Join-Path $wslFolder 'rhel-1.txt')
 $lines = $good.TrimEnd("`n").Split("`n")
 $noEnd = ($lines[0..($lines.Length - 2)] -join "`n") + "`n"
-$noSystem = (@($lines | Where-Object { $_ -notlike 'redhat-release*' }) -join "`n") + "`n"
+$noSystem = [regex]::Replace((@($lines | Where-Object { $_ -notlike 'redhat-release*' }) -join "`n") + "`n", 'lines=\d+', ('lines=' + ($lines.Length - 2)))
+$short = (@($lines | Where-Object { $_ -notlike 'bash*' }) -join "`n") + "`n"
 Assert-Refused $noEnd $data 'rhel-web.txt' '最後の行が無い'
 Assert-Refused $good.Substring(0, [int]($good.Length / 2)) $data 'rhel-web.txt' '途中で切れている'
 Assert-Refused $good.Replace("`t", ' ') $data 'rhel-web.txt' 'タブが空白に変わっている'
+Assert-Refused $short $data '行の数' '1行が抜けている'
 Assert-Refused $noSystem $data 'rhel-web.txt' 'OS を示すパッケージが無い'
 Assert-Refused '' $data '.txt' 'ファイルが1つも無い'
 Assert-Refused $good (Join-Path $root 'no-data') 'Collect-CriticalWatch.ps1' '調査の記録が無い'

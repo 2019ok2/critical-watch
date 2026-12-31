@@ -46,7 +46,7 @@ $fetch = {
     $name = $url
     foreach ($pattern in $script:names.Keys) { if ($url -clike $pattern) { $name = $script:names[$pattern] } }
     if ($script:past.ContainsKey($name)) { return @{ Status = 200; Text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($script:past[$name])); LastModified = $null; ETag = $null } }
-    if (-not $script:kept.ContainsKey($name)) { $script:kept[$name] = Invoke-CWHttpGet -Url $url -LimitSeconds ([double]$Request['LimitSeconds']) -KeepGzip:([bool]$Request['KeepGzip']) }
+    if (-not $script:kept.ContainsKey($name)) { $script:kept[$name] = Invoke-CWHttpGet -Url $url -LimitSeconds ([double]$Request['LimitSeconds']) -KeepGzip:([bool]$Request['KeepGzip']) -Packed:([bool]$Request['Packed']) }
     # 使い回す応答は、前に受け取ったものと同じなので、「変わっていない」と答える。
     elseif ($Request['IfModifiedSince'] -and [string]$Request['IfModifiedSince'] -ceq [string]$script:kept[$name]['LastModified']) { return @{ Status = 304; LastModified = $null; ETag = $null } }
     return $script:kept[$name]
@@ -63,11 +63,12 @@ function New-TestData([string]$Name) {
 }
 
 function New-TestLists([Collections.IDictionary]$Files) {
-    # サーバーの一覧のフォルダーを、新しく作る。Files は、サーバーの名前 -> 本物の一覧のファイル。
+    # サーバーの一覧のフォルダーを、新しく作る。Files は、サーバーの名前 -> 本物の一覧のファイル。更新済みの判定は、別のテスト
+    # （tests\Test-RealUpdated.ps1）が確かめる。ここでは、起動の時刻を、どのパッケージより前にして、更新済みを無くす。
     $script:step++
     $folder = Join-Path $script:root ('lists-' + $script:step)
     [void][IO.Directory]::CreateDirectory($folder)
-    foreach ($name in $Files.Keys) { Write-CWNewFile -Path (Join-Path $folder ($name + '.txt')) -Text (Read-CWText -Path $Files[$name]) }
+    foreach ($name in $Files.Keys) { Write-CWNewFile -Path (Join-Path $folder ($name + '.txt')) -Text ([regex]::Replace((Read-CWText -Path $Files[$name]), 'boot=\d+', 'boot=0')) }
     return $folder
 }
 
@@ -103,11 +104,12 @@ function Get-TestState([AllowNull()]$Rhel, [AllowNull()]$Amazon) {
 }
 
 function Get-TestGrown($Before, $After) {
-    # 範囲が広がって、初めて条件に当たったもの、重さか、関係ありの製品が変わったもの。
+    # 範囲が広がって、初めて条件に当たったもの、重さか、関係ありの製品が変わったもの、行の名前が増えたもの。
     $found = [Collections.Generic.List[string]]::new()
     foreach ($key in $After.Told.Keys) {
         $grew = -not $Before.Told.ContainsKey($key) -or ($After.Told[$key] -cne 'Important' -and $Before.Told[$key] -ceq 'Important')
         foreach ($product in $After.Products.Keys) { if ($After.Products[$product].ContainsKey($key) -and -not $Before.Products[$product].ContainsKey($key)) { $grew = $true } }
+        foreach ($product in $After.Products.Keys) { if ($After.Products[$product].ContainsKey($key) -and $Before.Products[$product].ContainsKey($key) -and $After.Products[$product][$key].Names.Count -gt $Before.Products[$product][$key].Names.Count) { $grew = $true } }
         if ($grew) { $found.Add($key) }
     }
     return , $found.ToArray()

@@ -36,6 +36,7 @@
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
 | Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
 | サーバーに入っているパッケージの一覧と、入っているパッケージだけを知らせること（設定の `Servers`） | 作った。公開コンテナーから取った本物の一覧と、実際の取得元のデータで確かめた。運用中のサーバーでは、まだ動かしていない |
+| 更新済みのものを知らせないことと、再起動忘れを分けて知らせること | 作った。公開コンテナーの一覧で、`dnf` の答えと、Red Hat の公式の判定データと比べ、見逃しが無いことを確かめた。運用中のサーバー、実際の再起動忘れ、動いている本物の kernel では、確かめていない |
 | 定期報告、収集の止まりの見張り、二重に動かさない仕組み | 作った。実際の取得元のデータと、進めた時計で確かめた |
 | Windows 通知 | 作った。実際の画面に出ることは、まだ確かめていない |
 | 認証の要るプロキシ | Windows の認証（NTLM、Negotiate、Kerberos）に応じるようにした。実際のプロキシでは、まだ確かめていない |
@@ -45,7 +46,6 @@
 
 | もの | 無いときの影響 |
 |---|---|
-| 更新済みかの判定 | 更新し終えたサーバーの脆弱性も、知らせに入る。人が、サーバーの版と比べる |
 | 画面（`Open-CriticalWatch.ps1`） | 根拠のすべては、判定の記録のファイルを開いて見る |
 | 確認の記録（未確認、確認中、確認済みとメモ） | 誰が何を確認したかを、このシステムには残せない。画面と一緒に作る |
 | NVD の API キー | ほとんど無い。キーで縮むのは要求の間の待ち時間で、今は、1ページを読む時間（約17秒）のほうが、待ち時間（6.5秒）より長い |
@@ -158,14 +158,8 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 サーバーで取った一覧を置き、設定の `Servers` にサーバーの名前を書くと、入っているパッケージの脆弱性だけが届きます。書かなくても、収集は動きます。そのときは、入れていないパッケージの分も届きます。
 
-1. RHEL 8 と Amazon Linux 2023 の、すべてのサーバーで、次を1回ずつ動かします。読むだけで、サーバーの設定やパッケージは変えません。今のフォルダーに、`<サーバーの名前>.txt` ができます。
-
-   ```bash
-   f="$(uname -n).txt"
-   rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{SUMMARY}\n' > "$f" && echo "# end $(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$f"
-   ```
-
-2. できたファイルを、そのまま、この PC の `output\サーバーの一覧\` に写します。画面の文字を写して貼ると、タブが空白に変わって使えません。取り直したときは、同じ名前のファイルを置き換えます。
+1. RHEL 8 と Amazon Linux 2023 の、すべてのサーバーで、[docs\server-list.md](docs/server-list.md) の命令を、画面に貼り付けて、1回ずつ動かします。`sudo` が要ります。読むだけで、サーバーの設定やパッケージは変えません。サーバーに、スクリプトは置きません。今のフォルダーに、`<サーバーの名前>.txt` ができます。更新したサーバーは、**先に再起動してから**動かします。
+2. できたファイルを、Windows に持ち出し、この PC の `output\サーバーの一覧\` に置きます。取り直したときは、同じ名前のファイルを置き換えます。
 3. すべてのサーバーの分がそろったら、`config\settings.json` の、その製品の `Servers` に、ファイルの名前から `.txt` を除いたものを、すべて書きます。`Test-Settings.ps1` で確かめると、次の収集から効きます。
 
    ```json
@@ -173,9 +167,11 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
    ```
 
 - **`Servers` に書き忘れたサーバーにだけ入っているパッケージの脆弱性は、届きません。** 書き忘れは、このシステムには分かりません。
+- **すべてのサーバーで、修正版が入っていて、その後に再起動していると確かめられたものは、届きません。** 1台でも古いか、確かめられなければ届きます。更新は入っていて、再起動だけが済んでいないものは、「再起動が要る」と書きます。更新済みで届けていないものの数は、定期報告に出ます。
+- 更新したら、再起動してから、一覧を取り直します。取り直すまで、このシステムには、更新したことが分かりません。
 - どれか1台にでも入っていれば、対象です。コンテナーのイメージの名前など、入っていないと言い切れないものも、対象に残ります。
 - ファイルが1つでも無いか、途中で切れているときは、前に使えた一覧で続け、「サーバーの一覧の問題」として知らせます。前に使えた一覧が無ければ、すべてのパッケージが対象です。
-- パッケージを加えたとき、サーバーを増やしたとき、2か月に1回は、一覧を取り直します。古くなっても知らせは来ないので、予定に入れます。いつの一覧かは、定期報告に出ます。加わったパッケージの、公開済みの脆弱性は、「監視の開始」の1通で届きます。
+- パッケージを更新したとき、加えたとき、サーバーを増やしたとき、2か月に1回は、一覧を取り直します。古くなっても知らせは来ないので、予定に入れます。いつの一覧かは、定期報告に出ます。加わったパッケージの、公開済みの脆弱性は、「監視の開始」の1通で届きます。
 
 #### 入っているものを、表で見る
 
@@ -187,12 +183,13 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
    powershell -NoProfile -File .\New-InstalledList.ps1
    ```
 
-2. `output\標準ソフト一覧\` に、OS ごとに2つの CSV ができます。
+2. `output\標準ソフト一覧\` に、OS ごとに、2つか3つの CSV ができます。
 
 | ファイル | 中身 |
 |---|---|
 | `<OS>_導入済みパッケージ_<時刻>.csv` | 入っているパッケージ。版、入っているサーバー、関係する CVE の数 |
 | `<OS>_入っていない名前_<時刻>.csv` | 入っていると分からなかった名前。`Servers` で除かれるのは、区分が「入っていない」のもの。件数の多い順に並ぶ |
+| `<OS>_個別に入れたソフト_<時刻>.csv` | OS の配布元のほかから入れたもの。1つも無ければ、できない |
 
 - `Servers` を書く前に、「入っていない」の上のほうに、使っているソフトの名前が無いことを、人が確かめます。
 - サーバーが1台でも抜けると、そこにだけ入っているものが「入っていない」に出ます。すべてのサーバーのファイルをそろえます。
@@ -204,24 +201,9 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 設定の `Software` に書く名前を選ぶための手順です。本番サーバーを動かせるようになってから行います。運用を始めた後でもかまいません。**`Software` に書くまで、配布元のほかから入れたソフトの脆弱性は届きません。**
 
-1. `Get-ServerSoftware.sh` を、RHEL 8 と Amazon Linux 2023 の、すべてのサーバーに写し、サーバーごとに1回動かします。読むだけで、サーバーの設定やパッケージは変えません。
-
-   ```bash
-   sudo bash Get-ServerSoftware.sh
-   ```
-
-2. 今のフォルダーにできた2つのファイルを、そのまま、この PC の `output\サーバーの一覧\` に写します。`<サーバーの名前>.txt` は、上の1のコマンドと同じ形なので、そのまま使えます。上の1を、別に動かす必要はありません。
-3. `<サーバーの名前>.software.tsv` を見ます。最後の行が `# end` で始まらなければ、途中で切れているので、取り直します。`unread` の行があれば、そこは調べられていません（終了コード 2）。理由を直して動かし直すか、人が別に確かめます。使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
-
-   | 種類 | 中身 |
-   |---|---|
-   | `rpm-other` | OS の配布元でない RPM |
-   | `running`、`service` | RPM のものでない、動いているプログラムとサービス |
-   | `path` | `/opt`、`/usr/local`、`/srv` の中身 |
-   | `java`、`python`、`npm` | Java、Python、npm の部品。ソフトの中に入っている部品も、すべて出る。数百行になることがある |
-   | `container` | コンテナーのイメージ。中身は見ない |
-   | `unread` | 調べられなかった所。読めないフォルダー、ネットワークの先のフォルダー、イメージの一覧を読めなかった `docker` か `podman` |
-
+1. 上の「サーバーに入っているパッケージだけにする」の手順で取ったファイルを使います。同じ命令が、一緒に調べています。別に動かすものはありません。
+2. 上の `New-InstalledList.ps1` を動かし、`<OS>_個別に入れたソフト_<時刻>.csv` を見ます。種類の意味は、[docs\server-list.md](docs/server-list.md) にあります。`unread` の行は、調べられなかった所です。人が別に確かめます。
+3. 使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
 4. 設定が通るかを確かめます。
 
    ```powershell
@@ -301,11 +283,11 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `Watch-CriticalWatch.ps1` | 監視の入口。5分おきに確かめて、Windows 通知で知らせる。`-Once` を付けると、1回だけ |
 | `Set-CriticalWatchTeams.ps1` | Teams の Webhook の URL の保存、テスト、取りやめ |
 | `Test-Settings.ps1` | 設定ファイルが通るかと、通らない場所と理由を出す |
-| `New-InstalledList.ps1` | サーバーの RPM の記録から、入っているパッケージと、入っていない名前の一覧を作る |
-| `Get-ServerSoftware.sh` | サーバーで動かし、RPM の一覧と、配布元のほかから入れたソフトの一覧を作る |
+| `New-InstalledList.ps1` | サーバーで取ったファイルから、入っているパッケージ、入っていない名前、個別に入れたソフトの一覧を作る |
 | `Test-CriticalWatch.ps1` | オフラインの全テストの入口 |
 | `config\settings.sample.json` | 設定の見本 |
 | `docs\design.md` | 設計、規則（R1〜R10）、経緯、決定の記録、未決事項、実験の記録。コードより先に更新する |
+| `docs\server-list.md` | サーバーに貼り付けて、一覧を取る命令と、その手順 |
 | `docs\operation-check.md` | 運用しながら、問題がないことを確かめる手順 |
 | `AGENTS.md` | 作業の進め方と、作業の中で学んだこと |
 | `README.md` | この文書 |
@@ -324,7 +306,8 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\Observations.ps1` | 取得元の応答を読む部品が共通に使う、観測の形と、項目の確かめ方 |
 | `src\Investigate.ps1` | 取得元ごとの調査の共通の部分。調査の記録の保存 |
 | `src\Judge.ps1` | 判定と出来事。ファイルにも通信にも触れない |
-| `src\InstalledList.ps1` | サーバーの一覧の読み取りと、公開元の名前の合わせ方。収集と `New-InstalledList.ps1` が使う |
+| `src\RpmVersion.ps1` | RPM の版の比べ方。`rpm` と同じ決まり |
+| `src\InstalledList.ps1` | サーバーの一覧の読み取りと、公開元の名前の合わせ方、更新済みの判定。収集と `New-InstalledList.ps1` が使う |
 | `src\Messages.ps1` | Teams のカードと Windows 通知の文面 |
 | `src\Secrets.ps1` | 秘密（Teams の Webhook の URL）の、暗号化した保存と読み取り |
 | `src\Teams.ps1` | Teams への送信、送り直し、受け取られた記録 |
@@ -366,7 +349,8 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
 | `tests\Test-RealServers.ps1` | 本物の一覧と、実際の取得元のデータで、`Servers` で絞った結果、使えない一覧、古い一覧、定期報告を、テストが別に数えたものと比べる |
-| `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの `rpm` と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
+| `tests\Test-RealUpdated.ps1` | 本物の一覧と、実際の取得元のデータで、更新済みの判定を、`dnf` と `rpm` の答えと比べる。`-Online` を付けたときだけ動く |
+| `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの端末に貼り付けた命令と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
 | `tests\SourceRules.ps1` | 規則（R1、R4、R10）を、ソースの構文から確かめる検査 |
 | `tests\Assert.ps1` | 確かめの関数と、別のプロセスを動かす補助 |
 | `tests\helpers\Hold-File.ps1` | ファイルを開き続ける、別のプロセス |
@@ -387,6 +371,7 @@ powershell -NoProfile -File .\tests\Test-RealTeams.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealMonitor.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealInstalledList.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealServers.ps1 -Online
+powershell -NoProfile -File .\tests\Test-RealUpdated.ps1 -Online
 ```
 
 取得元につながないテスト（書き方の規則、設定、名前の比べ方、保存）は、次でまとめて動かします。

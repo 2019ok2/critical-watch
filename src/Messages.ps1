@@ -21,7 +21,7 @@ $script:CWFixLength = 100
 # パッケージごとの行の、1行に載せる CVE の数（5.8）。約1,700バイトになる。
 $script:CWLineKeys = 100
 $script:CWMitigationLength = 200
-$script:CWFixLabels = @{ Fixed = '更新できる'; Pending = '修正待ち'; NoPlan = '予定なし'; Unknown = '修正版の有無は不明' }
+$script:CWFixLabels = @{ Fixed = '更新できる'; Restart = '更新は入っている。再起動が要る'; Pending = '修正待ち'; NoPlan = '予定なし'; Unknown = '修正版の有無は不明' }
 # Red Hat が、回避策は無いと書くときの、決まり文句の始まり（2026-12-31 のファイルで、数の多いもの。5.8）。
 $script:CWNoMitigation = [regex]::new('^(Mitigation for this issue is either not available|Mitigation is either unavailable|No mitigation is (currently )?available|Currently,? no mitigation is available|Red Hat is not aware of a (practical temporary workaround|mitigation for this flaw other than updating)|Red Hat has investigated whether a possible mitigation exists for this issue, and has not been able)', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWRowStatusLabels = @{ Affected = '影響あり'; NotAffected = '影響なし'; UnderInvestigation = '調査中' }
@@ -255,19 +255,30 @@ function Format-CWFixLine {
     foreach ($entry in (Get-CWItems $Product['Unfixed'])) { if ([string]$entry['Fix'] -ceq 'Pending') { $pending.Add([string]$entry['Item']) } elseif ([string]$entry['Fix'] -ceq 'NoPlan') { $noPlan.Add([string]$entry['Item']) } }
     $also = ''
     if ($noPlan.Count -gt 0) { $also = '。' + (Format-CWShownPackages $noPlan.ToArray()) + ' は直す予定が無い' }
+    # 更新は入っているが、再起動していないので、古いものが動いているかもしれないもの（7.4）。
+    $waiting = [Collections.Generic.List[string]]::new()
+    $servers = 0
+    foreach ($entry in (Get-CWItems $Product['Fixes'])) { if ([int]$entry['Restart'] -gt 0) { if (-not $waiting.Contains([string]$entry['Item'])) { $waiting.Add([string]$entry['Item']) }; $servers = [Math]::Max($servers, [int]$entry['Restart']) } }
+    $restart = (Format-CWShownPackages $waiting.ToArray()) + ' は、更新は入っているが、その後に再起動していないので、古いものが動いているおそれがある（サーバー ' + $servers + '台）'
     switch ([string]$Product['Fix']) {
+        'Restart' {
+            $unfixed = Format-CWUnfixed $Product
+            if ($unfixed) { $unfixed = '。' + $unfixed }
+            return $Name + ': 再起動が要る。' + $restart + $unfixed
+        }
         'Fixed' {
             # 同じパッケージに修正版が2つ以上あれば、いちばん新しいもの（先にあるもの）だけを書く。
             $texts = [Collections.Generic.List[string]]::new()
             $written = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
             foreach ($entry in (Get-CWItems $Product['Fixes'])) {
-                if (-not $written.Add([string]$entry['Item'])) { continue }
+                if ([int]$entry['Restart'] -gt 0 -or -not $written.Add([string]$entry['Item'])) { continue }
                 $text = [string]$entry['Text']
                 if ($entry['Advisory']) { $text += '（' + [string]$entry['Advisory'] + '）' }
                 $texts.Add($text)
             }
             $shown = Format-CWShownPackages $texts.ToArray()
             $unfixed = Format-CWUnfixed $Product
+            if ($waiting.Count -gt 0) { $shown += '。' + $restart }
             if ($unfixed) { return $Name + ': 一部だけ更新できる。' + $shown + '。' + $unfixed }
             return $Name + ': 更新できる。' + $shown
         }
@@ -335,7 +346,10 @@ function Format-CWReasonLine {
         'Ended' {
             $before = $Reason['Before']
             if ($before['KevAdded'] -and -not $Now['KevAdded']) { $parts.Add('CISA KEV の掲載が終わった') }
-            if ((Get-CWItems $Now['Related']).Count -eq 0) { $parts.Add('関係ありの監視製品が無くなった') }
+            $done = $false
+            foreach ($product in $Now['Products'].Keys) { if ([int]$Now['Products'][$product]['Updated'] -gt 0) { $done = $true } }
+            if ((Get-CWItems $Now['Related']).Count -eq 0 -and $done) { $parts.Add('修正版が出て、どのサーバーでも、もう入っている（更新済み）') }
+            elseif ((Get-CWItems $Now['Related']).Count -eq 0) { $parts.Add('関係ありの監視製品が無くなった') }
             elseif ($before['Critical'] -and -not $Now['Critical']) { $parts.Add('重大の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
             elseif (-not $before['Critical'] -and -not $before['KevAdded']) { $parts.Add('重要の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
             if ($parts.Count -eq 0) { $parts.Add('通知の条件に当たらなくなった') }
@@ -558,8 +572,11 @@ function Get-CWItemPackages {
         if ([string]$Item['Level'] -cne 'Critical' -and -not $product['Problem']) { continue }
         $states = @{}
         foreach ($entry in (Get-CWItems $product['Unfixed'])) { $states[[string]$entry['Item']] = [string]$entry['Fix'] }
+        $waiting = @{}
+        foreach ($entry in (Get-CWItems $product['Fixes'])) { $waiting[[string]$entry['Item']] = [int]$entry['Restart'] -gt 0 -and $waiting[[string]$entry['Item']] -ne $false }
         foreach ($package in (Get-CWItems $product['Names'])) {
             $fix = 'Fixed'
+            if ($waiting[[string]$package] -eq $true) { $fix = 'Restart' }
             if ($states.ContainsKey([string]$package)) { $fix = $states[[string]$package] }
             $list.Add([ordered]@{ Product = [string]$name; Package = [string]$package; Fix = $fix; Entry = $product })
         }
@@ -569,7 +586,7 @@ function Get-CWItemPackages {
 
 function Get-CWPackageGroups {
     # 監視の開始の件（Items。スコアの高い順）を、パッケージごとにまとめる。並びは、悪用を確認済みのもの、いちばん
-    # 高いスコア、件数の順。同じパッケージの中は、更新できる、不明、修正待ち、予定なしの順。
+    # 高いスコア、件数の順。同じパッケージの中は、更新できる、再起動が要る、不明、修正待ち、予定なしの順。
     # 返すもの: @{ Order; Product; Package; Fix; Top = いちばん高いスコア（無ければ $null）; Kev、Keys = CVE の一覧 } の一覧。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Items)
     $packages = [ordered]@{}
@@ -590,7 +607,7 @@ function Get-CWPackageGroups {
             if ($item['KevAdded']) { $group.Kev.Add([string]$item['Key']) } else { $group.Keys.Add([string]$item['Key']) }
         }
     }
-    $places = @{ Fixed = 0; Unknown = 1; Pending = 2; NoPlan = 3 }
+    $places = @{ Fixed = 0; Restart = 1; Unknown = 2; Pending = 3; NoPlan = 4 }
     foreach ($group in $groups.Values) {
         $own = $packages[$group.Order]
         $group.Order = [string]::Format($script:CWShownInvariant, '{0}|{1:000.0}|{2:0000000}|{3}|{4}', (1 - $own.Kev), (100 - $own.Top), (9999999 - $own.Count), $group.Order, $places[$group.Fix])
@@ -702,6 +719,7 @@ function Get-CWStartItemLine {
         $label = $script:CWFixLabels[[string]$Item['Products'][$name]['Fix']]
         $unfixed = Format-CWUnfixed $Item['Products'][$name]
         if ($unfixed -and [string]$Item['Products'][$name]['Fix'] -ceq 'Fixed') { $label = '一部だけ更新できる（' + $unfixed + '）' }
+        elseif ($unfixed -and [string]$Item['Products'][$name]['Fix'] -ceq 'Restart') { $label += '（' + $unfixed + '）' }
         if (-not $fixes.Contains($label)) { $fixes.Add($label) }
         $each.Add($name + ' は' + $label)
     }
@@ -823,6 +841,7 @@ function Get-CWStartScopeText {
         if ($entry['Stopped']) { $scopes.Add([string]$entry['Product'] + ' を、サーバーの一覧で絞るのをやめた'); continue }
         $scopes.Add([string]$entry['Product'] + ' のサーバーの一覧に、' + (Format-CWLimitedNames (Get-CWItems $entry['Names'])) + ' が加わった')
     }
+    foreach ($name in (Get-CWItems $Start['Updates'])) { $scopes.Add($name + ' のサーバーの一覧が変わった（更新済みと確かめられなくなったものを知らせる）') }
     if ($scopes.Count -eq 0) { return '' }
     return ($scopes.ToArray() -join '。') + '。'
 }
@@ -837,18 +856,20 @@ function New-CWStartMessages {
     )
     if (-not $Collection) { $Collection = [string]$Start.RunId }
     $items = [Collections.Generic.List[object]]::new()
-    $states = @{ Fixed = 0; Pending = 0; NoPlan = 0; Unknown = 0 }
+    $states = @{ Fixed = 0; Restart = 0; Pending = 0; NoPlan = 0; Unknown = 0 }
     foreach ($item in (Get-CWItems $Start.Items)) {
         if ([string]$item['Level'] -cne 'Critical') { continue }
         $items.Add($item)
-        # 製品で違えば、更新できる、不明、修正待ち、予定なしの順に、1つに数える。
+        # 製品で違えば、更新できる、再起動が要る、不明、修正待ち、予定なしの順に、1つに数える。
         $own = [Collections.Generic.List[string]]::new()
         foreach ($name in $item['Products'].Keys) { $own.Add([string]$item['Products'][$name]['Fix']) }
-        foreach ($state in @('Fixed', 'Unknown', 'Pending', 'NoPlan')) { if ($own.Contains($state)) { $states[$state]++; break } }
+        foreach ($state in @('Fixed', 'Restart', 'Unknown', 'Pending', 'NoPlan')) { if ($own.Contains($state)) { $states[$state]++; break } }
     }
     $groups = Get-CWPackageGroups $items.ToArray()
     $first = [Collections.Generic.List[string]]::new()
-    $first.Add('すぐに知らせるもの ' + $items.Count + '件: 更新できる ' + $states['Fixed'] + '件、まだ直せない ' + ($states['Pending'] + $states['NoPlan']) + '件（修正待ち ' + $states['Pending'] + '件、直す予定なし ' + $states['NoPlan'] + '件）、修正版の有無は不明 ' + $states['Unknown'] + '件')
+    $restart = ''
+    if ($states['Restart'] -gt 0) { $restart = '更新は入っていて再起動が要る ' + $states['Restart'] + '件、' }
+    $first.Add('すぐに知らせるもの ' + $items.Count + '件: 更新できる ' + $states['Fixed'] + '件、' + $restart + 'まだ直せない ' + ($states['Pending'] + $states['NoPlan']) + '件（修正待ち ' + $states['Pending'] + '件、直す予定なし ' + $states['NoPlan'] + '件）、修正版の有無は不明 ' + $states['Unknown'] + '件')
     $top = [Collections.Generic.List[string]]::new()
     $named = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($group in $groups) {
@@ -973,7 +994,7 @@ function New-CWReportMessages {
     # StandingImportant: 今も条件に当たる重要なものの数; UrgentScore: すぐに知らせるスコアの下限;
     # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Pending、NoPlan: 知らせた重大と KEV のうち、更新では直せないもののキー（修正待ちと、直す予定なし）;
-    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）;
+    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated: 更新済みなので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）;
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $today = ConvertTo-CWShownTime -Time $Report.RunId -Zone $Zone
@@ -1042,7 +1063,12 @@ function New-CWReportMessages {
     }
     $body.Add('更新では直せないもの（知らせ済み）: ' + ($parts.ToArray() -join '、'))
     $lists = Get-CWItems $Report['Lists']
-    if ($lists.Count -gt 0) { $body.Add((Format-CWListLine -Lists $lists -Zone $Zone)) }
+    if ($lists.Count -gt 0) {
+        $body.Add((Format-CWListLine -Lists $lists -Zone $Zone))
+        $body.Add('更新済みなので知らせていないもの: ' + [int]$Report['Updated'] + '件（どのサーバーでも、修正版が入っていて、その後に再起動している）')
+        $restart = Get-CWItems $Report['Restart']
+        if ($restart.Length -gt 0) { $body.Add('再起動が要るもの: ' + (Format-CWShownPackages $restart) + '。更新は入っているが、その後に再起動していないので、古いものが動いているおそれがある。再起動してから、サーバーの一覧を取り直す') }
+    }
     $open = 'なし'
     $problems = Get-CWItems $Report.Problems
     if ($problems.Count -gt 0) {

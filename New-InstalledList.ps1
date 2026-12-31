@@ -1,7 +1,7 @@
 ﻿#Requires -Version 5.1
-# サーバーに入っているパッケージの一覧を作る入口（docs/design.md 7.4）。サーバーで rpm のコマンドを
-# 動かした結果のファイルを読み、入っているパッケージの一覧と、入っていない名前の一覧を、OS ごとに
-# CSV にする。人が、入っているものを見るためと、設定の Except（7.3）に書く名前を選ぶために使う。
+# サーバーに入っているものの一覧を作る入口（docs/design.md 7.4）。サーバーで命令（docs/server-list.md）を動かした
+# 結果のファイルを読み、入っているパッケージ、入っていない名前、個別に入れたソフトの一覧を、OS ごとに CSV にする。
+# 人が、入っているものを見るためと、設定の Except と Software（7.3）に書く名前を選ぶために使う。
 # 収集は、この CSV ではなく、設定の Servers に書いたサーバーの結果のファイルを、同じ部品（src\InstalledList.ps1）で読む。
 # サーバーにも取得元にもつながない。公開元の名前と件数は、保存してある調査の記録から取る。
 # 足りない一覧を使うと、入っているものを「入っていない」と示してしまう。1つでも使えないファイルが
@@ -154,13 +154,16 @@ if ($null -eq $nvdScores) { Write-Host 'NVD のスコアの記録: まだ無い�
 
 $tables = foreach ($system in $used) {
     $vendor = Read-VendorNames -Product $system.Product -Sources $sources[$system.Product] -Records $records -NvdScores $nvdScores
-    @{ System = $system; Table = (New-InstalledTable -Lists @($lists | Where-Object { $_.System -eq $system }) -Vendor $vendor) }
+    $software = foreach ($list in $lists) { if ($list.System -eq $system) { foreach ($line in $list.Software) { [pscustomobject][ordered]@{ 'サーバー' = $list.Server; '種類' = $line[0]; '名前' = ($line + @('', '', ''))[1]; '版' = ($line + @('', '', ''))[2]; '場所か提供元' = ($line + @('', '', ''))[3] } } } }
+    @{ System = $system; Software = @($software); Table = (New-InstalledTable -Lists @($lists | Where-Object { $_.System -eq $system }) -Vendor $vendor) }
 }
 $time = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')
 foreach ($made in $tables) {
     $unsure = @($made.Table.Others | Where-Object { $_.'区分' -ceq '決められない' }).Count
     Write-Host ($made.System.Product + ': 入っているパッケージ ' + $made.Table.Installed.Count + ' 個。公開元の名前では、入っている ' + $made.Table.Matched + '、入っていない ' + ($made.Table.Others.Count - $unsure) + '、決められない ' + $unsure)
-    foreach ($part in @(@('導入済みパッケージ', $made.Table.Installed), @('入っていない名前', $made.Table.Others))) {
+    foreach ($part in @(@('導入済みパッケージ', $made.Table.Installed), @('入っていない名前', $made.Table.Others), @('個別に入れたソフト', $made.Software))) {
+        # 個別に入れたソフトは、1つも無いことがある。
+        if (@($part[1]).Count -eq 0) { Write-Host ($made.System.Product + ': ' + $part[0] + ' は無い'); continue }
         $path = Join-Path ([IO.Path]::GetFullPath($OutputDirectory)) ($made.System.Prefix + '_' + $part[0] + '_' + $time + '.csv')
         Write-CWNewFile -Path $path -Text ((@($part[1] | ConvertTo-Csv -NoTypeInformation) -join [Environment]::NewLine) + [Environment]::NewLine) -Bom
         Write-Host ('作った: ' + $path)

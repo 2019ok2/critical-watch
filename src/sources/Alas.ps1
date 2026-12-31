@@ -3,10 +3,15 @@
 # 深刻度は勧告に付いていて、CVE ごとの評価ではない。そのため、勧告の記録（深刻度を持つ）と、
 # CVE の記録（Amazon Linux との関係の行だけを持つ）を作る。
 # 勧告は、修正版が出たときに公開される。どの行も、修正版の有無（Fix）は Fixed（5.1）。
+# この一覧には、修正版の版が無い。更新済みの判定（7.4）に使う版は、AWS がパッケージの置き場に置いている更新情報
+# （updateinfo.xml.gz。勧告ごとの、パッケージの名前と版）から取る。
 # src/Observations.ps1 が要る。
 
 $script:CWAlasUrl = 'https://alas.aws.amazon.com/alas2023.html'
 $script:CWAlasAdvisoryUrl = 'https://alas.aws.amazon.com/AL2023/'
+# パッケージの置き場の、今の場所を書いた1行。場所は、中身が変わると変わる。
+$script:CWAlasMirrorUrl = 'https://cdn.amazonlinux.com/al2023/core/mirrors/latest/x86_64/mirror.list'
+$script:CWAlasMirrorPattern = '^https://cdn\.amazonlinux\.com/al2023/core/guids/[0-9a-f]{64}/x86_64/?$'
 $script:CWAlasIdPattern = '^ALAS2023[A-Z0-9]*-[0-9]{4}-[0-9]+$'
 # 一覧が使う深刻度の語。知らない語は、Critical に当たる新しい語かもしれないので失敗にする。
 $script:CWAlasLevels = @('Critical', 'Important', 'Medium', 'Low')
@@ -22,6 +27,67 @@ function ConvertFrom-CWAlasCell {
 function Get-CWAlasCount {
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Html, [Parameter(Mandatory = $true)][string]$Pattern)
     return [regex]::Matches($Html, $Pattern, $script:CWAlasRegexOptions).Count
+}
+
+function ConvertFrom-CWAlasUpdates {
+    # 更新情報（gzip のままのバイト列）: 勧告の ID -> 修正版の名前（「名前-エポック:版-リリース」の、名前を除いた部分）を
+    # 決めるための値 @{ Own = パッケージの名前 -> 版; Only = 版が1種類だけなら、その版 }。形が違えば、例外を投げる。
+    param([Parameter(Mandatory = $true)][byte[]]$Bytes)
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $settings = [Xml.XmlReaderSettings]::new()
+    # 外から受け取った XML なので、DTD と外部の参照は読まない。
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $stream = [IO.MemoryStream]::new($Bytes, $false)
+    $gzip = $null
+    $reader = $null
+    try {
+        $gzip = [IO.Compression.GZipStream]::new($stream, [IO.Compression.CompressionMode]::Decompress)
+        $reader = [Xml.XmlReader]::Create($gzip, $settings)
+        $entry = $null
+        while ($reader.Read()) {
+            if ($reader.NodeType -ne [Xml.XmlNodeType]::Element) { continue }
+            if ($reader.LocalName -ceq 'id') {
+                $id = $reader.ReadString()
+                if ($id -cnotmatch $script:CWAlasIdPattern -or $found.ContainsKey($id)) { throw ('Amazon の更新情報に、勧告の ID の形でないか、2回目の ID があります: ' + $id) }
+                $entry = @{ Own = @{}; Only = $null; Same = $true }
+                $found[$id] = $entry
+            }
+            elseif ($reader.LocalName -ceq 'package') {
+                $version = $reader.GetAttribute('epoch') + ':' + $reader.GetAttribute('version') + '-' + $reader.GetAttribute('release')
+                $name = $reader.GetAttribute('name')
+                if (-not $name -or $version -cnotmatch '^[0-9]+:[^:/ -]+-[^:/ -]+$') { throw ('Amazon の更新情報の、パッケージの版の形が違います: ' + $name + ' ' + $version) }
+                # 同じ名前は、CPU の種類ごとにある。違う版があれば、使わない。
+                if ($entry.Own.ContainsKey($name) -and $entry.Own[$name] -cne $version) { $entry.Own[$name] = '' } else { $entry.Own[$name] = $version }
+                if ($null -eq $entry.Only) { $entry.Only = $version } elseif ($entry.Only -cne $version) { $entry.Same = $false }
+            }
+        }
+    }
+    finally {
+        if ($null -ne $reader) { $reader.Dispose() }
+        if ($null -ne $gzip) { $gzip.Dispose() }
+        $stream.Dispose()
+    }
+    if ($found.Count -eq 0) { throw 'Amazon の更新情報に、勧告が1つもありません。' }
+    foreach ($entry in $found.Values) { if (-not $entry.Same) { $entry.Only = $null } }
+    return $found
+}
+
+function Get-CWAlasFixText {
+    # 勧告の修正版の名前（「openssl-1:3.0.8-1.amzn2023.0.5」）。Package は、勧告のパッケージの欄（元のパッケージの名前）。
+    # 同じ名前のパッケージの版を使う。無ければ、勧告のすべてのパッケージが同じ版のときだけ、その版を使う。決まらなければ $null。
+    param([Parameter(Mandatory = $true)]$Updates, [Parameter(Mandatory = $true)][string]$Advisory, [Parameter(Mandatory = $true)][string]$Package)
+    if (-not $Updates.ContainsKey($Advisory)) { return $null }
+    $version = $Updates[$Advisory].Own[$Package]
+    if (-not $version) { $version = $Updates[$Advisory].Only }
+    if (-not $version) { return $null }
+    return $Package + '-' + $version
+}
+
+function Add-CWAlasFixes {
+    # 観測（Records）の、勧告を持つ行に、修正版の名前を加える。Texts は、勧告の ID -> 修正版の名前。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Records, [Parameter(Mandatory = $true)][Collections.IDictionary]$Texts)
+    foreach ($record in $Records.Values) { foreach ($row in $record['Rows']) { if ($Texts.ContainsKey([string]$row['Scope'])) { $row['Scope'] = $Texts[[string]$row['Scope']] + '、' + $row['Scope'] } } }
 }
 
 function ConvertFrom-CWAlasList {
@@ -79,7 +145,7 @@ function ConvertFrom-CWAlasList {
             $observation.Url = $url
             $observation.Ratings = @([ordered]@{ Rater = 'Amazon Linux'; Level = $level })
             # 除くときの名前は、勧告のパッケージの欄（7.1）。
-            $observation.Rows = @([ordered]@{ Name = $product; Item = $package; Scope = $null; Status = 'Affected'; Fix = 'Fixed' })
+            $observation.Rows = @([ordered]@{ Name = $product; Item = $package; Scope = $id; Status = 'Affected'; Fix = 'Fixed' })
             $observation.Description = $package
             if ($cves.Count -gt 0) { $observation.Description = ($package + ': ' + ($cves.ToArray() -join ', ')).TrimStart(':', ' ') }
             # 勧告のスコアは、載っている CVE の NVD のスコアから決める（5.1）。

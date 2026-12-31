@@ -59,7 +59,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ### 3.2 見逃しが無いかを、突き合わせる
 
-公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。4分ほどかかります。
+公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。4分から6分かかります。
 
 ```powershell
 $from = (Get-Date).AddDays(-30).ToString('yyyy-MM-dd')
@@ -90,6 +90,8 @@ $ids = @(
 )
 $names = @{}
 foreach ($item in $kev.vulnerabilities) { $names[$item.cveID] = $item.vendorProject + ' ' + $item.product }
+# 更新済みなので、知らせていないもの
+$updated = (Get-Content (Get-ChildItem .\records\judgements\*.json | Select-Object -Last 1).FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Updated
 $told = Get-ChildItem .\records\judgements\*.json | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Start.Items.Key; $j.Events.Key }
 $absent = @{}
 foreach ($pair in @(@('RHEL 8', 'RedHat', 'RHEL8'), @('Amazon Linux 2023', 'AmazonLinux2023', 'AmazonLinux2023'))) {
@@ -115,18 +117,23 @@ $result = $ids | Select-Object -Unique | ForEach-Object {
     }
     $why = $null
     if (@($packages).Count -gt 0 -and @($packages | Where-Object { -not $_.無い }).Count -eq 0) { $why = '入っていない' }
+    if ($updated -contains $id) { $why = '更新済み' }
     [pscustomobject]@{ ID = $id; 知らせた = $told -contains $id; 知らせない理由 = $why; 記載のある取得元 = $where -join '、'; 'KEV の製品' = $names[$id] }
 }
 $result | Group-Object 知らせた | Format-Table Name, Count
 'サーバーに入っていないので、知らせていないもの: ' + @($result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '入っていない' }).Count + ' 件'
-$result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -ne '入っていない' -and $_.記載のある取得元 -ne 'CISAKEV' } | Format-Table -AutoSize
+'更新済みなので、知らせていないもの: ' + @($result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '更新済み' }).Count + ' 件'
+$result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '更新済み' } | Select-Object -First 3 | Format-Table ID, 記載のある取得元
+$result | Where-Object { -not $_.知らせた -and -not $_.知らせない理由 -and $_.記載のある取得元 -ne 'CISAKEV' } | Format-Table -AutoSize
 ```
 
-設定に `Servers` を書いたときは、先に `powershell -NoProfile -File .\New-InstalledList.ps1` を動かします。このコマンドが作る「入っていない名前」の表で、入っていないパッケージだけのものを、2つ目の表から外すためです。外した件数は、表の前に出ます。
+設定に `Servers` を書いたときは、先に `powershell -NoProfile -File .\New-InstalledList.ps1` を動かします。このコマンドが作る「入っていない名前」の表で、入っていないパッケージだけのものを、最後の表から外すためです。外した件数は、表の前に出ます。
+
+**更新済みのものも、外します。** 件数の下に、例が3つまで出ます。そのうち1つを選び、公開元のページにある修正版の版が、サーバーに入っている版（`output\サーバーの一覧\` のファイル）以下であることを、目で確かめます。
 
 はじめの表は、集めたもののうち、知らせたもの（`True`）と、知らせていないもの（`False`）の数です。`False` のほとんどは、監視製品に関係のない KEV なので、多くてもかまいません。
 
-**見るのは、2つ目の表です。** 監視製品に関係があるかもしれないのに、知らせていないものだけが並びます。空なら合格です。行があれば、1つずつ次で決めます。
+**見るのは、最後の表です。** 監視製品に関係があるかもしれないのに、知らせていないものだけが並びます。空なら合格です。行があれば、1つずつ次で決めます。
 
 | 「記載のある取得元」 | 意味 | すること |
 |---|---|---|
@@ -203,10 +210,10 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 平日の祝日に PC を止めた | 次に動かした日に、「収集の止まり」と定期報告が届く。止めていたためなので、問題ない |
 | 設定を変えた | `Test-Settings.ps1` が通る。次の収集の後に「設定の問題」が届かない。製品かソフトを加えたときは、その分の「監視の開始」が届く |
 | 設定の `Level` を変えた | `Important` に広げたときは、増えた件数が「監視の開始」で届き、次の定期報告に名前が載る。`Critical` に狭めたときは、何も届かない。次の日の定期報告の「通知の範囲」に、狭めた製品の名前が出る |
-| 設定に `Servers` を書いた、サーバーの一覧を取り直した | 「サーバーの一覧の問題」が届かない。書いたときは、何も届かない。取り直して、パッケージが加わっていたら、その分が「監視の開始」で届く |
+| 設定に `Servers` を書いた、サーバーの一覧を取り直した | 「サーバーの一覧の問題」が届かない。書いたときは、何も届かない。取り直して、パッケージが加わっていたら、その分が「監視の開始」で届く。更新してから取り直したら、何も届かず、次の定期報告の「更新済みなので知らせていないもの」が増える。「再起動が要る」と届いたら、再起動してから、もう一度取り直す |
 | 新しい脆弱性の知らせが届いた | 5章の2のとおりに、公開元のページと見比べる |
 
-`Servers` と `Except` は、動かし始めて1週間たち、その間の見逃しが0件だったら書きます。書き方は、README の「4. サーバーに入っているパッケージだけにする」にあります。`Except` に書いた名前だけの脆弱性は、3.2 の2つ目の表に「読んだうえで、知らせなかった」として並びます。
+`Servers` と `Except` は、動かし始めて1週間たち、その間の見逃しが0件だったら書きます。書き方は、README の「4. サーバーに入っているパッケージだけにする」にあります。`Except` に書いた名前だけの脆弱性は、3.2 の最後の表に「読んだうえで、知らせなかった」として並びます。
 
 ## 7. 確認を終えてよい条件と、止める条件
 
@@ -250,7 +257,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 月に1回 | 記録の量と、ディスクの空きを見る（下のコマンド）。1年分が空きに収まらなければ、知らせる |
 | 本番サーバーを動かせるようになったとき（確認の期間の途中でもよい） | 下の「個別に入れたソフトを調べて加える」を、サーバーごとに1回行う |
 | 配布元のほかからソフトを加えたとき | 同じ手順で調べ直し、`Software` に加える |
-| パッケージを加えたとき、サーバーを増やしたとき、2か月に1回 | サーバーの一覧を取り直す。サーバーを増やしたら、設定の `Servers` にも書く。取り直すまで、加えたパッケージの脆弱性は届かない |
+| パッケージを更新したとき、加えたとき、サーバーを増やしたとき、2か月に1回 | 更新したら、サーバーを再起動する。[server-list.md](server-list.md) の手順で、サーバーの一覧を取り直す。サーバーを増やしたら、設定の `Servers` にも書く。取り直すまで、加えたパッケージの脆弱性は届かない |
 | Teams の担当者が変わるとき | ワークフローの所有者を引き継ぐ。所有者がいなくなると、投稿が止まることがある |
 
 ```powershell
@@ -261,9 +268,9 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 
 配布元のほかから入れたソフトは、設定の `Software` に書いたものだけが届きます。**この手順を終えるまで、それらの脆弱性は届きません。**
 
-1. サーバーごとに1回、`sudo bash Get-ServerSoftware.sh` を動かします。読むだけで、サーバーは変えません。
-2. できた2つのファイル（`<サーバーの名前>.txt` と `<サーバーの名前>.software.tsv`）を、この PC の `output\サーバーの一覧\` に写します。
-3. `.software.tsv` を見ます。`unread` の行は、調べられなかった所です。人が別に確かめます。使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
+1. [server-list.md](server-list.md) の手順で、サーバーごとに1回、命令を画面に貼り付けて動かし、できたファイルを、この PC の `output\サーバーの一覧\` に置きます。もう取ってあれば、それを使います。
+2. `powershell -NoProfile -File .\New-InstalledList.ps1` を動かし、`output\標準ソフト一覧\` の `<OS>_個別に入れたソフト_<時刻>.csv` を見ます。`unread` の行は、調べられなかった所です。人が別に確かめます。
+3. 使っているソフトの製品名を、`config\settings.json` の `Software` に書きます。
 4. `powershell -NoProfile -File .\Test-Settings.ps1` で、設定が通ることを確かめます。
 5. 次の収集で届く「監視の開始」で、ソフトごとの、当たった件数と製品名を見ます。0件のソフトと、知らない製品名が混じるソフトは、書いた名前を見直します。
 

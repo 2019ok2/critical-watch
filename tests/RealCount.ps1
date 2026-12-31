@@ -311,11 +311,13 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
         foreach ($rating in $entry['Ratings']) { $general = [Math]::Max($general, $script:ranks[[string]$rating['Level']]) }
         $rank = 0
         $words = [Collections.Generic.List[string]]::new()
+        $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         $rest = [ordered]@{}
         foreach ($row in $entry['Rows']) {
             if ($row['Status'] -ceq 'NotAffected') { continue }
             if ($null -ne $Installed -and $row['Item'] -and (Get-TestKind $Installed ([string]$row['Item'])) -ceq 'Absent') { continue }
             $words.Add([string]$row['Fix'])
+            [void]$names.Add([string]$row['Item'])
             if ($Record['Source'] -ceq 'AmazonLinuxVEX') { $rest[[string]$row['Item']] = [string]$row['Fix'] }
             $own = $general
             if ($row.ContainsKey('Level') -and $row['Level']) { $own = $script:ranks[[string]$row['Level']] }
@@ -328,7 +330,7 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
         $top = Get-TestTop $entry['Scores'] $keys
         $fix = 'NoPlan'
         foreach ($word in @('Pending', 'Fixed')) { if ($words -ccontains $word) { $fix = $word } }
-        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{}; Rest = $rest }
+        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{}; Rest = $rest; Names = $names }
     }
     return $found
 }
@@ -343,6 +345,7 @@ function Join-TestVex($Found, [string]$Folder, [AllowNull()]$Installed) {
             foreach ($package in $Found[$key].Packages.Keys) { $open[$key].Rest.Remove($package) }
             $open[$key].Packages = $Found[$key].Packages
             $open[$key].Fix = 'Fixed'
+            if ($Found[$key].ContainsKey('Names')) { $open[$key].Names.UnionWith($Found[$key].Names) }
         }
         $Found[$key] = $open[$key]
     }
