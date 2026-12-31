@@ -6,8 +6,12 @@
 #   (3) 監視の開始で数えるものと、その修正版の有無が、設定の版で、テストが別に数えたものと同じ。
 # 版の切り替え（-Part Version）:
 #   (7) 設定の版を変えると、新しい版で初めて関係ありになったものだけが、監視の開始の1通で届く。出来事は作らない。
+#       Oracle が勧告に書かなくなった系列（8.0）でも、AWS が後の版で直した CVE は、関係ありにする。
 # NVD のスコア（-Part NvdLater）:
 #   (8) 初めの回に取れず、次の回に取れると、新しく当たったものと、重大になったものが、監視の開始で届く。
+# Oracle が書かない系列（-Part Series）:
+#   (9) 8.0 系で、AWS のページを初めの回に読めず、次の回に読めると、ページから関係ありと分かったものが、監視の開始で
+#       届く。同じ CVE を、RHEL 8 の分として先に知らせていても、MySQL の分を落とさない。約5分。
 # 知らせ（-Part Notice）:
 #   （修正版が後から載ったときの「修正版が出た」は、tests\Test-RealFix.ps1 が確かめる）
 #   (4) AWS のページと、Oracle の2026年11月の文書が 404 のときも、MySQL の判定は進み、RDS の修正版の
@@ -18,7 +22,7 @@
 # 読む。応答は、実際の通信の部品で受け取って控えるだけで、変えない。(4) の 404 は、その要求だけを、AWS と
 # Oracle の、存在しない URL に向けて受け取る、本物の応答。
 #   動かし方: tests\Test-RealRds.ps1 -Online（部分ごとに、同時に動かせる）
-param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version', 'NvdLater')][string]$Part = 'All')
+param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version', 'NvdLater', 'Series')][string]$Part = 'All')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -101,10 +105,11 @@ function Get-TestTold([string]$Version = $script:testVersion) {
     return @{ Products = $found; Told = (Get-TestExpected -Products ([ordered]@{ 'MySQL' = $found }) -Kev $kev -Wide @('MySQL')) }
 }
 
-function Write-TestSettings([string]$Name, [string]$Version = $script:testVersion) {
+function Write-TestSettings([string]$Name, [string]$Version = $script:testVersion, [string[]]$Others = @()) {
     $path = Join-Path $script:root $Name
+    $products = @(foreach ($other in $Others) { [ordered]@{ Name = $other } }) + @([ordered]@{ Name = 'MySQL'; Version = $Version })
     Write-CWNewFile -Path $path -Text (ConvertTo-CWJson ([ordered]@{
-                Products = @([ordered]@{ Name = 'MySQL'; Version = $Version }); Software = @()
+                Products = $products; Software = @()
                 ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
             }))
     return $path
@@ -222,10 +227,11 @@ if (@('All', 'Version') -ccontains $Part) {
     New-TestData 'real-rds-version'
     [void](Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Echo)
     $before = $script:testVersion
-    foreach ($version in @('8.0.44', '8.4.13', '8.4.13.R5')) {
+    foreach ($version in @('8.0.44', '8.0.46-RDS.20260908', '8.4.7', '8.0.46-RDS.20261202', '8.4.13', '8.4.13.R5')) {
         $was = Get-TestTold $before
         $now = Get-TestTold $version
-        $added = @($now.Told.Keys | Where-Object { -not $was.Products.ContainsKey($_) })
+        # 接続部品の分だけを知らせていた CVE は、サーバー本体にも関係すると分かれば、もう一度知らせる。
+        $added = @($now.Told.Keys | Where-Object { -not $was.Products.ContainsKey($_) -or ($now.Products[$_].Server -and -not $was.Products[$_].Server) })
         $result = Invoke-CWCollection -DataDirectory $data -SettingsPath (Write-TestSettings ('to-' + $version + '.json') $version) -Fetch $receive -Echo
         $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
         Assert-CWTrue ($null -ne $record['Start']) ('(7) 版を変えると、監視の開始を知らせる: ' + $version)
@@ -236,6 +242,45 @@ if (@('All', 'Version') -ccontains $Part) {
         Write-Output ('確かめた: (7) ' + $text + '。知らせるもの ' + $was.Told.Count + ' 件から ' + $now.Told.Count + ' 件。監視の開始に ' + $added.Count + ' 件')
         $before = $version
     }
+}
+if (@('All', 'Series') -ccontains $Part) {
+    New-TestData 'real-rds-series'
+    $version = '8.0.46-RDS.20260908'
+    $path = Write-TestSettings 'series.json' $version @('RHEL 8')
+    # AWS のページへの要求だけを、存在しない URL に向ける。
+    $closed = {
+        param($Request)
+        if ([string]$Request['Url'] -clike '*MySQL.Concepts.VersionMgmt.md') { $Request = @{ Url = 'https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/critical-watch-no-such-file.md'; LimitSeconds = $Request['LimitSeconds']; KeepGzip = $Request['KeepGzip']; IfModifiedSince = $null; IfNoneMatch = $null } }
+        & $script:receive $Request
+    }
+    $first = Invoke-CWCollection -DataDirectory $data -SettingsPath $path -Fetch $closed -Echo
+    Assert-CWEqual 'Failed' ((Read-TestStep $first 'RdsMySQL')['Result']) '(9) AWS のページは、取得できず。'
+    Assert-CWTrue ((@(Read-TestMessages $first | ForEach-Object { $_.Values } | ForEach-Object { $_ }) -join [Environment]::NewLine).Contains('Oracle が勧告に書かない系列（8.0 など）は、この間、確かめられない')) '(9) 確かめられない系列があることを、失敗の知らせに書く。'
+    $none = Read-TestMySql (Read-TestSite $data 'OracleMySQL') $null $version
+    $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $first.JudgementId + '.json'))).Value
+    $early = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $own = [Collections.Generic.List[string]]::new()
+    foreach ($item in $record['Start']['Items']) { [void]$early.Add([string]$item['Key']); if (Test-CWKey $item['Products'] 'MySQL') { $own.Add([string]$item['Key']) } }
+
+    $second = Invoke-CWCollection -DataDirectory $data -SettingsPath $path -Fetch $receive -Echo
+    $all = Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:page) $version
+    $kev = [Collections.Generic.HashSet[string]]::new([string[]]@((Read-TestSite $data 'CISAKEV')['Records'].Keys), [StringComparer]::Ordinal)
+    $told = Get-TestExpected -Products ([ordered]@{ 'RHEL 8' = (Read-TestRecords (Read-TestSite $data 'RedHat')); 'MySQL' = $all }) -Kev $kev -Wide @('RHEL 8', 'MySQL')
+    Assert-TestSame @($none.Keys | Where-Object { $told.ContainsKey($_) }) $own.ToArray() '(9) ページを読めない間に、MySQL の分として知らせるもの。'
+    $added = @($all.Keys | Where-Object { $told.ContainsKey($_) -and -not $none.ContainsKey($_) })
+    $both = @($added | Where-Object { $early.Contains($_) }).Count
+    Assert-CWTrue ($both -gt 0 -and $both -lt $added.Count) '(9) RHEL 8 の分として先に知らせたものも、初めて知らせるものもある（確かめが、意味を持つ）。'
+    $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $second.JudgementId + '.json'))).Value
+    $items = @()
+    if ($null -ne $record['Start']) { $items = Get-CWItems $record['Start']['Items'] }
+    Assert-TestSame $added @($items | ForEach-Object { [string]$_['Key'] }) '(9) ページから、関係ありと分かったもの。'
+    foreach ($item in $items) { Assert-CWEqual $all[[string]$item['Key']].Fix $item['Products']['MySQL']['Fix'] ('(9) 修正版の有無: ' + $item.Key) }
+    Assert-CWEqual 0 (Get-CWItems $record['Events']).Count '(9) 初めて読めただけで、出来事を作らない。'
+    Assert-CWTrue (([string]@($record['Messages'] | Where-Object { $_['Kind'] -ceq 'Start' })[0]['Text']).Contains('RDS で直った版を、初めて読めた')) '(9) 見出しに、理由がある。'
+    Write-Output ('確かめた: (9) ' + $version + ' で、AWS のページから関係ありと分かった ' + $added.Count + ' 件（うち、RHEL 8 の分として先に知らせていたもの ' + $both + ' 件）を、監視の開始で知らせる')
+
+    $third = Invoke-CWCollection -DataDirectory $data -SettingsPath $path -Fetch $receive -Echo
+    Assert-CWTrue (-not $third.Judged) '(9) 続けて収集すると、判定し直さない。'
 }
 if (@('All', 'NvdLater') -ccontains $Part) {
     # (8) 初めの回に NVD につながらず、次の回に取れる。

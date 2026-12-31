@@ -348,7 +348,7 @@ function Format-CWReasonLine {
             if ($before['KevAdded'] -and -not $Now['KevAdded']) { $parts.Add('CISA KEV の掲載が終わった') }
             $done = $false
             foreach ($product in $Now['Products'].Keys) { if ([int]$Now['Products'][$product]['Updated'] -gt 0) { $done = $true } }
-            if ((Get-CWItems $Now['Related']).Count -eq 0 -and $done) { $parts.Add('修正版が出て、どのサーバーでも、もう入っている（更新済み）') }
+            if ((Get-CWItems $Now['Related']).Count -eq 0 -and $done) { $parts.Add('直した版が、もう入っている（更新済み）') }
             elseif ((Get-CWItems $Now['Related']).Count -eq 0) { $parts.Add('関係ありの監視製品が無くなった') }
             elseif ($before['Critical'] -and -not $Now['Critical']) { $parts.Add('重大の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
             elseif (-not $before['Critical'] -and -not $before['KevAdded']) { $parts.Add('重要の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
@@ -844,6 +844,7 @@ function Get-CWStartScopeText {
         if ($kinds.Length -gt 0) { $scopes.Add([string]$entry['Product'] + ' のサーバーに、' + ($kinds -join 'と') + 'があるか、無いと確かめられなくなった') }
     }
     foreach ($name in (Get-CWItems $Start['Updates'])) { $scopes.Add($name + ' のサーバーの一覧が変わった（更新済みと確かめられなくなったものを知らせる）') }
+    if ($Start['Rds']) { $scopes.Add('RDS で直った版を、初めて読めた（Oracle が勧告に書かない系列で、関係ありと分かったものを知らせる）') }
     if ($scopes.Count -eq 0) { return '' }
     return ($scopes.ToArray() -join '。') + '。'
 }
@@ -919,7 +920,7 @@ function New-CWProblemMessage {
         switch ($type) {
             { $_ -ceq 'SourceUnread' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } { $body.Add((New-CWCardLine -Text '読めた版は、MySQL の修正版の有無に使った。重大か重要かは、Oracle の勧告で決めている。AWS のページで確かめる')); break }
             { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } {
-                $body.Add((New-CWCardLine -Text 'この間、RDS で直った版は、新しくならない。MySQL の判定は、Oracle の勧告で続けている'))
+                $body.Add((New-CWCardLine -Text 'この間、RDS で直った版は、新しくならない。MySQL の判定は、Oracle の勧告で続けている。Oracle が勧告に書かない系列（8.0 など）は、この間、確かめられない'))
                 $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
                 break
             }

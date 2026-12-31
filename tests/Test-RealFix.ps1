@@ -11,7 +11,8 @@
 #   (3) 前のファイル、今のファイルを、もう一度収集しても、同じ修正版を知らせない（記載が消えて、戻った）。
 # RDS（-Part Rds -OldRds <前の、AWS のページの Markdown>）
 #   (4) AWS のページを初めて読めた回は、前から載っていた修正版を知らせない。
-#   (5) ページに後から載った修正版だけが届く。ページが取れない回と、前のページに戻った回は、何も知らせない。
+#   (5) ページに後から載った修正版だけが届く。ページが取れない回と、前のページに戻った回は、何も知らせない。設定の版で、もう
+#       直っていたと後から分かったものは、「直した版が、もう入っている」として、条件から外れる。
 # ALAS（-Part Alas -OldAlas <前の、ALAS の一覧の HTML>）
 #   (6) 前に知らせた重大の CVE に、勧告が出たとき、重大の勧告も知らせる回は、勧告の知らせにまとまる。重大の勧告を
 #       知らせない回と、KEV の CVE は、CVE の出来事として届く。もう一度収集しても、知らせない。
@@ -292,7 +293,7 @@ if ($Part -ceq 'Rds' -or ($Part -ceq 'All' -and $OldRds)) {
     $record = Invoke-TestCollection
     $new = Read-TestMySql $oracle (Read-TestRdsPage $script:kept['RdsMySQL']['Text'])
     $wanted = @($new.Keys | Where-Object { $new[$_].Fix -ceq 'Fixed' -and $old[$_].Fix -cne 'Fixed' -and (Test-TestProblem $new[$_] $kev $_ $true) })
-    # 延長サポートの版だけで直ったものが、後から載っても、知らせない（5.1）。
+    # ほかの系列の版だけで直ったものが、後から載っても、知らせない（5.1）。
     $extended = @([regex]::Matches($script:kept['RdsMySQL']['Text'], 'detail/(CVE-[0-9]+-[0-9]+)\)') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique |
             Where-Object { $known -cnotcontains $_ -and $new.ContainsKey($_) -and $new[$_].Fix -cne 'Fixed' -and (Test-TestProblem $new[$_] $kev $_ $true) })
     Assert-CWTrue ($wanted.Count -gt 0) '(5) 後から載った修正版がある（確かめが、意味を持つ）。'
@@ -309,7 +310,31 @@ if ($Part -ceq 'Rds' -or ($Part -ceq 'All' -and $OldRds)) {
         if ($step) { $script:past['RdsMySQL'] = $step }
         Assert-CWEqual 0 (Get-CWItems (Invoke-TestCollection 1)['Events']).Count ('(5) 取れない回、前のページに戻った回、今のページに戻った回は、出来事を作らない: ' + $step)
     }
-    Write-Output ('確かめた: (5) 後から載った修正版 ' + $wanted.Count + ' 件が、1回だけ届いた。延長サポートの版だけの ' + $extended.Count + ' 件は、知らせない')
+    Write-Output ('確かめた: (5) 後から載った修正版 ' + $wanted.Count + ' 件が、1回だけ届いた。ほかの系列の版だけで直った ' + $extended.Count + ' 件は、知らせない')
+
+    # 更新してから、AWS がページに載せるまでの間の動き。設定の版は、今のページにだけある 8.4.13.R5。
+    $usual = $script:testVersion
+    $script:testVersion = '8.4.13.R5'
+    New-TestData 'real-fix-rds-own' @('MySQL')
+    $script:past.Clear()
+    $script:past['RdsMySQL'] = [IO.Path]::GetFullPath($OldRds)
+    [void](Invoke-TestCollection)
+    $script:past.Clear()
+    $record = Invoke-TestCollection
+    $old = Read-TestMySql $oracle (Read-TestRdsPage ([IO.File]::ReadAllText($OldRds)))
+    $new = Read-TestMySql $oracle (Read-TestRdsPage $script:kept['RdsMySQL']['Text'])
+    $wanted = @($old.Keys | Where-Object { (Test-TestProblem $old[$_] $kev $_ $true) -and -not $new.ContainsKey($_) })
+    Assert-CWTrue ($wanted.Count -gt 0) '(5) 設定の版で直っていたと、後から分かったものがある（確かめが、意味を持つ）。'
+    Assert-TestSame $wanted @((Get-CWItems $record['Events']) | ForEach-Object { [string]$_['Key'] }) '(5) 設定の版で直っていたと、後から分かったもの。'
+    foreach ($event in (Get-CWItems $record['Events'])) {
+        Assert-CWEqual 'Ended' ([string]$event['Kind']) ('(5) 条件から外れる: ' + $event.Key)
+        Assert-CWEqual 'Ended' (@($event['Reasons'] | ForEach-Object { [string]$_['Name'] }) -join '|') ('(5) 公開元の訂正とは書かない: ' + $event.Key)
+    }
+    $lines = Read-TestLines @(@($record['Messages']) + @((Invoke-TestCollection 1)['Messages'] | Where-Object { $_['Kind'] -ceq 'Report' }))
+    Assert-CWEqual $wanted.Count @($lines | Where-Object { $_.Contains('直した版が、もう入っている（更新済み）') }).Count '(5) 理由の文。'
+    foreach ($line in ($lines | Where-Object { $_.Contains('もう入っている') } | Select-Object -First 3)) { Write-Output ('  ' + $line) }
+    $script:testVersion = $usual
+    Write-Output ('確かめた: (5) 設定の版で、もう直っていたと後から分かった ' + $wanted.Count + ' 件が、条件から外れた')
 }
 
 if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {

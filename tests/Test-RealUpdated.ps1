@@ -12,6 +12,7 @@
 #   (5) 更新の後に再起動していないパッケージは、「再起動が要る」と書いて知らせる。更新が要るものと、分けて書く。
 #   (6) 動いている kernel が古ければ「再起動が要る」、分からなければ更新済みにしない。コンテナーの中では kernel が動かないので、
 #       本物の kernel のパッケージの行に、動いている版だけを、テストが当てはめる。再起動は、起こしていない。
+#       Amazon Linux 2023 の kernel は、2025年7月に、エポックが 0 から 1 に変わった。その前の勧告も、更新済みと分かる。
 #   (7) 定期報告に、更新済みなので知らせていないものの数が出る。
 # RHEL 8 の答え合わせ（Red Hat の OVAL）は、docs/design.md 15章の実験 AQ にある。
 #   動かし方: tests\Test-RealUpdated.ps1 -Online
@@ -241,6 +242,35 @@ foreach ($case in @(@('4.18.0-553.el8_10.x86_64', 0), @('4.18.0-513.5.1.el8_9.x8
     Assert-CWEqual -1 (Get-CWUpdateState -Table $table -Item 'kernel' -Text 'kernel-0:4.18.0-553.5.1.el8_10') '(6) 入っている kernel より新しい修正版。'
 }
 Write-Output '確かめた: (6) 動いている kernel が新しい、古い、分からないとき'
+# 入っているのは、2023.9.20251208 の kernel。動いているのは、同じ版か、エポックが 0 のときの版（ALAS2023-2025-1037 のもの）。
+$release = '6.1.158-180.294.amzn2023'
+$row = "kernel`t1`t$release`tx86_64`tkernel-$release.src.rpm`t(none)`t1700000000`tThe Linux kernel"
+foreach ($running in @($release, '6.1.141-155.222.amzn2023')) {
+    $folder = Join-Path $root ('epoch-' + $running)
+    [void][IO.Directory]::CreateDirectory($folder)
+    $count = [int][regex]::Match($text['amazon-0'], 'lines=(\d+)').Groups[1].Value + 2
+    $changed = $text['amazon-0'].Replace("`n# software`n", ("`n" + $row + "`n" + $row.Replace($release, $running).Replace("`t1`t", "`t0`t") + "`n# software`n"))
+    if ($running -ceq $release) { $count--; $changed = $text['amazon-0'].Replace("`n# software`n", ("`n" + $row + "`n# software`n")) }
+    $changed = [regex]::Replace($changed, 'kernel=\S+ lines=\d+', ('kernel=' + $running + '.x86_64 lines=' + $count))
+    Write-CWNewFile -Path (Join-Path $folder 'one.txt') -Text $changed
+    $read = Read-CWServerLists -Settings ([ordered]@{ Products = @([ordered]@{ Name = 'Amazon Linux 2023'; Servers = @('one') }) }) -Directory $folder -Previous $null
+    Assert-CWEqual 0 $read.Problems.Length '(6) 一覧を読める。'
+    $table = New-CWUpdateTable $read.Lists['Amazon Linux 2023']
+    $counts = @{ Before = 0; After = 0 }
+    foreach ($id in $alas.Keys) {
+        $line = [regex]::Match([string]$alas[$id]['Rows'][0]['Scope'], '^kernel-([01]):(6\.1\.[0-9]+)-([^、]+)、')
+        if ($id -notlike 'ALAS*' -or -not $line.Success) { continue }
+        # この版の番号は、3つ目の数だけで、順に並ぶ。
+        $third = [int]$line.Groups[2].Value.Split('.')[2]
+        $wanted = 0
+        if ($third -gt 158) { $wanted = -1 } elseif ($third -gt [int]$running.Split('.')[2].Split('-')[0]) { $wanted = 1 }
+        if ($third -eq 158) { continue }
+        if ($line.Groups[1].Value -ceq '0') { $counts.Before++ } else { $counts.After++ }
+        Assert-CWEqual $wanted (Get-CWUpdateState -Table $table -Item 'kernel' -Text ([string]$alas[$id]['Rows'][0]['Scope']).Split([char]'、')[0]) ('(6) 動いている kernel が ' + $running + ' のときの、' + $id + ' ' + $line.Value)
+    }
+    Assert-CWTrue ($counts.Before -gt 0 -and $counts.After -gt 0) '(6) エポックが変わる前と後の勧告が、両方ある。'
+    Write-Output ('確かめた: (6) 動いている kernel が ' + $running + ' のとき、エポックが変わる前の勧告 ' + $counts.Before + ' 件と、後の勧告 ' + $counts.After + ' 件')
+}
 
 # (7) 2日後の定期報告。再起動が要るものは、もう無い。
 $record = Invoke-TestCollection ([ordered]@{ 'rhel-a' = $text['rhel-0']; 'amazon-a' = $text['amazon-0'] }) 2880 ''

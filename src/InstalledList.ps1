@@ -141,7 +141,11 @@ function Get-CWUpdateState {
     $waiting = 0
     foreach ($line in (Get-CWItems $Table.Packages[$words])) {
         $parts = ([string]$line).Split(' ')
-        if ($parts[2] -ceq 'Unknown' -or $parts[1].Split(',') -cnotcontains $epoch -or (Compare-CWRpmVersion -A $parts[0] -B $fixed) -lt 0) { return -1 }
+        if ($parts[2] -ceq 'Unknown' -or (Compare-CWRpmVersion -A $parts[0] -B $fixed) -lt 0) { return -1 }
+        # エポックが違うときは、入っているほうが、どれも大きければ、修正版より新しい。rpm は、版より先に、エポックを比べる。
+        # 公開元がエポックを書き間違えていても見逃さないように、上で、版も修正版以上のものだけに限っている。
+        $epochs = $parts[1].Split(',')
+        if ($epochs -cnotcontains $epoch) { foreach ($number in $epochs) { if ([int]$number -lt [int]$epoch) { return -1 } } }
         if ($parts[2] -ceq 'Booted') { continue }
         if ($parts[2] -ceq 'After' -or (Compare-CWRpmVersion -A $parts[2] -B $fixed) -lt 0) { $waiting += [int]$parts[3] }
     }

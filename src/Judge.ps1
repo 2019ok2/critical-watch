@@ -298,8 +298,8 @@ function Get-CWRecordJudgment {
     # 1つの記録の 5.1 と 5.2。取得元ごとの最新の観測（Sources）を、範囲（Scope。Get-CWScope の形）で
     # 判定する。関係、評価、スコアは、製品ごとに、その製品の取得元の値だけで決める。
     #   関係あり: その製品の行（設定の Except で除いた行と、サーバーの一覧に無い行と、すべてのサーバーで更新済みの行は、
-    #             無いものとする）に、影響ありか調査中がある。更新済みで除いた行の数を、Updated に、使っていないコンテナーか
-    #             Flatpak の行を除いたかを、Unused に持つ
+    #             無いものとする）に、影響ありか調査中がある。更新済みで除いた行の数を、Updated に（MySQL の、設定の版で
+    #             直っているものも、1つと数える）、使っていないコンテナーか Flatpak の行を除いたかを、Unused に持つ
     #   重大、重要: 関係ありの製品で、Get-CWVerdict が決める
     #   問題:     関係ありの製品があり、そのどれかで重大か、CISA KEV に載っているか、範囲（Level）が
     #             Important の製品で重要。製品ごとの Problem は、その製品だけで見たもの
@@ -357,7 +357,11 @@ function Get-CWRecordJudgment {
             }
             elseif ($own) {
                 $rows = Get-CWItems $content['Rows']
-                if ($versioned) { $rows = Select-CWMySqlRows -Rows $rows -Versions $target.Versions -Fixed $rdsFixed }
+                if ($versioned) {
+                    $picked = Select-CWMySqlRows -Rows $rows -Versions $target.Versions -Fixed $rdsFixed
+                    $rows = $picked.Rows
+                    if ($picked.Done) { $updated++ }
+                }
             }
             else { continue }
             $level = $null
@@ -717,7 +721,7 @@ function Compare-CWScores {
 function Get-CWChangeReasons {
     # 記録が、Before から After にどう変わったかを示す理由（5.3）。製品との関係、影響の確定、
     # KEV への掲載。OwnOnly: 重要だけの記録。その製品だけで見て、通知の条件に当たる製品だけを見る。
-    # 前は当たらず、今は当たる製品は、「加わった」とする。
+    # 前は当たらず、今は当たる製品は、「加わった」とする。更新済みと分かって外れた製品は、公開元の訂正ではないので、数えない。
     param([Parameter(Mandatory = $true)]$Before, [Parameter(Mandatory = $true)]$After, [switch]$OwnOnly)
     $reasons = [Collections.Generic.List[object]]::new()
     $added = [Collections.Generic.List[string]]::new()
@@ -735,7 +739,7 @@ function Get-CWChangeReasons {
         $nowRelated = $now -ceq 'Affected' -or $now -ceq 'UnderInvestigation'
         if ($nowRelated -and -not $wasRelated) { $added.Add($name) }
         elseif ($was -ceq 'UnderInvestigation' -and $now -ceq 'Affected') { $confirmed.Add($name) }
-        elseif ($wasRelated -and -not $nowRelated) { $corrected.Add($name) }
+        elseif ($wasRelated -and -not $nowRelated -and [int]$After.Products[$name].Updated -eq 0) { $corrected.Add($name) }
     }
     if ($added.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Target'; Products = $added.ToArray() }) }
     if ($confirmed.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Confirmed'; Products = $confirmed.ToArray() }) }
@@ -869,8 +873,8 @@ function Invoke-CWJudge {
     # Completed: 取得元 -> 最後まで取れた最後の調査の実行ID（今）。使っている取得元だけ。
     # Since:     個別に入れたソフト（そろえた名前）-> NVD で確かめた範囲の始め（今）。
     # Reviews:   キー -> 有効な確認状態（Unreviewed、InProgress、Done）。
-    # Rds:       RDS の修正版（7.1）。@{ Records = CVE -> @{ Versions }（読めていなければ $null）; First = 初めて
-    #            読めた回か }。初めて読めた回は、前から載っていた修正版を、「修正版が出た」とは知らせない。
+    # Rds:       RDS の修正版（7.1）。@{ Records = CVE -> @{ Versions }（読めていなければ $null）; Old = 前の判定が使ったもの
+    #            （無ければ $null） }。前の判定が使っていないページを、初めて読めた回は、範囲が広がったものとして扱う。
     # Lists:     サーバーの一覧（7.4）。製品 -> @{ Servers; Names; Packages; Uses }。無い製品は、絞らない。
     # NvdScores: CVE -> NVD のスコアの文（Read-CWNvdScoreTable の Scores）。$null なら、前の値を保つ。
     # 返すもの: State = 新しい状態。Touched = 中身が変わったかもしれない記録のキー。Events、Start、
@@ -973,14 +977,28 @@ function Invoke-CWJudge {
     }
     $kevContinues = (Test-CWKey $Completed 'CISAKEV') -and (Test-CWKey $Previous.Completed 'CISAKEV')
     if (-not $kevContinues) { $scopeChanged = $true }
+    # RDS で直った版は、MySQL との関係も決める。前の判定は、前の判定が使ったもので見る。ページが変わったことによる変化も、
+    # 出来事にするため（5.3）。前から監視している MySQL で、初めて読めた回は、範囲が広がったものとして、監視の開始にまとめる（7.1）。
+    $rdsBefore = $Rds
+    $rdsScope = $Rds
+    $rdsMoved = $false
+    $rdsFirst = $false
+    if ($null -ne $Rds -and $null -ne $Rds['Records'] -and -not [object]::ReferenceEquals($Rds['Records'], $Rds['Old'])) {
+        $rdsMoved = $true
+        $rdsBefore = [ordered]@{ Records = $Rds['Old'] }
+        if ($null -eq $Rds['Old']) {
+            $rdsScope = $rdsBefore
+            foreach ($target in $continuing) { if ($target.Versions.Length -gt 0 -and $target.See.Length -gt 0) { $rdsFirst = $true; $scopeChanged = $true } }
+        }
+    }
     $scopeOld = [ordered]@{ Targets = $continuing.ToArray(); Kev = $kevContinues; Urgent = $urgentOld }
     $startedSources = [Collections.Generic.List[string]]::new()
     foreach ($source in $script:CWSourceOrder) { if ((Test-CWKey $Completed $source) -and -not (Test-CWKey $Previous.Completed $source)) { $startedSources.Add($source) } }
     # 範囲が広がった回だけ、監視の開始を知らせる。どの取得元も最後まで取れていない間は、まだ何も
     # 監視していない（5.5）。
     $starts = $startedProducts.Count -gt 0 -or $removedExcepts.Count -gt 0 -or $widenedProducts.Count -gt 0 -or $changedVersions.Count -gt 0 -or $grownLists.Count -gt 0 -or $null -ne $lowered -or ($startedSources -ccontains 'CISAKEV' -and $scopeNew.Targets.Count -gt 0) -or $startedSources -ccontains 'NVDScore' -or $startedSources -ccontains 'AmazonLinuxVEX'
-    # 一覧の版が変わった回は、更新済みでなくなったものがあるときだけ、監視の開始として知らせる（5.5）。
-    $onlyUpdates = -not $starts -and $changedUpdates.Count -gt 0
+    # 一覧の版が変わった回と、RDS で直った版を初めて読めた回は、新しく当たったものがあるときだけ、監視の開始として知らせる（5.5）。
+    $onlyUpdates = -not $starts -and ($changedUpdates.Count -gt 0 -or $rdsFirst)
     if ($onlyUpdates) { $starts = $true }
     # 更新済みで除いたものを数えるための、除かない範囲。
     $scopeWhole = [ordered]@{ Targets = [object[]]@(foreach ($target in $scopeNew.Targets) { $copy = [ordered]@{}; foreach ($name in $target.Keys) { $copy[$name] = $target[$name] }; $copy['Updates'] = @(); $copy }); Kev = $scopeNew.Kev; Urgent = $scopeNew.Urgent }
@@ -1036,11 +1054,11 @@ function Invoke-CWJudge {
         $nowOld = $now
         $before = $nothing
         $freshNow = Get-CWNewFixes -Judgment $now -Fixed $record['Fixed']
-        if ($changed -or $scopeChanged -or $freshNow.Length -gt 0) {
+        if ($changed -or $scopeChanged -or $freshNow.Length -gt 0 -or ($rdsMoved -and (Test-CWKey $record['Sources'] 'OracleMySQL'))) {
             # 比べるのは、前から監視している範囲で見た、前回と今回（5.3）。
-            if ($scopeChanged) { $nowOld = Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeOld -Key $key -Rds $Rds }
-            if ($known) { $before = Get-CWRecordJudgment -Sources $Previous.Records[$key]['Sources'] -Scope $scopeOld -Key $key -Rds $Rds }
-            # 新しく出た修正版。範囲が広がって見えた分と、RDS のページを初めて読めた回の分は、数えない（5.3、7.1）。
+            if ($scopeChanged) { $nowOld = Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeOld -Key $key -Rds $rdsScope }
+            if ($known) { $before = Get-CWRecordJudgment -Sources $Previous.Records[$key]['Sources'] -Scope $scopeOld -Key $key -Rds $rdsBefore }
+            # 新しく出た修正版。範囲が広がって見えた分は、数えない（5.3、7.1）。
             $fresh = $freshNow
             if ($scopeChanged) { $fresh = Get-CWNewFixes -Judgment $nowOld -Fixed $record['Fixed'] }
             # 重要だけの記録では、その製品だけで見て、通知の条件に当たる製品の変化だけを見る。ALAS の勧告1件が、
@@ -1051,7 +1069,6 @@ function Invoke-CWJudge {
             if ($before.Problem) {
                 foreach ($fix in $fresh) {
                     $product = $nowOld.Products[$fix.Product]
-                    if ($product.Sources -ccontains 'OracleMySQL' -and $null -ne $Rds -and $Rds['First']) { continue }
                     if ($light -and -not $product.Problem) { continue }
                     # この回に知らせる勧告で直ったものは、勧告の知らせにまとめる。悪用を確認済みの CVE は、まとめない。
                     # すぐに知らせる CVE は、すぐに知らせる勧告にだけまとめる（定期報告まで遅れるため）。
@@ -1199,6 +1216,7 @@ function Invoke-CWJudge {
         }
         if ($grownLists.Count -gt 0) { $start['Lists'] = $grownLists.ToArray() }
         if ($changedUpdates.Count -gt 0) { $start['Updates'] = $changedUpdates.ToArray() }
+        if ($rdsFirst) { $start['Rds'] = $true }
     }
     # 変数の名前は、引数（Completed、Since）と重ねない。PowerShell は、名前の大文字と小文字を区別しない。
     $coveredSources = [ordered]@{}

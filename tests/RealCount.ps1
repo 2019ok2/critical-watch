@@ -218,11 +218,11 @@ function Read-TestSite([string]$Folder, [string]$Source) {
 
 function Read-TestRdsPage([string]$Text) {
     # AWS のページの、CVE -> 直った版の一覧。版は、目印の名前から取る。延長サポートの節の目印には、
-    # extended-support-releases-version- があり、数えない（5.1）。
+    # extended-support-releases-version- がある。古いものは、日付の前の「RDS.」が無いので、そろえる。
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($part in ($Text -split '(?=<a name=")')) {
-        if ($part -cnotmatch '^<a name="[^"]*Supported\.Minor\.([0-9][0-9A-Za-z.]*)"') { continue }
-        $version = $Matches[1]
+        if ($part -cnotmatch '^<a name="[^"]*(?:Supported\.Minor\.|extended-support-releases-version-)([0-9][0-9A-Za-z.-]*)"') { continue }
+        $version = $Matches[1] -replace '-(?:RDS\.)?([0-9]{8})$', '-RDS.$1'
         foreach ($hit in [regex]::Matches($part, 'detail/(CVE-[0-9]+-[0-9]+)\)')) {
             if (-not $found.ContainsKey($hit.Groups[1].Value)) { $found[$hit.Groups[1].Value] = @() }
             $found[$hit.Groups[1].Value] += $version
@@ -233,11 +233,11 @@ function Read-TestRdsPage([string]$Text) {
 
 function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script:testVersion) {
     # MySQL の、製品ごとの結果（7.1 の「MySQL の版の比べ方」）。Fixed は、Read-TestRdsPage の結果。
-    # Version は、ふつうの版か、R の付く版。
+    # Version は、ふつうの版か、R の付く版か、延長サポートの版。
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-    $base = [version]($Version -replace '\.R\d+$', '')
+    $base = [version]($Version -replace '(\.R|-RDS\.)\d+$', '')
     $patch = 0
-    if ($Version -cmatch '\.R(\d+)$') { $patch = [int]$Matches[1] }
+    if ($Version -cmatch '(?:\.R|-RDS\.)(\d+)$') { $patch = [int]$Matches[1] }
     $series = [string]$base.Major + '.' + $base.Minor + '.'
     foreach ($key in $Record['Records'].Keys) {
         $entry = $Record['Records'][$key]
@@ -256,13 +256,19 @@ function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script
         foreach ($row in $entry['Rows']) { if ($row['Item'] -ceq 'MySQL Connectors' -and $row['Status'] -cne 'NotAffected') { $connector = $true } }
         $packages = [ordered]@{}
         if ($null -ne $Fixed -and $Fixed.ContainsKey([string]$key)) {
+            $done = $false
             foreach ($fix in $Fixed[[string]$key]) {
-                $other = [version]($fix -replace '\.R\d+$', '')
+                $other = [version]($fix -replace '(\.R|-RDS\.)\d+$', '')
                 $number = 0
-                if ($fix -cmatch '\.R(\d+)$') { $number = [int]$Matches[1] }
-                if ($other -eq $base -and $number -le $patch) { $server = $false }
-                elseif ($fix.StartsWith($series) -and $other -ge $base) { $packages['MySQL Server'] = @($packages['MySQL Server'] | Where-Object { $_ }) + $fix }
+                if ($fix -cmatch '(?:\.R|-RDS\.)(\d+)$') { $number = [int]$Matches[1] }
+                if ($other -eq $base -and $number -le $patch) { $done = $true }
+                elseif ($fix.StartsWith($series) -and $other -ge $base) {
+                    $packages['MySQL Server'] = @($packages['MySQL Server'] | Where-Object { $_ }) + $fix
+                    # Oracle が、この系列を書いていない。AWS が、後の版で直したなら、この版には残っている。
+                    if (-not $own -and @($ranges | Where-Object { $_.Status -cne 'NotAffected' }).Count -gt 0) { $server = $true }
+                }
             }
+            if ($done) { $server = $false }
         }
         if (-not $server) { $packages.Clear() }
         if (-not $server -and -not $connector) { continue }

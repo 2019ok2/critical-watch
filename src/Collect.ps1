@@ -710,15 +710,24 @@ function Invoke-CWCollection {
         }
 
         # RDS で直った版（7.1）。判定が、設定の版（Version）と比べて、MySQL の関係と修正版の有無を決めるのに使う。読めた記録が無ければ、
-        # Records は $null。Failed は、運用の問題を決めた後に入れる。
+        # Records は $null。Old は、前の判定が使ったもの。出来事は、前の判定が見たものと比べて決める（5.3）。前の判定が使っていないか、
+        # 読めなければ $null。Failed は、運用の問題を決めた後に入れる。
         $rds = $null
         if ($resolved.Contains('RdsMySQL')) {
             $found = $resolved['RdsMySQL']
-            $rds = [ordered]@{ Records = $null; First = -not (Test-CWKey $previousCompleted 'RdsMySQL'); Failed = $false; Version = $null }
+            $rds = [ordered]@{ Records = $null; Old = $null; Failed = $false; Version = $null }
             foreach ($product in $settings.Products) { if ($product.Version) { $rds['Version'] = [string]$product.Version } }
             $read = $found.Record
             if ($null -eq $read -and $found.Input) { $read = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'RdsMySQL' -Id $found.Input }
             if ($null -ne $read -and (Test-CWKey $read 'Records')) { $rds['Records'] = $read['Records'] }
+            if (Test-CWKey $previousInputs 'RdsMySQL') {
+                $wasInput = [string]$previousInputs['RdsMySQL']
+                if ($wasInput -ceq [string]$found.Input) { $rds['Old'] = $rds['Records'] }
+                else {
+                    $was = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'RdsMySQL' -Id $wasInput
+                    if ($null -ne $was -and (Test-CWKey $was 'Records')) { $rds['Old'] = $was['Records'] }
+                }
+            }
         }
 
         $judged = $null
