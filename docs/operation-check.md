@@ -95,9 +95,10 @@ $updated = (Get-Content (Get-ChildItem .\records\judgements\*.json | Select-Obje
 $told = Get-ChildItem .\records\judgements\*.json | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Start.Items.Key; $j.Events.Key }
 $absent = @{}
 foreach ($pair in @(@('RHEL 8', 'RedHat', 'RHEL8'), @('Amazon Linux 2023', 'AmazonLinux2023', 'AmazonLinux2023'))) {
-    $file = Get-ChildItem ('.\output\標準ソフト一覧\' + $pair[2] + '_入っていない名前_*.csv') | Select-Object -Last 1
     $absent[$pair[1]] = @()
-    if ($servers[$pair[0]] -and $file) { $absent[$pair[1]] = @(Import-Csv $file.FullName -Encoding UTF8 | Where-Object 区分 -eq '入っていない' | ForEach-Object 名前) }
+    if (-not $servers[$pair[0]]) { continue }
+    $file = Get-ChildItem ('.\output\標準ソフト一覧\' + $pair[2] + '_入っていない名前_*.csv') | Select-Object -Last 1
+    if ($file) { $absent[$pair[1]] = @(Import-Csv $file.FullName -Encoding UTF8 | Where-Object 区分 -eq '入っていない' | ForEach-Object 名前) }
 }
 # 修正版のまだ無いものは、別の取得元の記録にある
 $absent['AmazonLinuxVEX'] = $absent['AmazonLinux2023']
