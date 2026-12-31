@@ -147,11 +147,14 @@ function Read-TestCounts([string]$Source) {
             [void]$items.Add([string]$row['Item'])
             if ($row.ContainsKey('Level') -and $row['Level']) { $rank = [Math]::Max($rank, $ranks[[string]$row['Level']]) } else { $rank = [Math]::Max($rank, $general) }
         }
+        # いちばん高いスコア。CVSS 2.0 は、新しい方式が1つも無いときだけ数える。
         $top = 0.0
-        foreach ($score in $record['Scores']) { $top = [Math]::Max($top, [double]$score['Score']) }
+        $old = 0.0
+        foreach ($score in $record['Scores']) { if ([string]$score['Version'] -like '2*') { $old = [Math]::Max($old, [double]$score['Score']) } else { $top = [Math]::Max($top, [double]$score['Score']) } }
+        if ($top -eq 0) { $top = $old }
         $exploited = $latest['CISAKEV'].ContainsKey($key) -and [bool]$latest['CISAKEV'][$key]['KevAdded']
-        # 重大（評価が重大、評価が中と低以外でスコア 9.0 以上）、重要（評価が重要、評価が無くスコア 7.0 以上）、KEV。
-        $problem = $rank -ge 3 -or ($rank -eq 0 -and $top -ge 7) -or $exploited
+        # 評価が Important 以上か、スコアが 7.0 以上（評価に関係なく）か、KEV。
+        $problem = $rank -ge 3 -or $top -ge 7 -or $exploited
         foreach ($item in $items) {
             if (-not $counts.ContainsKey($item)) { $counts[$item] = @{ Cves = [Collections.Generic.HashSet[string]]::new(); Problems = [Collections.Generic.HashSet[string]]::new() } }
             if ($key -like 'CVE-*') { [void]$counts[$item].Cves.Add($key) }

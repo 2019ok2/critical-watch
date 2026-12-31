@@ -36,12 +36,14 @@ $script:CWReasonLabels = @{
 }
 $script:CWProblemLabels = @{
     SourceFailed = '取得元の失敗'; SourceWarning = '取得元の警告'; SourceUnread = '読めない記録'; UnreadableFile = '読めないファイル'
-    SettingsProblem = '設定の問題'; SecretUnreadable = '秘密を復号できない'; CollectionStopped = '収集の中断'
+    SettingsProblem = '設定の問題'; ListProblem = 'サーバーの一覧の問題'; SecretUnreadable = '秘密を復号できない'; CollectionStopped = '収集の中断'
     TeamsFailed = 'Teams への送信の失敗'; CollectionNotStarted = '収集の止まり'
 }
 # 収集タスクが見つけ、Teams にも知らせる問題。ほかの問題は Windows 通知だけ（5.8）。
-$script:CWTeamsProblemTypes = @('SourceFailed', 'SourceWarning', 'SourceUnread', 'UnreadableFile', 'SettingsProblem', 'SecretUnreadable', 'CollectionStopped')
+$script:CWTeamsProblemTypes = @('SourceFailed', 'SourceWarning', 'SourceUnread', 'UnreadableFile', 'SettingsProblem', 'ListProblem', 'SecretUnreadable', 'CollectionStopped')
 $script:CWSourceProblemTypes = @('SourceFailed', 'SourceWarning', 'SourceUnread')
+# 対象が、サーバーの一覧で絞る製品の問題。
+$script:CWListProblemTypes = @('ListProblem')
 $script:CWWeekdayLabels = @('日', '月', '火', '水', '木', '金', '土')
 
 function ConvertTo-CWShownTime {
@@ -713,6 +715,29 @@ function Format-CWCountedNames {
     return ($parts.ToArray() -join '、')
 }
 
+function Format-CWLimitedNames {
+    # 名前を10個まで並べ、残りは数だけを書く。
+    param([AllowEmptyCollection()][object[]]$Names = @())
+    $shown = [Collections.Generic.List[string]]::new()
+    foreach ($name in $Names) { if ($shown.Count -lt $script:CWStartNames) { $shown.Add([string]$name) } }
+    $text = $shown.ToArray() -join '、'
+    if ($Names.Count -gt $shown.Count) { $text += ' ほか' + ($Names.Count - $shown.Count) + '個' }
+    return $text
+}
+
+function Format-CWListLine {
+    # サーバーの一覧で絞る製品の1行（5.5、5.7）。Lists は、設定に Servers を書いた製品ごとの
+    # @{ Product; Servers = 台数; Taken = いちばん古い一覧の時刻（使える一覧が無ければ $null） }。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Lists, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
+    $parts = [Collections.Generic.List[string]]::new()
+    foreach ($entry in $Lists) {
+        $name = [string]$entry['Product']
+        if (-not $entry['Taken']) { $parts.Add($name + ' は、使える一覧が無いので、すべてのパッケージが対象'); continue }
+        $parts.Add($name + ' は ' + (ConvertTo-CWShownTime -Time $entry['Taken'] -Zone $Zone).ToString('yyyy-MM-dd', $script:CWShownInvariant) + ' の時点（' + [int]$entry['Servers'] + '台）。入っているパッケージだけが対象')
+    }
+    return ('サーバーの一覧: ' + ($parts.ToArray() -join '。'))
+}
+
 function Get-CWStartScopeLines {
     # 監視の開始の、確かめた範囲と確かめていない範囲（5.5）。Coverage: 使う取得元ごとに1つ。
     # @{ Source; Read = 最後まで取れたか; Unread = 読めない記録の数;
@@ -789,6 +814,10 @@ function Get-CWStartScopeText {
     foreach ($entry in (Get-CWItems $Start['Excepts'])) { $scopes.Add([string]$entry['Product'] + ' の Except から ' + ((Get-CWItems $entry['Names']) -join '、') + ' を外した') }
     foreach ($entry in (Get-CWItems $Start['Versions'])) { $scopes.Add([string]$entry['Product'] + ' の版を、' + [string]$entry['From'] + ' から ' + [string]$entry['To'] + ' に変えた') }
     if ($null -ne $Start['Lowered']) { $scopes.Add('すぐに知らせるスコアの下限を、' + (Format-CWScoreValue $Start['Lowered']['From']) + ' から ' + (Format-CWScoreValue $Start['Lowered']['To']) + ' に下げた') }
+    foreach ($entry in (Get-CWItems $Start['Lists'])) {
+        if ($entry['Stopped']) { $scopes.Add([string]$entry['Product'] + ' を、サーバーの一覧で絞るのをやめた'); continue }
+        $scopes.Add([string]$entry['Product'] + ' のサーバーの一覧に、' + (Format-CWLimitedNames (Get-CWItems $entry['Names'])) + ' が加わった')
+    }
     if ($scopes.Count -eq 0) { return '' }
     return ($scopes.ToArray() -join '。') + '。'
 }
@@ -796,9 +825,9 @@ function Get-CWStartScopeText {
 function New-CWStartMessages {
     # 監視の開始（5.5、5.8）。すぐに知らせるもの（KEV と重大）のすべての名前を、パッケージごとにまとめて、何通かに
     # 分けて載せる。1通目に、件数、先に対応するパッケージ、確かめた範囲、監視を始めた製品の内訳を書く。
-    # Coverage と Counts は Get-CWStartScopeLines の形。ListPath は、全件の一覧（CSV）の、記録のフォルダーからの場所。
+    # Coverage と Counts は Get-CWStartScopeLines の形。Lists は Format-CWListLine の形（Servers を書いた製品が無ければ空）。ListPath は、全件の一覧（CSV）の、記録のフォルダーからの場所。
     param(
-        [Parameter(Mandatory = $true)]$Start, [AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [Parameter(Mandatory = $true)][string]$ListPath,
+        [Parameter(Mandatory = $true)]$Start, [AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [Parameter(Mandatory = $true)][string]$ListPath, [AllowEmptyCollection()][object[]]$Lists = @(),
         [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local
     )
     if (-not $Collection) { $Collection = [string]$Start.RunId }
@@ -830,6 +859,7 @@ function New-CWStartMessages {
     foreach ($line in (Get-CWStartScopeLines -Coverage $Coverage -Counts $Counts -Zone $Zone)) { $first.Add($line) }
     $covered = [Collections.Generic.List[string]]::new()
     foreach ($entry in $Coverage) { foreach ($item in (Get-CWItems $entry['Since'])) { $covered.Add([string]$item['Name']) } }
+    if ($Lists.Count -gt 0) { $first.Add((Format-CWListLine -Lists $Lists -Zone $Zone)) }
     foreach ($entry in (Get-CWItems $Start['Breakdown'])) { $first.Add((Get-CWStartBreakdownLine -Entry $entry -Covered $covered.ToArray())) }
     return , (New-CWSplitMessages -Id $Start.Id -Kind 'Start' -Name '監視の開始' -Tail ((Get-CWStartScopeText $Start) + (Format-CWStartCounts $Start)) -Color 'Attention' -First $first.ToArray() -Lines (Get-CWPackageLines $groups) -RunId $Collection -Zone $Zone)
 }
@@ -843,7 +873,7 @@ function Get-CWProblemSubject {
 function New-CWProblemMessage {
     # 運用の問題の発生か復旧（5.6）。Teams に知らせるものだけ（5.8）。
     # Problem: @{ Id; RunId; State = Raised か Resolved; Type; Subject; Since; Until; Detail }。
-    # 設定の問題には、Continues（前に通った設定で続けているか）が付く。Collection は、収集の実行ID（フッターの時刻）。
+    # 設定の問題とサーバーの一覧の問題には、Continues（前に通った設定、前に使えた一覧で続けているか）が付く。Collection は、収集の実行ID（フッターの時刻）。
     param([Parameter(Mandatory = $true)]$Problem, [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $type = [string]$Problem['Type']
     if ($script:CWTeamsProblemTypes -cnotcontains $type) { throw ('Teams には ' + $type + ' を知らせません（docs/design.md 5.8）。') }
@@ -874,6 +904,10 @@ function New-CWProblemMessage {
                 if ($Problem['Continues']) { $body.Add((New-CWCardLine -Text '前に通った設定で、収集を続けている。設定ファイルを直すと、次の収集から効く')) }
                 else { $body.Add((New-CWCardLine -Text '通った設定がまだ無いので、取得元を調べていない。設定ファイルを直すと、次の収集から調べる')) }
             }
+            'ListProblem' {
+                if ($Problem['Continues']) { $body.Add((New-CWCardLine -Text '前に使えた一覧で、絞り込みを続けている。その後に入れたパッケージの脆弱性は届かない。一覧を置き直すと、次の収集から効く')) }
+                else { $body.Add((New-CWCardLine -Text '使える一覧がまだ無いので、すべてのパッケージを対象にしている。一覧を置くと、次の収集から、入っているパッケージだけにする')) }
+            }
         }
     }
     else {
@@ -885,6 +919,7 @@ function New-CWProblemMessage {
             'SourceUnread' { $line = $until + ' に、すべての記録を読めた。続いていた期間は ' + $span }
             'SourceWarning' { $line = $until + ' に、警告が無くなった。続いていた期間は ' + $span }
             'SettingsProblem' { $line = $until + ' に、設定ファイルが通った。続いていた期間は ' + $span }
+            'ListProblem' { $line = $until + ' に、すべてのサーバーの一覧が使えた。続いていた期間は ' + $span }
             default { $line = $until + ' に直った。続いていた期間は ' + $span }
         }
         $body.Add((New-CWCardLine -Text $line))
@@ -928,6 +963,7 @@ function New-CWReportMessages {
     # StandingImportant: 今も条件に当たる重要なものの数; UrgentScore: すぐに知らせるスコアの下限;
     # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Pending、NoPlan: 知らせた重大と KEV のうち、更新では直せないもののキー（修正待ちと、直す予定なし）;
+    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）;
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $today = ConvertTo-CWShownTime -Time $Report.RunId -Zone $Zone
@@ -995,6 +1031,8 @@ function New-CWReportMessages {
         $parts.Add($text)
     }
     $body.Add('更新では直せないもの（知らせ済み）: ' + ($parts.ToArray() -join '、'))
+    $lists = Get-CWItems $Report['Lists']
+    if ($lists.Count -gt 0) { $body.Add((Format-CWListLine -Lists $lists -Zone $Zone)) }
     $open = 'なし'
     $problems = Get-CWItems $Report.Problems
     if ($problems.Count -gt 0) {

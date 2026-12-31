@@ -59,15 +59,16 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ### 3.2 見逃しが無いかを、突き合わせる
 
-公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。1分ほどかかります。
+公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。4分ほどかかります。
 
 ```powershell
 $from = (Get-Date).AddDays(-30).ToString('yyyy-MM-dd')
 # 設定の通知の範囲。書いていない製品は、集めない
-$level = @{}
+$level = @{}; $servers = @{}
 foreach ($item in (Get-Content .\config\settings.json -Raw -Encoding UTF8 | ConvertFrom-Json).Products) {
     $level[$item.Name] = @('critical', 'important')
     if ($item.Level -ceq 'Critical') { $level[$item.Name] = @('critical') }
+    $servers[$item.Name] = $item.PSObject.Properties['Servers']
 }
 $ids = @(
     # Amazon: 深刻度が Critical か Important の勧告
@@ -90,17 +91,36 @@ $ids = @(
 $names = @{}
 foreach ($item in $kev.vulnerabilities) { $names[$item.cveID] = $item.vendorProject + ' ' + $item.product }
 $told = Get-ChildItem .\records\judgements\*.json | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Start.Items.Key; $j.Events.Key }
+$absent = @{}
+foreach ($pair in @(@('RHEL 8', 'RedHat', 'RHEL8'), @('Amazon Linux 2023', 'AmazonLinux2023', 'AmazonLinux2023'))) {
+    $file = Get-ChildItem ('.\output\標準ソフト一覧\' + $pair[2] + '_入っていない名前_*.csv') | Select-Object -Last 1
+    $absent[$pair[1]] = @()
+    if ($servers[$pair[0]] -and $file) { $absent[$pair[1]] = @(Import-Csv $file.FullName -Encoding UTF8 | Where-Object 区分 -eq '入っていない' | ForEach-Object 名前) }
+}
 # 取得元ごとに、いちばん新しい全件の記録を読む（前と同じだった回の記録は小さいので、飛ばす）
 $read = Get-ChildItem .\records\sites -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.json | Where-Object Length -gt 100KB | Select-Object -Last 1 } |
     ForEach-Object { [pscustomobject]@{ 取得元 = $_.Directory.Name; 中身 = Get-Content $_.FullName -Raw -Encoding UTF8 } }
 $result = $ids | Select-Object -Unique | ForEach-Object {
     $id = $_
     $where = $read | Where-Object { $_.中身.Contains('"' + $id + '":{') } | ForEach-Object 取得元
-    [pscustomobject]@{ ID = $id; 知らせた = $told -contains $id; 記載のある取得元 = $where -join '、'; 'KEV の製品' = $names[$id] }
+    # 影響なしでない行の名前。すべてが、サーバーに入っていない名前なら、それが理由
+    $packages = foreach ($site in $read) {
+        $at = $site.中身.IndexOf('"' + $id + '":{')
+        if ($at -ge 0 -and $absent.ContainsKey($site.取得元)) {
+            $part = [regex]::Match($site.中身.Substring($at), '^.*?"Rows":\[(.*?)\]').Groups[1].Value
+            foreach ($row in [regex]::Matches($part, '"Item":"([^"]+)".*?"Status":"([A-Za-z]+)"')) { if ($row.Groups[2].Value -ne 'NotAffected') { [pscustomobject]@{ 名前 = $row.Groups[1].Value; 無い = $absent[$site.取得元] -ccontains $row.Groups[1].Value } } }
+        }
+    }
+    $why = $null
+    if (@($packages).Count -gt 0 -and @($packages | Where-Object { -not $_.無い }).Count -eq 0) { $why = '入っていない' }
+    [pscustomobject]@{ ID = $id; 知らせた = $told -contains $id; 知らせない理由 = $why; 記載のある取得元 = $where -join '、'; 'KEV の製品' = $names[$id] }
 }
 $result | Group-Object 知らせた | Format-Table Name, Count
-$result | Where-Object { -not $_.知らせた -and $_.記載のある取得元 -ne 'CISAKEV' } | Format-Table -AutoSize
+'サーバーに入っていないので、知らせていないもの: ' + @($result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '入っていない' }).Count + ' 件'
+$result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -ne '入っていない' -and $_.記載のある取得元 -ne 'CISAKEV' } | Format-Table -AutoSize
 ```
+
+設定に `Servers` を書いたときは、先に `powershell -NoProfile -File .\New-InstalledList.ps1` を動かします。このコマンドが作る「入っていない名前」の表で、入っていないパッケージだけのものを、2つ目の表から外すためです。外した件数は、表の前に出ます。
 
 はじめの表は、集めたもののうち、知らせたもの（`True`）と、知らせていないもの（`False`）の数です。`False` のほとんどは、監視製品に関係のない KEV なので、多くてもかまいません。
 
@@ -109,7 +129,7 @@ $result | Where-Object { -not $_.知らせた -and $_.記載のある取得元 -
 | 「記載のある取得元」 | 意味 | すること |
 |---|---|---|
 | 空 | 収集がまだ読んでいないか、読み落とした | 「KEV の製品」に、使っていない製品の名前があれば問題ない。Red Hat のページで、RHEL 8 の行が `8.8 Extended Update Support` のような延長サポートだけのものも、問題ない。ほかは、もう一度収集してから、突き合わせ直す。「KEV の製品」が空の `CVE-`（Red Hat のもの）だけは、次の平日の朝の収集の後まで待つ。それでも残れば、**見逃し** |
-| `RedHat` か `AmazonLinux2023` | 読んだうえで、知らせなかった | 公開元のページを開く。次のどれかなら問題ない。(1) 監視製品は影響なし。(2) RHEL 8（か Amazon Linux 2023）での評価が Moderate か Low で、スコアが 7.0 未満。延長サポートの行の評価は見ない。Red Hat は、CVE の全体の評価と、製品ごとの評価が違うことがあるので、ページの表の RHEL 8 の行で見る。(3) その行の名前を `Except` に書いた。(4) RHEL 8 の行が、`8.8 Extended Update Support` のような延長サポートだけ。どれでもなければ、**見逃し**。KEV に載っているものは、(1) と (3) だけを見る |
+| `RedHat` か `AmazonLinux2023` | 読んだうえで、知らせなかった | 公開元のページを開く。次のどれかなら問題ない。(1) 監視製品は影響なし。(2) RHEL 8（か Amazon Linux 2023）での評価が Moderate か Low で、スコアが 7.0 未満。延長サポートの行の評価は見ない。Red Hat は、CVE の全体の評価と、製品ごとの評価が違うことがあるので、ページの表の RHEL 8 の行で見る。(3) その行の名前を `Except` に書いたか、そのパッケージがサーバーに入っていない。(4) RHEL 8 の行が、`8.8 Extended Update Support` のような延長サポートだけ。どれでもなければ、**見逃し**。KEV に載っているものは、(1) と (3) だけを見る |
 
 公開元のページは、Red Hat が `https://access.redhat.com/security/cve/<CVE の番号>`、Amazon が [Amazon Linux 2023 の一覧](https://alas.aws.amazon.com/alas2023.html)、CISA が [KEV カタログ](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) です。
 
@@ -144,6 +164,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 最後に成功した時刻 | すべてが、今日の時刻 | 昨日より前の取得元は、止まっている |
 | 続いている問題 | 「なし」か、「読めない記録: Oracle」だけ | ほかの問題は、同じ名前の「発生」の知らせで理由を読む |
 | 新しく増えた重要なもの | 件数と、下に並ぶ名前。その日のうちに整理する | 一度載ったものは、次の日には載らない |
+| サーバーの一覧（`Servers` を書いたとき） | 一覧の時点が、パッケージを加えた最後の日より後 | 一覧を取り直す |
 | いちばん古い未送信 | 「なし」 | 送れなかった知らせがある。次の収集で送られたかを、付録の一覧で見る |
 
 **届かないときは、それ自体が異常です。** PC が動いているか、付録の一覧に今日の収集があるかを見ます。
@@ -180,9 +201,10 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 平日の祝日に PC を止めた | 次に動かした日に、「収集の止まり」と定期報告が届く。止めていたためなので、問題ない |
 | 設定を変えた | `Test-Settings.ps1` が通る。次の収集の後に「設定の問題」が届かない。製品かソフトを加えたときは、その分の「監視の開始」が届く |
 | 設定の `Level` を変えた | `Important` に広げたときは、増えた件数が「監視の開始」で届き、次の定期報告に名前が載る。`Critical` に狭めたときは、何も届かない。次の日の定期報告の「通知の範囲」に、狭めた製品の名前が出る |
+| 設定に `Servers` を書いた、サーバーの一覧を取り直した | 「サーバーの一覧の問題」が届かない。書いたときは、何も届かない。取り直して、パッケージが加わっていたら、その分が「監視の開始」で届く |
 | 新しい脆弱性の知らせが届いた | 5章の2のとおりに、公開元のページと見比べる |
 
-`Except` は、動かし始めて1週間たち、その間の見逃しが0件だったら書きます。書く名前は、README の「4. サーバーに入っているパッケージの一覧を作る」で選びます。書いた後は、その名前だけの脆弱性が、3.2 の2つ目の表に「読んだうえで、知らせなかった」として並びます。
+`Servers` と `Except` は、動かし始めて1週間たち、その間の見逃しが0件だったら書きます。書き方は、README の「4. サーバーに入っているパッケージだけにする」にあります。`Except` に書いた名前だけの脆弱性は、3.2 の2つ目の表に「読んだうえで、知らせなかった」として並びます。
 
 ## 7. 確認を終えてよい条件と、止める条件
 
@@ -226,7 +248,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 月に1回 | 記録の量と、ディスクの空きを見る（下のコマンド）。1年分が空きに収まらなければ、知らせる |
 | 本番サーバーを動かせるようになったとき（確認の期間の途中でもよい） | 下の「個別に入れたソフトを調べて加える」を、サーバーごとに1回行う |
 | 配布元のほかからソフトを加えたとき | 同じ手順で調べ直し、`Software` に加える |
-| パッケージを加えたとき | サーバーの一覧を作り直し、`Except` を見直す。除いた名前のものを入れると、その脆弱性は届かない |
+| パッケージを加えたとき、サーバーを増やしたとき、2か月に1回 | サーバーの一覧を取り直す。サーバーを増やしたら、設定の `Servers` にも書く。取り直すまで、加えたパッケージの脆弱性は届かない |
 | Teams の担当者が変わるとき | ワークフローの所有者を引き継ぐ。所有者がいなくなると、投稿が止まることがある |
 
 ```powershell
@@ -243,7 +265,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 4. `powershell -NoProfile -File .\Test-Settings.ps1` で、設定が通ることを確かめます。
 5. 次の収集で届く「監視の開始」で、ソフトごとの、当たった件数と製品名を見ます。0件のソフトと、知らない製品名が混じるソフトは、書いた名前を見直します。
 
-詳しくは、[README](../README.md) の「4. サーバーに入っているパッケージの一覧を作る」の「個別に入れたソフトを調べる」にあります。
+詳しくは、[README](../README.md) の「4. サーバーに入っているパッケージだけにする」の「個別に入れたソフトを調べる」にあります。
 
 ## 付録: 最近の収集の一覧
 

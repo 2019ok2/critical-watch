@@ -27,6 +27,7 @@ foreach ($target in $read.Settings.Targets) {
     $line = $kind + ': ' + $target.Name + '（通知の範囲: ' + $script:CWSettingsLevels[$target.Level] + '）'
     if ($target.Version) { $line += '（版: ' + $target.Version + '）' }
     if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
+    if (@($target.Servers).Count -gt 0) { $line += '（サーバーの一覧で絞る: ' + (@($target.Servers) -join '、') + '）' }
     Write-Host $line
 }
 Write-Host ('すぐに知らせるスコアの下限: ' + $read.Settings.UrgentScore.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))

@@ -211,9 +211,29 @@ function New-TestProduct([string]$Name) {
     return $entry
 }
 
-function Read-TestRecords($Record) {
+function New-TestInstalled([string[]]$Names) {
+    # 入っている名前（dnf が数えたもの）から、公開元の名前を分けるための表。7.4 の「名前の合わせ方」を、部品を使わずに
+    # 書いたもの。Names は、パッケージ、元のパッケージ、モジュールの「名前:ストリーム」。
+    $own = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $Names) { [void]$own.Add([regex]::Replace($name.ToLowerInvariant(), '[^a-z0-9]+', ' ').Trim()) }
+    return @{ Own = $own; Kinds = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal) }
+}
+
+function Get-TestKind($Installed, [string]$Item) {
+    # Installed（入っている）、Unsure（決められない）、Absent（入っていない）。
+    if ($Installed.Kinds.ContainsKey($Item)) { return $Installed.Kinds[$Item] }
+    $words = [regex]::Replace($Item.ToLowerInvariant(), '[^a-z0-9]+', ' ').Trim()
+    $kind = 'Absent'
+    if ($Installed.Own.Contains($words)) { $kind = 'Installed' }
+    elseif ($Item -clike '*/*' -or $Item -clike '*-container' -or $Item -clike '*:flatpak') { $kind = 'Unsure' }
+    else { foreach ($name in $Installed.Own) { if ($name.StartsWith($words + ' ', [StringComparison]::Ordinal)) { $kind = 'Unsure'; break } } }
+    $Installed.Kinds[$Item] = $kind
+    return $kind
+}
+
+function Read-TestRecords($Record, [AllowNull()]$Installed) {
     # 調査の記録から数えた、影響なしでない行のある記録の、製品ごとの結果。修正版の有無は、行の Fix から
-    # 決める。
+    # 決める。 Installed（New-TestInstalled の表）を渡すと、「入っていない」名前の行を、無いものとする。
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($key in $Record['Records'].Keys) {
         $entry = $Record['Records'][$key]
@@ -223,6 +243,7 @@ function Read-TestRecords($Record) {
         $words = [Collections.Generic.List[string]]::new()
         foreach ($row in $entry['Rows']) {
             if ($row['Status'] -ceq 'NotAffected') { continue }
+            if ($null -ne $Installed -and $row['Item'] -and (Get-TestKind $Installed ([string]$row['Item'])) -ceq 'Absent') { continue }
             $words.Add([string]$row['Fix'])
             $own = $general
             if ($row.ContainsKey('Level') -and $row['Level']) { $own = $script:ranks[[string]$row['Level']] }

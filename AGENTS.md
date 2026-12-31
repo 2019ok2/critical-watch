@@ -72,6 +72,7 @@ powershell.exe -NoProfile -File tests\Test-RealLevel.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealFix.ps1 -Online -Part Count
 powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealInstalledList.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealServers.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 ```
 
@@ -90,6 +91,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
 `tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、本物の `rpm` で、設計書 7.4 のコマンドを、設計書から取り出して動かします。一覧を、`dnf` で別に数えたものと比べます。約5分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
+
+`tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、上のテストを動かしておきます。`-Part Narrow` は絞り込み、`-Part Trouble -OldAlas <前の alas2023.html>` は使えない一覧、古い一覧、定期報告です。2つは、同時に動かせます。一覧の読み取り、名前の合わせ方、判定の範囲を変えたら、両方を動かします。
 
 `tests\Test-RealMonitor.ps1` は、実際の CISA KEV、Amazon Linux 2023、NVD から取ったデータで、定期報告、収集の止まり、Windows 通知の内容、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめます。時計だけを進めて渡します。タスクの登録と、本物の Windows 通知の表示はしません。Teams の代わりに、つながらない送り先を使います。`-Part Monitor` と `-Part Nvd` に分けて、同時に動かせます。
 
@@ -120,6 +123,7 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 - **`$Matches` は、次に成功した `-match` で上書きされる。** 1つの条件に `-match` を2つ書くと、前の結果は読めない。正規表現を1つにまとめる。
 - **くり返しの変数にも、引数と同じ名前を付けない。** 引数 `$State` のある関数で `foreach ($state in …)` と書くと、2回目から `$State` が文字列になる。大文字と小文字だけの違いも、同じ変数。
 - **テストが読んだものが、空でないことを確かめる。** 正規表現が当たらず、両方が空のまま「同じ」になって、合格したことがある。
+- **部品が受け取る値に欄を加えたら、その値を組み立てている所を、すべて探して動かす。** 判定の部品に `Version` を加えたとき、`New-InstalledList.ps1` が欄を入れておらず、必ず失敗するままプッシュした。`New-InstalledList.ps1` を通すテストは、`tests\Test-RealInstalledList.ps1` だけ。
 - **エラーを隠さない。** 出力の捨て先への書き込み、`-ErrorAction SilentlyContinue`、空の `catch` は、R10 の検査が見つける。
 
 ## 5. NVD について測って分かったこと
@@ -169,6 +173,8 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - 入っているパッケージの一覧は、**運用しているサーバーの RPM の記録**から作る（2026-12-31 の指示）。公開イメージ、インストーラーの定義、互換 OS からは作らない。運用で変わった分が載らず、`rhc` や `insights-client` のような RHEL だけのものも抜ける。
 - 公開元の名前は、モジュールの名札（`httpd:2.4`）、元のパッケージの名前（`openssl`）、パッケージの名前（`mod_http2`）の、どれかで書かれる。1つでも省くと、入っているものを「入っていない」と間違える。実際のデータで、どれも起きた。
 - `dnf module list --enabled` は、パッケージを消した後も、モジュールを「使う」と示す。入っているかどうかは、パッケージの `MODULARITYLABEL` で見る。
+- 絞り込みの範囲は、前の一覧と今の一覧の両方で見る。前の一覧で除いていた行が、今の一覧で見えるようになったのは、範囲が広がったため。出来事ではなく、監視の開始にする。
+- 一覧の時刻は、書き換えられない。古い一覧の動きは、実際に前に取った一覧と、進めた時計で確かめる。
 - WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
 
 ## 6. 取得元と、通知の範囲
@@ -180,7 +186,7 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - 修正版の有無（更新できる、修正待ち、予定なし、不明）は、文に書くだけで、知らせるかどうかには使わない（`docs/design.md` 5.1）。分からないものは「不明」とし、修正待ちに倒さない。
 - MySQL は、設定の `Version`（RDS の版）に関係する、サーバー本体と接続部品だけを知らせる（`docs/design.md` 7.1）。
 - Teams のカードの投稿は、300秒に25回まで。Webhook の 2xx は、投稿できたことを示さない。続けて送る間隔（13秒）を縮めない（`docs/design.md` 5.7）。
-- まだ作っていないもの: Amazon Linux の VEX と、サーバーの一覧で絞ること（`Servers`）。設計書には書いてある。
+- まだ作っていないもの: Amazon Linux の VEX、NVD のスコアを RHEL 8 と Amazon Linux 2023 に使うこと、更新済みかの判定。設計書には書いてある。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
 - 今できるのは、調査、判定、定期報告、Teams への送信、監視（Windows 通知と、収集の止まり）まで。画面は、まだ作っていない。タスクは、人が画面で登録する。
 - Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。

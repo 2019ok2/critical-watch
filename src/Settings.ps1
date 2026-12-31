@@ -1,6 +1,6 @@
 ﻿# 設定（docs/design.md 7.3）: 何を監視し、どう通知するか。1つのファイル（config\settings.json）に、
 # 人が書く。このシステムは、読むだけで、書かない。
-# 人が書くのは、名前、通知の範囲（Level）、MySQL の版（Version）、すぐに知らせるスコアの下限（UrgentScore）と、スコアの変化の通知だけ。使う取得元と、製品名への当て方は、プログラムが持つ
+# 人が書くのは、名前、通知の範囲（Level）、MySQL の版（Version）、サーバーの名前（Servers）、すぐに知らせるスコアの下限（UrgentScore）と、スコアの変化の通知だけ。使う取得元と、製品名への当て方は、プログラムが持つ
 # （下の表と、src/Names.ps1）。
 # ファイルは、全体が通ったときだけ使う。1か所でも通らなければ、そのファイルは使わない。
 # 通る項目だけを使うことも、既定の値に切り替えることもしない。通らなかったときは、場所と理由を
@@ -10,11 +10,11 @@
 # src/Store.ps1（ファイルの読み取り）、src/Names.ps1、src/MySqlVersion.ps1（版の形）が要る。
 
 $script:CWSettingsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\settings.json'
-# 基本の製品（7.3 の表）: 設定に書ける名前と、その製品の行を持つ取得元。NeedsVersion: 版を必ず書く製品。
+# 基本の製品（7.3 の表）: 設定に書ける名前と、その製品の行を持つ取得元。NeedsVersion: 版を必ず書く製品。Servers: サーバーの一覧（7.4）で絞れるか。
 $script:CWBasicProducts = @(
-    [ordered]@{ Name = 'RHEL 8'; Source = 'RedHat' }
-    [ordered]@{ Name = 'Amazon Linux 2023'; Source = 'AmazonLinux2023' }
-    [ordered]@{ Name = 'MySQL'; Source = 'OracleMySQL'; NeedsVersion = $true }
+    [ordered]@{ Name = 'RHEL 8'; Source = 'RedHat'; Servers = $true }
+    [ordered]@{ Name = 'Amazon Linux 2023'; Source = 'AmazonLinux2023'; Servers = $true }
+    [ordered]@{ Name = 'MySQL'; Source = 'OracleMySQL'; NeedsVersion = $true; Servers = $false }
 )
 # 判定が使う取得元を、調査を行う順に並べたもの（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトがあるときだけ。
 $script:CWSourceOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')
@@ -256,13 +256,32 @@ function ConvertTo-CWSettingsVersion {
     return $version
 }
 
+function ConvertTo-CWSettingsServers {
+    # サーバーの名前の一覧（7.3）。無ければ、空の一覧（絞らない）。名前は、一覧のファイルの名前になるので、
+    # ホスト名に使う文字だけを通す。Allowed は、一覧で絞れる製品か。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Item, [Parameter(Mandatory = $true)][string]$Where, [Parameter(Mandatory = $true)][bool]$Allowed)
+    $names = [Collections.Generic.List[string]]::new()
+    if (@($Item.Keys) -cnotcontains 'Servers') { return , $names.ToArray() }
+    if (-not $Allowed) { throw ($Where + '.Servers は、この製品には書けません（書けるのは、RPM の記録で分かる RHEL 8 と Amazon Linux 2023 だけ）。') }
+    $list = ConvertTo-CWSettingsList $Item['Servers'] ($Where + '.Servers')
+    if ($list.Length -eq 0) { throw ($Where + '.Servers が、空です。絞らないときは、Servers の項目を消します。') }
+    for ($i = 0; $i -lt $list.Length; $i++) {
+        $place = $Where + '.Servers[' + $i + ']'
+        $name = ConvertTo-CWSettingsName $list[$i] $place
+        if ($name -cnotmatch '^[A-Za-z0-9._-]+$') { throw ($place + ' に、サーバーの名前に使えない文字があります: ' + $name + '（一覧のファイルの名前から .txt を除いて書く）') }
+        # Windows のファイルの名前は、大文字と小文字を区別しない。同じ名前は、1つとして扱う。
+        if ($names -notcontains $name) { $names.Add($name) }
+    }
+    return , $names.ToArray()
+}
+
 function ConvertTo-CWSettings {
     # 読んだ設定（ConvertFrom-CWSettingsJson の結果か、判定の記録に残した設定の中身）を確かめ、
     # 使う形にして返す。最初に見つけた問題で、項目の場所と理由を示して例外を投げる。
     # 返すもの: Products（基本の製品）、Software（個別に入れたソフト）、Targets（その両方。監視
     # 製品）、UrgentScore（すぐに知らせるスコアの下限）、ScoreChange。監視製品は @{ Name; Key = そろえた名前; Kind = Product か Software;
     # Source = 基本の製品の取得元; Version = 使っている版（MySQL だけ。ほかは $null）; Level = 通知の範囲; Except = 書かれた除く名前; ExceptKeys = そろえた
-    # 除く名前 }。
+    # 除く名前; Servers = 一覧で絞るときの、サーバーの名前（絞らなければ空） }。
     param([AllowNull()]$Value)
     Assert-CWSettingsObject $Value @('Products', 'Software', 'ScoreChange') -Optional @('UrgentScore') -Where '設定'
     $urgent = $script:CWDefaultUrgentScore
@@ -273,7 +292,7 @@ function ConvertTo-CWSettings {
     $list = ConvertTo-CWSettingsList $Value['Products'] 'Products'
     for ($i = 0; $i -lt $list.Length; $i++) {
         $where = 'Products[' + $i + ']'
-        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except', 'Version') -Where $where
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except', 'Version', 'Servers') -Where $where
         $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
         $key = ConvertTo-CWNameWords $name
         $basic = $null
@@ -282,7 +301,7 @@ function ConvertTo-CWSettings {
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Version = (ConvertTo-CWSettingsVersion $list[$i] $basic $where); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
+        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Version = (ConvertTo-CWSettingsVersion $list[$i] $basic $where); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys; Servers = (ConvertTo-CWSettingsServers $list[$i] $where $basic.Servers) })
     }
     $software = [Collections.Generic.List[object]]::new()
     $list = ConvertTo-CWSettingsList $Value['Software'] 'Software'
@@ -294,7 +313,7 @@ function ConvertTo-CWSettings {
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Version = $null; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
+        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Version = $null; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys; Servers = @() })
     }
     if ($products.Count + $software.Count -eq 0) { throw 'Products と Software が、どちらも空です。監視するものを、1つ以上書きます。' }
     $change = $Value['ScoreChange']
@@ -321,6 +340,7 @@ function ConvertTo-CWSettingsData {
         foreach ($item in $Settings.$part) {
             $entry = [ordered]@{ Name = $item.Name; Level = $item.Level; Except = @($item.Except) }
             if ($item.Version) { $entry['Version'] = $item.Version }
+            if (@($item.Servers).Count -gt 0) { $entry['Servers'] = @($item.Servers) }
             $items.Add($entry)
         }
         $data[$part] = $items.ToArray()

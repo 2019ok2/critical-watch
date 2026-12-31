@@ -10,6 +10,8 @@ param(
     [string]$DataDirectory = (Join-Path $PSScriptRoot 'records'),
     # 設定ファイル。既定は、クローンの中の config\settings.json（7.3）。
     [string]$SettingsPath = (Join-Path $PSScriptRoot 'config\settings.json'),
+    # サーバーの一覧のフォルダー。設定に Servers を書いた製品があるときだけ読む（7.4）。
+    [string]$ListDirectory = (Join-Path $PSScriptRoot 'output\サーバーの一覧'),
     # 渡すと、その取得元の調査と、判定だけを行う（8章）。
     [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = ''
 )
@@ -18,7 +20,7 @@ Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'src\Load.ps1')
 
 $folder = [IO.Path]::GetFullPath($DataDirectory)
-try { $result = Invoke-CWCollection -DataDirectory $folder -SettingsPath ([IO.Path]::GetFullPath($SettingsPath)) -Source $Source -SecretDirectory (Get-CWSecretFolder) -Echo }
+try { $result = Invoke-CWCollection -DataDirectory $folder -SettingsPath ([IO.Path]::GetFullPath($SettingsPath)) -ListDirectory ([IO.Path]::GetFullPath($ListDirectory)) -Source $Source -SecretDirectory (Get-CWSecretFolder) -Echo }
 catch {
     # 理由は、進行ログ（logs\<実行ID>.log）にも残っている（前の収集が動いていたときを除く）。
     [Console]::Error.WriteLine('収集を終えられませんでした: ' + $_.Exception.Message)
