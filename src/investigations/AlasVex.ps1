@@ -28,6 +28,7 @@ function Read-CWAlasVexEarlier {
 function Merge-CWAlasVexRows {
     # 前に影響ありだったパッケージの行を、今の文書に合わせる。影響なしと書かれていれば、影響なしの行にする。
     # 影響ありから消えて、影響なしとも書かれていないのは、修正版が出たとき。行を残し、修正版は ALAS の勧告から決める（7.1）。
+    # 残した行には Gone を付ける。同じパッケージの勧告の修正版が、すべてのサーバーに入れば、判定が、更新済みとして除く（7.4）。
     param([Parameter(Mandatory = $true)]$Read, [Parameter(Mandatory = $true)]$Earlier)
     $rows = [Collections.Generic.List[object]]::new()
     $named = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -35,6 +36,7 @@ function Merge-CWAlasVexRows {
     foreach ($row in (Get-CWItems $Earlier['Rows'])) {
         if (-not $named.Add([string]$row['Item'])) { continue }
         if ($Read.Clear -ccontains [string]$row['Item']) { $row = [ordered]@{ Name = $row['Name']; Item = $row['Item']; Scope = $null; Status = 'NotAffected' } }
+        else { $row = [ordered]@{ Name = $row['Name']; Item = $row['Item']; Scope = $row['Scope']; Status = $row['Status']; Fix = $row['Fix']; Gone = $true }; if (-not $row['Fix']) { $row.Remove('Fix') } }
         $rows.Add($row)
     }
     # 行がすべて消えた文書では、説明とスコアを読んでいない。前のものを使う。
