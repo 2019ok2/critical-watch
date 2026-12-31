@@ -61,11 +61,12 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealNvdScore.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealNvdScore.ps1`、`tests\Test-RealAlasVex.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealAlasVex.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealRds.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online
@@ -80,6 +81,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 `tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
 
 `tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。
+
+`tests\Test-RealAlasVex.ps1` は、実際の AWS から、Amazon Linux 2023 の CVE ごとの文書（約4万個、約1.5 GB）を、収集のコードで取り、テストが別に取って数えたものと比べます。約21分かかります。Amazon Linux 2023 を使うほかのテストは、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-alas-vex-*`）を写して使うので、先に動かしておきます。
 
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。約3分かかります。
 
@@ -187,6 +190,12 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - 一覧の時刻は、書き換えられない。古い一覧の動きは、実際に前に取った一覧と、進めた時計で確かめる。
 - WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
 
+Amazon Linux の VEX について測って分かったことは、次のとおりです（15章の実験 AP）。
+
+- 小さな文書が多い取得元は、同時に取ると、何日にも分けずに済む。1つずつで約2時間のものが、同時に8つで約16分になった。「1回に n 個まで」と決める前に、測る。
+- 「前と同じ」だった回の記録には、観測（`Records`）が無い。前の全体を探すときは、`Records` があるかを見る。続けて動かす確かめだけでは、この間違いは出ない。1日後と2日後の時計でも動かす。
+- 勧告から CVE が外れただけでは、出来事にならない。前と後の一覧で、行きと帰りの出来事が同じになるとは限らない。
+
 ## 6. 取得元と、通知の範囲
 
 - 目的は、監視製品（RHEL 8、Amazon Linux 2023、MySQL と、設定に書いた、個別に入れたソフト）の、緊急の対応が要る脆弱性を、早く知らせること。製品を問わない通知は、しない。
@@ -196,7 +205,8 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - 修正版の有無（更新できる、修正待ち、予定なし、不明）は、文に書くだけで、知らせるかどうかには使わない（`docs/design.md` 5.1）。分からないものは「不明」とし、修正待ちに倒さない。
 - MySQL は、設定の `Version`（RDS の版）に関係する、サーバー本体と接続部品だけを知らせる（`docs/design.md` 7.1）。
 - Teams のカードの投稿は、300秒に25回まで。Webhook の 2xx は、投稿できたことを示さない。続けて送る間隔（13秒）を縮めない（`docs/design.md` 5.7）。
-- まだ作っていないもの: Amazon Linux の VEX、NVD のスコアを RHEL 8 と Amazon Linux 2023 に使うこと、更新済みかの判定。設計書には書いてある。
+- Amazon Linux 2023 の、修正版がまだ無い脆弱性は、AWS の CVE ごとの文書（VEX）から読む。直ったかは、VEX ではなく、ALAS の勧告で決める（`docs/design.md` 7.1）。
+- まだ作っていないもの: 更新済みかの判定。設計書には書いてある。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
 - 今できるのは、調査、判定、定期報告、Teams への送信、監視（Windows 通知と、収集の止まり）まで。画面は、まだ作っていない。タスクは、人が画面で登録する。
 - Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。

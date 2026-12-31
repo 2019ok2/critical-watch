@@ -87,9 +87,10 @@ Assert-NoUrl -Data $deadSecrets -Words @('invalid', 'NOTAREALSIGNATURE') -Messag
 Write-Output '確かめた: 秘密の保存と復号'
 
 # (1) 送り先に、つながらない。
-# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+# NVD のスコアと、Amazon Linux の VEX は、実際に取った調査の記録を使う（tests\RealCount.ps1）。
 $data = Join-Path $root 'data'
 Copy-TestNvd $data
+Copy-TestVex $data
 $first = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive
 $saved = Get-TestMessages $data
 Assert-CWTrue ($saved.Length -gt 0) '実際の取得元から、送るメッセージができた。'
@@ -146,6 +147,7 @@ $fourth = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -Se
 Assert-CWEqual 0 (Read-TestRun $fourth)['Teams']['Sent'] '受け取られたメッセージは、もう一度送らない。'
 $other = Join-Path $root 'data-live'
 Copy-TestNvd $other
+Copy-TestVex $other
 $late = Invoke-CWCollection -DataDirectory $other -SettingsPath $alSettings -SecretDirectory $liveSecrets -Echo -Fetch $script:testReceive
 Assert-CWEqual 0 $late.ExitCode '別のデータのフォルダーでも、最初の収集のメッセージが受け取られた。'
 

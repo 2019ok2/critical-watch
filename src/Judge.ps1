@@ -141,7 +141,7 @@ function Get-CWVerdict {
 
 function Get-CWScope {
     # 設定の監視製品を、判定の範囲にする。製品ごとに、見てよい取得元（See）を持つ。基本の製品は
-    # その製品の取得元と NVD のスコア、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
+    # その製品の取得元（Amazon Linux 2023 は、ALAS と VEX の2つ）と NVD のスコア、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
     # 返すもの: @{ Targets = @{ Name; Key; Kind; Source; Level; ExceptKeys; Installed; See; Versions } の一覧; Kev = KEV を見るか; Urgent = すぐに知らせるスコアの下限 }。
     # Versions は、設定に書いた版（MySQL だけ。ほかは空）。
     # Lists は、絞り込みに使うサーバーの一覧（7.4。製品 -> @{ Servers; Names }）。Installed は、入っている名前の表の一覧。
@@ -156,6 +156,7 @@ function Get-CWScope {
             if ([string]$target.Kind -ceq 'Product') { $own = [string]$target.Source }
             $see = [string[]]@($own, 'CISAKEV')
             if ([string]$target.Kind -ceq 'Product') { $see = [string[]]@($own, 'NVDScore', 'CISAKEV') }
+            if ($own -ceq 'AmazonLinux2023') { $see = [string[]]@($own, 'AmazonLinuxVEX', 'NVDScore', 'CISAKEV') }
             $installed = @()
             if (Test-CWKey $Lists ([string]$target.Name)) { $installed = @(New-CWInstalledIndex -Names ([string[]](Get-CWItems $Lists[[string]$target.Name]['Names']))) }
             $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; See = $see; Versions = (Get-CWTargetVersions $target) })
@@ -170,7 +171,7 @@ function Get-CWTargetCover {
     # 取れていれば。
     param([Parameter(Mandatory = $true)]$Target, [AllowNull()]$Completed, [AllowNull()]$Since)
     $cover = [Collections.Generic.List[string]]::new()
-    if ([string]$Target.Kind -ceq 'Product') { if (Test-CWKey $Completed ([string]$Target.Source)) { $cover.Add([string]$Target.Source) }; if (Test-CWKey $Completed 'NVDScore') { $cover.Add('NVDScore') } }
+    if ([string]$Target.Kind -ceq 'Product') { if (Test-CWKey $Completed ([string]$Target.Source)) { $cover.Add([string]$Target.Source) }; if ([string]$Target.Source -ceq 'AmazonLinux2023' -and (Test-CWKey $Completed 'AmazonLinuxVEX')) { $cover.Add('AmazonLinuxVEX') }; if (Test-CWKey $Completed 'NVDScore') { $cover.Add('NVDScore') } }
     elseif (Test-CWKey $Since ([string]$Target.Key)) { $cover.Add('NVD') }
     if (Test-CWKey $Completed 'CISAKEV') { $cover.Add('CISAKEV') }
     return , $cover.ToArray()
@@ -325,7 +326,7 @@ function Get-CWRecordJudgment {
             if (-not (Test-CWKey $Sources $source)) { continue }
             $entry = $Sources[$source]
             $content = $entry['Content']
-            $own = $source -ceq [string]$target.Source
+            $own = @('NVDScore', 'CISAKEV') -cnotcontains $source
             # NVD が CVE を取り下げた: NVD 自身の根拠は数えない。ほかの取得元の根拠は数える（5.3）。
             if ($content['Rejected'] -eq $true) { continue }
             if ([string]$target.Kind -ceq 'Software') {
@@ -385,7 +386,8 @@ function Get-CWRecordJudgment {
                 $values = Get-CWItems $content['Scores']
                 # NVD のスコアを加える。Amazon Linux 2023 では、勧告の記録だけに加える（5.1）。
                 if ($target.See -ccontains 'NVDScore' -and (Test-CWKey $Sources 'NVDScore') -and ($source -cne 'AmazonLinux2023' -or $Key.StartsWith('ALAS', [StringComparison]::Ordinal))) { $values += Get-CWItems $Sources['NVDScore']['Content']['Scores'] }
-                $scores = Get-CWCountedScores $values
+                # 修正版のまだ無いパッケージ（VEX）と、直ったパッケージ（ALAS）が混ざる CVE では、両方の記載を合わせる。
+                $scores = Get-CWCountedScores ($values + $scores)
                 if (Test-CWKey $content 'Mitigation') { $mitigation = [string]$content['Mitigation'] }
             }
         }
@@ -539,7 +541,7 @@ function Merge-CWObservations {
             foreach ($key in $read.Records.Keys) {
                 if ($candidates.Contains([string]$key)) { continue }
                 if (Test-CWMayBeKept $read.Records[$key] $Score) { [void]$candidates.Add([string]$key); continue }
-                if ($null -eq $NvdScores -or @('RedHat', 'OracleMySQL', 'AmazonLinux2023') -cnotcontains $source) { continue }
+                if ($null -eq $NvdScores -or @('RedHat', 'OracleMySQL', 'AmazonLinux2023', 'AmazonLinuxVEX') -cnotcontains $source) { continue }
                 if ($source -ceq 'AmazonLinux2023' -and -not ([string]$key).StartsWith('ALAS', [StringComparison]::Ordinal)) { continue }
                 $value = Get-CWNvdScore -NvdScores $NvdScores -Key ([string]$key) -Content $read.Records[$key]
                 if ($null -ne $value -and $value['Score'] -ge $Score) { [void]$candidates.Add([string]$key) }
@@ -927,7 +929,7 @@ function Invoke-CWJudge {
     foreach ($source in $script:CWSourceOrder) { if ((Test-CWKey $Completed $source) -and -not (Test-CWKey $Previous.Completed $source)) { $startedSources.Add($source) } }
     # 範囲が広がった回だけ、監視の開始を知らせる。どの取得元も最後まで取れていない間は、まだ何も
     # 監視していない（5.5）。
-    $starts = $startedProducts.Count -gt 0 -or $removedExcepts.Count -gt 0 -or $widenedProducts.Count -gt 0 -or $changedVersions.Count -gt 0 -or $grownLists.Count -gt 0 -or $null -ne $lowered -or ($startedSources -ccontains 'CISAKEV' -and $scopeNew.Targets.Count -gt 0) -or $startedSources -ccontains 'NVDScore'
+    $starts = $startedProducts.Count -gt 0 -or $removedExcepts.Count -gt 0 -or $widenedProducts.Count -gt 0 -or $changedVersions.Count -gt 0 -or $grownLists.Count -gt 0 -or $null -ne $lowered -or ($startedSources -ccontains 'CISAKEV' -and $scopeNew.Targets.Count -gt 0) -or $startedSources -ccontains 'NVDScore' -or $startedSources -ccontains 'AmazonLinuxVEX'
     # 設定から外した製品、加えた Except、狭めた通知の範囲、サーバーの一覧で、通知の対象でなくなった記録を数える（5.5）。
     $scopeWas = $null
     if ($null -ne $Previous.Settings -and (Get-CWSettingsText $Previous.Settings) -cne (Get-CWSettingsText $Settings)) { $scopeWas = Get-CWScope $Previous.Settings $Previous.Lists }

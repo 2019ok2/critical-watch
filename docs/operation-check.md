@@ -46,7 +46,7 @@
 powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 ```
 
-最初の回は、NVD のすべてのスコアを取るので、開発用の PC で約20分かかりました。個別に入れたソフト（`Software`）を書くと、さらに約20分かかります。2回目からは、数分です。
+最初の回は、NVD のすべてのスコアと、Amazon Linux 2023 の CVE ごとの文書（約4万個）を取るので、約40分かかる見込みです。個別に入れたソフト（`Software`）を書くと、さらに約20分かかります。2回目からは、数分です。
 
 チャネルに、次の2種類が届けば進みます。
 
@@ -97,6 +97,8 @@ foreach ($pair in @(@('RHEL 8', 'RedHat', 'RHEL8'), @('Amazon Linux 2023', 'Amaz
     $absent[$pair[1]] = @()
     if ($servers[$pair[0]] -and $file) { $absent[$pair[1]] = @(Import-Csv $file.FullName -Encoding UTF8 | Where-Object 区分 -eq '入っていない' | ForEach-Object 名前) }
 }
+# 修正版のまだ無いものは、別の取得元の記録にある
+$absent['AmazonLinuxVEX'] = $absent['AmazonLinux2023']
 # 取得元ごとに、いちばん新しい全件の記録を読む（前と同じだった回の記録は小さいので、飛ばす）
 $read = Get-ChildItem .\records\sites -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.json | Where-Object Length -gt 100KB | Select-Object -Last 1 } |
     ForEach-Object { [pscustomobject]@{ 取得元 = $_.Directory.Name; 中身 = Get-Content $_.FullName -Raw -Encoding UTF8 } }

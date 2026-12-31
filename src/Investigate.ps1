@@ -10,12 +10,13 @@
 # Context: @{ DataDirectory; Collection = 収集の実行ID; Fetch; Clock; Wait; Zone; Echo; Log; LastId }。
 #   Fetch は、要求 @{ Url; LimitSeconds; KeepGzip; Packed; IfModifiedSince; IfNoneMatch } を受け取り、
 #   応答 @{ Status; Text か Bytes; LastModified; ETag } を返す（src/Http.ps1 の Invoke-CWHttpGet と同じ）。
+#   @{ Urls } を渡すと、すべての文書を同時に取り、@{ Items; Stopped } を返す（同じく Invoke-CWHttpGetMany）。
 #   LastId は、この収集の中で最後に作った実行ID。新しい実行ID は、必ずそれより後にする（7.2）。
 # src/Store.ps1、src/Judge.ps1（辞書と一覧の読み方）、src/Messages.ps1（時刻の出し方）が要る。
 
 $script:CWSiteResults = @('Complete', 'Same', 'Partial', 'Failed', 'Unused')
 # 進行ログに出す、調査の名前（8章）。
-$script:CWSiteLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
+$script:CWSiteLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'Amazon Linux の VEX'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
 $script:CWTimeTextFormat = 'yyyy-MM-ddTHH:mm:ss.fffZ'
 $script:CWInvestigateInvariant = [Globalization.CultureInfo]::InvariantCulture
 
@@ -160,8 +161,8 @@ function Get-CWSiteDigest {
     # 読んだ観測（観測、読めない記録、影響なしだけの CVE の ID）の内容を見分ける値（SHA-256）。
     # 保存するのと同じ形の JSON から作る。Records は、キーの順に並べたものを渡す。行の並びや
     # 書き方が変われば、違う値になる。同じと言い切れないときは、書く側に倒す（7.1）。
-    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records, [AllowEmptyCollection()][object[]]$Unread = @(), [AllowEmptyCollection()][string[]]$Cleared = @())
-    $text = ConvertTo-CWJson ([ordered]@{ Records = $Records; Unread = $Unread; Cleared = $Cleared })
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records, [AllowEmptyCollection()][object[]]$Unread = @(), [AllowEmptyCollection()][string[]]$Cleared = @(), [string]$Mark = '')
+    $text = (ConvertTo-CWJson ([ordered]@{ Records = $Records; Unread = $Unread; Cleared = $Cleared })) + $Mark
     $sha = [Security.Cryptography.SHA256]::Create()
     try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text)))).Replace('-', '').ToLowerInvariant() }
     finally { $sha.Dispose() }
@@ -219,12 +220,13 @@ function New-CWSiteRecord {
 }
 
 function Invoke-CWListInvestigation {
-    # 一覧やファイルのすべてを読む取得元（CISA KEV、ALAS、Oracle の MySQL、RDS の修正版、Red Hat）の、1回の調査。
+    # 一覧やファイルのすべてを読む取得元（CISA KEV、ALAS、Amazon Linux の VEX、Oracle の MySQL、RDS の修正版、Red Hat）の、1回の調査。
     # Read は、その取得元の取り方。Context、Plan（Get-CWSitePlan）、Previous（前の記録）を受け取り、
     # 次のどちらかを返す。失敗は、例外で知らせる。
     #   @{ Same = $true; Tail }  取得元が、前に受け取ったときから変わっていないと答えた
     #   @{ Records; Unread; Cleared; Responses; Extra; Summary; What; Tail }  受け取って読んだ
-    # Cleared は Red Hat だけ。Extra は、記録に加える項目（Red Hat の Updated と Total）。Summary は、
+    # 途中まで読めたものを、次の調査のために残すときは、例外の Data['CWKeep'] に、記録に加える項目を入れる（VEX）。
+    # Cleared は Red Hat だけ。Extra は、記録に加える項目（Red Hat の Updated と Total、VEX の Read）。Summary は、
     # 進行ログに出す文（無ければ件数）。What は、前と同じだったときに出す、内容の呼び名。Tail は、
     # 変わっていなかったときに添える文（Red Hat のファイルの時点）。
     param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)][scriptblock]$Read)
@@ -250,7 +252,10 @@ function Invoke-CWListInvestigation {
             $unread = Get-CWItems $result['Unread']
             $cleared = [string[]](Get-CWItems $result['Cleared'])
             [Array]::Sort($cleared, [StringComparer]::Ordinal)
-            $digest = Get-CWSiteDigest -Records $records -Unread $unread -Cleared $cleared
+            # VEX では、観測が同じでも、読んだ文書の時刻が変われば書く。次の調査が、同じ文書をまた取らないように。
+            $mark = ''
+            if ($Source -ceq 'AmazonLinuxVEX') { $mark = [string]$result['Extra']['Read'] }
+            $digest = Get-CWSiteDigest -Records $records -Unread $unread -Cleared $cleared -Mark $mark
             $record['Digest'] = $digest
             $record['Received'] = $id
             $record['Responses'] = Get-CWItems $result['Responses']
@@ -283,6 +288,8 @@ function Invoke-CWListInvestigation {
         $failed = New-CWSiteRecord -Context $Context -Source $Source -Id $id -Started $started
         $failed['Result'] = 'Failed'
         $failed['Failure'] = $_.Exception.Message
+        $keep = $_.Exception.GetBaseException().Data['CWKeep']
+        if ($null -ne $keep) { foreach ($name in $keep.Keys) { $failed[[string]$name] = $keep[$name] } }
         $record = $failed
         $line = '取得できず。' + $_.Exception.Message
     }

@@ -565,15 +565,16 @@ function Invoke-CWCollection {
     # ListDirectory: サーバーの一覧のフォルダー（7.4）。設定に Servers を書いた製品があるときだけ読む。
     # SecretDirectory: 秘密のフォルダー（4.7）。渡したときだけ、Teams に送る。
     # Fetch: 要求（@{ Url; LimitSeconds; KeepGzip; Packed; IfModifiedSince; IfNoneMatch }）を受け取り、
-    # 応答を返す。Clock: 今の時刻（UTC）を返す。Wait: 秒数を受け取って待つ。
+    # 応答を返す（@{ Urls } なら、すべての文書。src/Investigate.ps1）。Clock: 今の時刻（UTC）を返す。Wait: 秒数を受け取って待つ。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
         [string]$SettingsPath = $script:CWSettingsPath,
-        [ValidateSet('', 'NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = '',
+        [ValidateSet('', 'NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = '',
         [string]$ListDirectory = $script:CWListDirectory,
         [string]$SecretDirectory = '',
         [scriptblock]$Fetch = {
             param($Request)
+            if ($null -ne $Request['Urls']) { return Invoke-CWHttpGetMany -Urls $Request['Urls'] }
             $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
             if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
             if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
@@ -653,6 +654,7 @@ function Invoke-CWCollection {
                 elseif ($name -ceq 'NVDScore') { $step = Invoke-CWNvdScoreInvestigation -Context $context }
                 elseif ($name -ceq 'CISAKEV') { $step = Invoke-CWCisaKevInvestigation -Context $context }
                 elseif ($name -ceq 'AmazonLinux2023') { $step = Invoke-CWAlasInvestigation -Context $context }
+                elseif ($name -ceq 'AmazonLinuxVEX') { $step = Invoke-CWAlasVexInvestigation -Context $context }
                 elseif ($name -ceq 'OracleMySQL') { $step = Invoke-CWOracleMySqlInvestigation -Context $context }
                 elseif ($name -ceq 'RdsMySQL') { $step = Invoke-CWRdsMySqlInvestigation -Context $context }
                 else { $step = Invoke-CWRedHatInvestigation -Context $context }

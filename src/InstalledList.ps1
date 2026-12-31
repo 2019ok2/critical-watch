@@ -7,8 +7,8 @@
 $script:CWListDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'output\サーバーの一覧'
 # 監視できる OS。Release は、その OS に必ず入っている、OS の版を示すパッケージ。
 $script:CWListSystems = @(
-    [ordered]@{ Product = 'RHEL 8'; Prefix = 'RHEL8'; Release = 'redhat-release'; Version = '^8\.'; Label = 'Red Hat' }
-    [ordered]@{ Product = 'Amazon Linux 2023'; Prefix = 'AmazonLinux2023'; Release = 'system-release'; Version = '^2023\.'; Label = 'ALAS' }
+    [ordered]@{ Product = 'RHEL 8'; Prefix = 'RHEL8'; Release = 'redhat-release'; Version = '^8\.' }
+    [ordered]@{ Product = 'Amazon Linux 2023'; Prefix = 'AmazonLinux2023'; Release = 'system-release'; Version = '^2023\.' }
 )
 # 1行の欄の数（7.4 のコマンド）。
 $script:CWListFields = 6

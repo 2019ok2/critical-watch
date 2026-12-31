@@ -14,7 +14,8 @@
 #   (6) ファイルが無い、途中で切れている、OS が違うときは、前の一覧で続け、理由を知らせる。すべて使えると、復旧を知らせる。
 #   (7) 定期報告に、一覧の時点が出る。出来事に、一覧に無いパッケージだけのものは無い。
 #   (8) 70日前の一覧でも、古いとは知らせず、絞り込みを続け、定期報告に一覧の時点を書く。
-# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+# NVD のスコアと、Amazon Linux の VEX は、tests\Test-RealNvdScore.ps1 と tests\Test-RealAlasVex.ps1 が取った
+# 調査の記録を使う（tests\RealCount.ps1）。
 #   動かし方: tests\Test-RealServers.ps1 -Online -Part Narrow（2つの部分を、同時に動かせる）
 param([switch]$Online, [ValidateSet('All', 'Narrow', 'Trouble')][string]$Part = 'All', [string]$ListFolder, [string]$OldAlas)
 $ErrorActionPreference = 'Stop'
@@ -38,6 +39,7 @@ $script:kept = @{}
 $script:past = @{}
 $fetch = {
     param($Request)
+    if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
     $quiet = Get-TestNvdResponse ([string]$Request['Url'])
     if ($null -ne $quiet) { return $quiet }
     $url = [string]$Request['Url']
@@ -55,6 +57,7 @@ function New-TestData([string]$Name) {
     $script:data = Join-Path $script:root 'data'
     $script:step = 0
     Copy-TestNvd $script:data
+    Copy-TestVex $script:data
     Read-TestNvd $script:data
     Write-Output ('記録の場所: ' + $script:root)
 }
@@ -94,7 +97,7 @@ function Get-TestState([AllowNull()]$Rhel, [AllowNull()]$Amazon) {
     # 今の調査の記録から、別に数えた結果。Rhel と Amazon は、入っている名前の表（$null なら絞らない）。
     $kev = Read-TestKev $script:kept['CISAKEV']['Text']
     $products = [ordered]@{
-        'RHEL 8' = (Read-TestRecords (Read-TestSite $script:data 'RedHat') $Rhel); 'Amazon Linux 2023' = (Read-TestRecords (Read-TestSite $script:data 'AmazonLinux2023') $Amazon)
+        'RHEL 8' = (Read-TestRecords (Read-TestSite $script:data 'RedHat') $Rhel); 'Amazon Linux 2023' = (Join-TestVex (Read-TestRecords (Read-TestSite $script:data 'AmazonLinux2023') $Amazon) $script:data $Amazon)
     }
     return @{ Told = (Get-TestExpected -Products $products -Kev $kev -Wide @('RHEL 8', 'Amazon Linux 2023')); Products = $products; Kev = $kev }
 }
@@ -166,13 +169,15 @@ if ($Part -ceq 'All' -or $Part -ceq 'Narrow') {
         if ($item['KevAdded']) { $level = 'Kev' }
         Assert-CWEqual $narrow.Told[[string]$item['Key']] $level ('(1) ' + $item.Key + ' の重さ。')
     }
-    foreach ($pair in @(@('RHEL 8', 'RedHat', $without.Rhel), @('Amazon Linux 2023', 'AmazonLinux2023', $without.Amazon))) {
+    foreach ($pair in @(@('RHEL 8', 'RedHat', $without.Rhel), @('Amazon Linux 2023', @('AmazonLinux2023', 'AmazonLinuxVEX'), $without.Amazon))) {
         $product = $pair[0]
         $index = New-CWInstalledIndex -Names ([string[]](Get-CWItems $record['Servers'][$product]['Names']))
         $counts = [ordered]@{ Installed = 0; Unsure = 0; Absent = 0 }
         $items = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        $records = (Read-TestSite $data $pair[1])['Records']
-        foreach ($key in $records.Keys) { foreach ($row in $records[$key]['Rows']) { if ($row['Item'] -and $row['Status'] -cne 'NotAffected') { [void]$items.Add([string]$row['Item']) } } }
+        foreach ($source in $pair[1]) {
+            $records = (Read-TestSite $data $source)['Records']
+            foreach ($key in $records.Keys) { foreach ($row in $records[$key]['Rows']) { if ($row['Item'] -and $row['Status'] -cne 'NotAffected') { [void]$items.Add([string]$row['Item']) } } }
+        }
         foreach ($item in $items) {
             $kind = Get-TestKind $pair[2] $item
             Assert-CWEqual $kind (Get-CWInstalledKind -Index $index -Item $item).Kind ('(1) ' + $product + ' の ' + $item + ' の分け方。')

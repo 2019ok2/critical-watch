@@ -50,6 +50,16 @@ function Copy-TestNvd([string]$Folder) {
     [IO.File]::Copy($found[0].FullName, (Join-Path $target $found[0].Name))
     $script:testQuiet = $true
 }
+
+function Copy-TestVex([string]$Folder) {
+    # tests\Test-RealAlasVex.ps1 が実際に取った、Amazon Linux の VEX の調査の記録を、記録のフォルダーに写す。約4万個の文書を、
+    # テストのたびに取り直さないため。その後に変わった文書は、収集が、実際の AWS から取る。
+    $found = @(Get-ChildItem -Path (Join-Path $script:CWTestRoot '*-real-alas-vex-*\data\sites\AmazonLinuxVEX\*.json') -File | Where-Object { $_.Length -gt 3MB } | Sort-Object Name -Descending)
+    Assert-CWTrue ($found.Count -gt 0) 'VEX の調査の記録がある（無ければ、tests\Test-RealAlasVex.ps1 -Online を先に動かす）。'
+    $target = Join-Path $Folder 'sites\AmazonLinuxVEX'
+    [void][IO.Directory]::CreateDirectory($target)
+    [IO.File]::Copy($found[0].FullName, (Join-Path $target $found[0].Name))
+}
 $script:testQuiet = $false
 $script:testEmpty = $null
 
@@ -66,6 +76,7 @@ function Get-TestNvdResponse([string]$Url) {
 $script:testReceive = {
     # 実際の通信の部品と同じ。NVD の API への要求だけは、Get-TestNvdResponse の応答を使う。
     param($Request)
+    if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
     $quiet = Get-TestNvdResponse ([string]$Request['Url'])
     if ($null -ne $quiet) { return $quiet }
     $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
@@ -175,7 +186,9 @@ function Read-TestAlas([string]$Text) {
         $id = $Matches[1]
         $cells = [regex]::Matches($row, '<td[^>]*>\s*(.*?)\s*</td>', [Text.RegularExpressions.RegexOptions]::Singleline)
         $package = [regex]::Replace($cells[4].Groups[1].Value, '<[^>]+>', '').Trim()
-        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$cells[3].Groups[1].Value] (Get-TestTop @() @([regex]::Matches($row, 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value }))); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) } }
+        # Mark = 深刻度と、載っている CVE。前の一覧と今の一覧で、勧告の中身が変わったかを比べる。
+        $cves = @([regex]::Matches($row, 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value })
+        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$cells[3].Groups[1].Value] (Get-TestTop @() $cves)); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) }; Mark = ($cells[3].Groups[1].Value + ' ' + ($cves -join ' ')) }
         foreach ($cve in [regex]::Matches($row, 'CVE-\d{4}-\d{4,}')) {
             if (-not $found.ContainsKey($cve.Value)) { $found[$cve.Value] = @{ Level = 'None'; Fix = 'Fixed'; Packages = [ordered]@{} } }
             $own = $found[$cve.Value].Packages
@@ -298,10 +311,12 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
         foreach ($rating in $entry['Ratings']) { $general = [Math]::Max($general, $script:ranks[[string]$rating['Level']]) }
         $rank = 0
         $words = [Collections.Generic.List[string]]::new()
+        $rest = [ordered]@{}
         foreach ($row in $entry['Rows']) {
             if ($row['Status'] -ceq 'NotAffected') { continue }
             if ($null -ne $Installed -and $row['Item'] -and (Get-TestKind $Installed ([string]$row['Item'])) -ceq 'Absent') { continue }
             $words.Add([string]$row['Fix'])
+            if ($Record['Source'] -ceq 'AmazonLinuxVEX') { $rest[[string]$row['Item']] = [string]$row['Fix'] }
             $own = $general
             if ($row.ContainsKey('Level') -and $row['Level']) { $own = $script:ranks[[string]$row['Level']] }
             $rank = [Math]::Max($rank, $own)
@@ -313,9 +328,25 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
         $top = Get-TestTop $entry['Scores'] $keys
         $fix = 'NoPlan'
         foreach ($word in @('Pending', 'Fixed')) { if ($words -ccontains $word) { $fix = $word } }
-        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{} }
+        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{}; Rest = $rest }
     }
     return $found
+}
+
+function Join-TestVex($Found, [string]$Folder, [AllowNull()]$Installed) {
+    # Amazon Linux 2023 の、修正版の出た CVE（Found。Read-TestAlas か Read-TestRecords の結果）に、まだ無い CVE（VEX の調査の
+    # 記録）を合わせる（5.1）。一部のパッケージだけ直った CVE は、「更新できる」で、直っていないパッケージを Rest に持つ。
+    # VEX の応答の読み取りは、tests\Test-RealAlasVex.ps1 が確かめる。
+    $open = Read-TestRecords (Read-TestSite $Folder 'AmazonLinuxVEX') $Installed
+    foreach ($key in $open.Keys) {
+        if ($Found.ContainsKey($key)) {
+            foreach ($package in $Found[$key].Packages.Keys) { $open[$key].Rest.Remove($package) }
+            $open[$key].Packages = $Found[$key].Packages
+            $open[$key].Fix = 'Fixed'
+        }
+        $Found[$key] = $open[$key]
+    }
+    return $Found
 }
 
 function Get-TestExpected {

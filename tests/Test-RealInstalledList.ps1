@@ -136,6 +136,16 @@ function Read-TestCounts([string]$Source) {
         [Array]::Sort($paths, [StringComparer]::Ordinal)
         $latest[$name] = (Read-CWJsonFile -Path $paths[0]).Value['Records']
     }
+    if ($Source -ceq 'AmazonLinux2023') {
+        # 修正版のまだ無いパッケージ（VEX）の行とスコアを、同じ CVE に合わせる。
+        $open = (Read-TestSite $data 'AmazonLinuxVEX')['Records']
+        foreach ($key in $open.Keys) {
+            $rows = @($open[$key]['Rows'] | Where-Object { $_['Status'] -cne 'NotAffected' })
+            if ($rows.Count -eq 0) { continue }
+            if ($latest[$Source].ContainsKey($key)) { $rows = @($latest[$Source][$key]['Rows']) + $rows }
+            $latest[$Source][$key] = @{ Rows = $rows; Ratings = @(); Scores = $open[$key]['Scores']; Description = ''; Open = $true }
+        }
+    }
     $counts = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($key in $latest[$Source].Keys) {
         $record = $latest[$Source][$key]
@@ -148,9 +158,9 @@ function Read-TestCounts([string]$Source) {
             [void]$items.Add([string]$row['Item'])
             if ($row.ContainsKey('Level') -and $row['Level']) { $rank = [Math]::Max($rank, $ranks[[string]$row['Level']]) } else { $rank = [Math]::Max($rank, $general) }
         }
-        # いちばん高いスコア。Amazon Linux 2023 では、NVD のスコアは、勧告にだけ加える（5.1）。
+        # いちばん高いスコア。Amazon Linux 2023 では、NVD のスコアは、勧告と、修正版のまだ無い CVE に加える（5.1）。
         $keys = @([string]$key)
-        if ($Source -ceq 'AmazonLinux2023') { $keys = @(); if ($key -like 'ALAS*') { $keys = @([regex]::Matches([string]$record['Description'], 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value }) } }
+        if ($Source -ceq 'AmazonLinux2023' -and -not $record.ContainsKey('Open')) { $keys = @(); if ($key -like 'ALAS*') { $keys = @([regex]::Matches([string]$record['Description'], 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value }) } }
         $top = Get-TestTop $record['Scores'] $keys
         $exploited = $latest['CISAKEV'].ContainsKey($key) -and [bool]$latest['CISAKEV'][$key]['KevAdded']
         # 評価が Important 以上か、スコアが 7.0 以上（評価に関係なく）か、KEV。
@@ -235,8 +245,9 @@ Write-CWNewFile -Path $settingsPath -Text (ConvertTo-CWJson ([ordered]@{
             Products = @([ordered]@{ Name = 'RHEL 8'; Except = @() }, [ordered]@{ Name = 'Amazon Linux 2023'; Except = @() }); Software = @()
             ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
         }))
-# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+# NVD のスコアと、Amazon Linux の VEX は、実際に取った調査の記録を使う（tests\RealCount.ps1）。
 Copy-TestNvd $data
+Copy-TestVex $data
 Read-TestNvd $data
 $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $script:testReceive -Echo
 Assert-CWEqual 0 $result.ExitCode '実際の取得元からの収集が、成功した。'

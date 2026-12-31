@@ -17,7 +17,8 @@
 # 部品で受け取って控えるだけで、変えない。MySQL は、調査の記録から数える（Oracle の応答の読み取りは、
 # tests\Test-RealOracle.ps1 が確かめる）。
 #   動かし方: tests\Test-RealLevel.ps1 -Online（前の応答を渡さなければ、(5) は省く）
-# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+# NVD のスコアと、Amazon Linux の VEX は、tests\Test-RealNvdScore.ps1 と tests\Test-RealAlasVex.ps1 が取った
+# 調査の記録を使う（tests\RealCount.ps1）。
 param([switch]$Online, [ValidateSet('All', 'Level', 'Change')][string]$Part = 'All', [string]$OldRedHat, [string]$OldAlas)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
@@ -38,6 +39,7 @@ $script:kept = @{}
 $script:useOld = $false
 $fetch = {
     param($Request)
+    if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
     $quiet = Get-TestNvdResponse ([string]$Request['Url'])
     if ($null -ne $quiet) { return $quiet }
     if ($script:useOld) {
@@ -113,11 +115,12 @@ if ($Part -cne 'Change') {
     $data = Join-Path $root 'data'
     Write-Output ('範囲を「重大だけ」にして、実際の取得元から収集する（記録の場所: ' + $root + '）')
     Copy-TestNvd $data
+    Copy-TestVex $data
     Read-TestNvd $data
     $names = @('RHEL 8', 'Amazon Linux 2023', 'MySQL')
     $record = Invoke-TestCollection (New-TestSettings 'critical' ([ordered]@{ 'RHEL 8' = 'Critical'; 'Amazon Linux 2023' = 'Critical'; 'MySQL' = 'Critical' }))
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $products = [ordered]@{ 'RHEL 8' = (Read-TestRedHat $script:kept['RedHat']); 'Amazon Linux 2023' = (Read-TestAlas $script:kept['AmazonLinux2023']); 'MySQL' = (Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:kept['RdsMySQL'])) }
+    $products = [ordered]@{ 'RHEL 8' = (Read-TestRedHat $script:kept['RedHat']); 'Amazon Linux 2023' = (Join-TestVex (Read-TestAlas $script:kept['AmazonLinux2023']) $data); 'MySQL' = (Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:kept['RdsMySQL'])) }
     $kev = Read-TestKev $script:kept['CISAKEV']
     Write-Output ('テストが自分で数えるのにかかった時間: ' + [int]$watch.Elapsed.TotalSeconds + ' 秒')
     $narrow = Get-TestExpected -Products $products -Kev $kev
@@ -166,7 +169,7 @@ if ($Part -cne 'Change') {
 
     $levels = [ordered]@{ 'RHEL 8' = 'Important'; 'Amazon Linux 2023' = 'Important'; 'MySQL' = 'Important' }
     $script:testUrgent = 6.5
-    $low = Get-TestExpected -Kev $kev -Wide $names -Products ([ordered]@{ 'RHEL 8' = (Read-TestRedHat $script:kept['RedHat']); 'Amazon Linux 2023' = (Read-TestAlas $script:kept['AmazonLinux2023']); 'MySQL' = (Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:kept['RdsMySQL'])) })
+    $low = Get-TestExpected -Kev $kev -Wide $names -Products ([ordered]@{ 'RHEL 8' = (Read-TestRedHat $script:kept['RedHat']); 'Amazon Linux 2023' = (Join-TestVex (Read-TestAlas $script:kept['AmazonLinux2023']) $data); 'MySQL' = (Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:kept['RdsMySQL'])) })
     $script:testUrgent = 9.0
     $record = Invoke-TestCollection (New-TestSettings 'low' $levels 6.5)
     $risen = @($low.Keys | Where-Object { $low[$_] -cne 'Important' -and (-not $wide.ContainsKey($_) -or $wide[$_] -ceq 'Important') })
@@ -182,6 +185,7 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     $root = New-CWTestFolder 'real-change'
     $data = Join-Path $root 'data'
     Copy-TestNvd $data
+    Copy-TestVex $data
     Read-TestNvd $data
     $OldRedHat = [IO.Path]::GetFullPath($OldRedHat)
     $OldAlas = [IO.Path]::GetFullPath($OldAlas)
@@ -196,6 +200,7 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     $old = [ordered]@{}
     $listed = Read-TestRdsPage $script:kept['RdsMySQL']
     foreach ($name in $sources.Keys) { $site = Read-TestSite $data $sources[$name]; if ($name -ceq 'MySQL') { $old[$name] = Read-TestMySql $site $listed } else { $old[$name] = Read-TestRecords $site } }
+    $old['Amazon Linux 2023'] = Join-TestVex $old['Amazon Linux 2023'] $data
     $oldKev = [Collections.Generic.HashSet[string]]::new([string[]]@((Read-TestSite $data 'CISAKEV')['Records'].Keys), [StringComparer]::Ordinal)
     $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $fetch -Echo
     $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
@@ -206,6 +211,7 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     foreach ($name in $sources.Keys) {
         $site = Read-TestSite $data $sources[$name]
         if ($name -ceq 'MySQL') { $new[$name] = Read-TestMySql $site $listed } else { $new[$name] = Read-TestRecords $site }
+        if ($name -ceq 'Amazon Linux 2023') { $new[$name] = Join-TestVex $new[$name] $data }
         $cleared = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
         if (Test-CWKey $site 'Cleared') { foreach ($key in $site['Cleared']) { [void]$cleared.Add([string]$key) } }
         foreach ($key in $old[$name].Keys) { if (-not $new[$name].ContainsKey($key) -and -not (Test-CWKey $site['Records'] $key) -and -not $cleared.Contains($key)) { $new[$name][$key] = $old[$name][$key] } }

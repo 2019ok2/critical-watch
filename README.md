@@ -31,7 +31,8 @@
 |---|---|
 | 設定、取得元ごとの調査、判定、記録の保存 | 作った |
 | 重大、悪用を確認済み、重要の通知と、製品ごとの範囲の切り替え | 作った。実際の取得元のデータで、テストが別に数えたものと、すべて同じことを確かめた |
-| 更新できるかを、知らせに書くこと（RHEL 8 と MySQL） | 作った。実際の取得元のデータで確かめた。Amazon Linux 2023 は、修正版の出た勧告だけを知らせる |
+| 更新できるかを、知らせに書くこと | 作った。実際の取得元のデータで確かめた |
+| Amazon Linux 2023 の、修正版がまだ無い脆弱性（AWS の CVE ごとの文書） | 作った。実際の AWS から約4万個のすべてを取り、別に数えたものと同じことを確かめた。修正版が後から出て「更新できる」に変わる場面は、まだ起きていないので、確かめていない |
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
 | Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
 | サーバーに入っているパッケージの一覧と、入っているパッケージだけを知らせること（設定の `Servers`） | 作った。公開コンテナーから取った本物の一覧と、実際の取得元のデータで確かめた。運用中のサーバーでは、まだ動かしていない |
@@ -44,7 +45,6 @@
 
 | もの | 無いときの影響 |
 |---|---|
-| Amazon Linux 2023 の、修正版がまだ無い脆弱性（AWS の VEX の文書） | 修正版が出るまで、悪用されていても知らせない。設計は、`docs/design.md` の7.1 にある |
 | 更新済みかの判定 | 更新し終えたサーバーの脆弱性も、知らせに入る。人が、サーバーの版と比べる |
 | 画面（`Open-CriticalWatch.ps1`） | 根拠のすべては、判定の記録のファイルを開いて見る |
 | 確認の記録（未確認、確認中、確認済みとメモ） | 誰が何を確認したかを、このシステムには残せない。画面と一緒に作る |
@@ -147,7 +147,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 - Teams には、送り先を最初に保存した後の結果だけを、古い順に送ります。1通につき3回試し、送れなければ、次の収集で続きから送ります。続けて送るときは、Teams の制限に合わせて、13秒空けます。
 - 最初の回は、その時点で当たるものを「監視の開始」にまとめます。すぐに知らせるものは、すべての名前を、パッケージごとに載せます。1通に収まらなければ、何通かに分けます。同じ内容の一覧（CSV）を、`records\lists\` に作ります。Excel で開いて、並べ替えられます。2回目からは、変わったものだけを出来事にします。
 - 取得元が前から変わっていなければ、本文を受け取りません。NVD は、前の続きだけを取ります。
-- 最初の回は、NVD のすべてのスコア（約260 MB）を取るので、約20分かかります（開発用の PC）。そのうち、NVD が約11分です。2回目からは、変わった分だけを、約2時間おきに取ります。90日ごとに、すべて取り直します。
+- 最初の回は、NVD のすべてのスコア（約260 MB）と、Amazon Linux 2023 の CVE ごとの文書（約4万個、約1.5 GB）を取るので、約40分かかる見込みです（開発用の PC）。そのうち、NVD が約11分、Amazon Linux の文書が約16分です。その間に来た次の予定の収集は、始まらずに終わります。2回目からは、変わった分だけです。NVD は、約2時間おきに取り、90日ごとに、すべて取り直します。
 - 個別に入れたソフトがあると、最初の回は、NVD の過去120日分も取ります。開発用の PC で、判定まで含めて約26分かかりました。ソフトの名前を加えた回と、ソフトの `Except` から名前を外した回も、同じです。
 - 記録は `records\` に保存します（`lists` は監視の開始の一覧、`sites` は調査、`judgements` は判定とメッセージ、`teams` は Teams に受け取られたメッセージ、`runs` は収集、`logs` は進行ログ）。Git の管理には入りません。別の場所を使うときは、`-DataDirectory <フォルダー>` を渡します。
 - 終了コードは、0 が成功、2 が運用の問題あり（取得元の失敗、読めない記録、設定の問題、Teams に送れなかったなど）、1 が記録を読めないか保存できないときです。
@@ -336,6 +336,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\investigations\NvdScore.ps1` | NVD のスコアの調査。初めの回は年ごとのファイル、2回目からは変更分 |
 | `src\investigations\CisaKev.ps1` | CISA KEV の調査 |
 | `src\investigations\Alas.ps1` | Amazon Linux 2023 の調査 |
+| `src\investigations\AlasVex.ps1` | Amazon Linux 2023 の、修正版がまだ無い脆弱性の調査 |
 | `src\investigations\OracleMySql.ps1` | Oracle の MySQL の調査 |
 | `src\investigations\RdsMySql.ps1` | RDS の修正版の調査。MySQL の修正版の有無に使い、知らせにも添える |
 | `src\investigations\RedHat.ps1` | Red Hat の調査 |
@@ -343,6 +344,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\sources\NvdScores.ps1` | NVD の応答から、CVE ごとの、いちばん高いスコアだけを読む |
 | `src\sources\CisaKev.ps1` | CISA KEV のカタログの URL と読み取り |
 | `src\sources\Alas.ps1` | Amazon Linux 2023 の勧告の一覧の URL と読み取り |
+| `src\sources\AlasVex.ps1` | Amazon Linux 2023 の CVE ごとの文書（VEX）の URL と読み取り |
 | `src\sources\OracleRss.ps1` | Oracle の RSS の URL と読み取り |
 | `src\sources\OracleCsaf.ps1` | Oracle の文書（CSAF）の読み取り。MySQL の製品だけを読む |
 | `src\sources\RdsMySql.ps1` | AWS の RDS のページの URL と、版ごとの直した CVE の読み取り |
@@ -354,6 +356,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 |---|---|
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealNvdScore.ps1` | 実際の NVD からスコアを取って、別に読んだものと比べる。取った記録を、ほかのテストが使うので、先に動かす。`-Online` を付けたときだけ動く |
+| `tests\Test-RealAlasVex.ps1` | 実際の AWS から、Amazon Linux 2023 の未修正の一覧（CVE ごとの文書の約4万個）を取って、別に数えたものと比べる。取った記録を、ほかのテストが使うので、先に動かす。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealRds.ps1` | 実際の AWS のページから取って、版ごとの CVE が、テストが別に数えたものと同じこと、知らせに載ること、取得できなくても MySQL の判定が進むことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealCisaKev.ps1` | 実際の CISA KEV を公式サイトから取って、記録が一覧とすべて同じことと、ソフトの名前（`Log4j`）が、一覧の表記（Log4j2）に当たることを確かめる。`-Online` を付けたときだけ動く |

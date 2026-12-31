@@ -31,8 +31,9 @@ $tokyo = [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time')
 $root = New-CWTestFolder 'monitor'
 $data = Join-Path $root 'records'
 $settingsPath = Join-Path $root 'settings.json'
-# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+# NVD のスコアと、Amazon Linux の VEX は、実際に取った調査の記録を使う（tests\RealCount.ps1）。
 Copy-TestNvd $data
+Copy-TestVex $data
 # 設定は、見本（config\settings.sample.json）と同じ形。通知の範囲は、重大だけにする。
 $scoreChange = '"ScoreChange":{"Notify":true,"Direction":"Both","MinimumDifference":0.1,"NotifyNewScorer":true}'
 $products = '{"Products":[{"Name":"Amazon Linux 2023","Level":"Critical","Except":[]}],'

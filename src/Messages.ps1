@@ -26,9 +26,9 @@ $script:CWFixLabels = @{ Fixed = '更新できる'; Pending = '修正待ち'; No
 $script:CWNoMitigation = [regex]::new('^(Mitigation for this issue is either not available|Mitigation is either unavailable|No mitigation is (currently )?available|Currently,? no mitigation is available|Red Hat is not aware of a (practical temporary workaround|mitigation for this flaw other than updating)|Red Hat has investigated whether a possible mitigation exists for this issue, and has not been able)', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWRowStatusLabels = @{ Affected = '影響あり'; NotAffected = '影響なし'; UnderInvestigation = '調査中' }
 $script:CWShownInvariant = [Globalization.CultureInfo]::InvariantCulture
-$script:CWSourceLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV' }
+$script:CWSourceLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'AWS の未修正の一覧'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV' }
 # リンクの並び（5.8）: 監視製品の取得元を先に、CISA KEV を最後に。
-$script:CWLinkOrder = @('RedHat', 'AmazonLinux2023', 'OracleMySQL', 'NVD', 'CISAKEV')
+$script:CWLinkOrder = @('RedHat', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'NVD', 'CISAKEV')
 # 理由の名前（5.3 の表）。
 $script:CWReasonLabels = @{
     New = '新規'; FirstSeen = '既公開・今回初検知'; Critical = 'クリティカル化'; Target = '対象に該当'; Confirmed = '影響の確定'; Fix = '修正版が出た'
@@ -385,6 +385,7 @@ function Get-CWLinkText {
             'CISAKEV' { if ($isCve) { $url = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext=' + $Key } }
             'RedHat' { if ($isCve) { $url = 'https://access.redhat.com/security/cve/' + $Key.ToLowerInvariant() } }
             'AmazonLinux2023' { if ($given -cmatch '^https://alas\.aws\.amazon\.com/[A-Za-z0-9/._-]+$') { $url = $given } }
+            'AmazonLinuxVEX' { if ($isCve) { $url = 'https://explore.alas.aws.amazon.com/' + $Key + '.html' } }
             'OracleMySQL' { if ($given -cmatch '^https://www\.oracle\.com/[A-Za-z0-9/._-]+$') { $url = $given } }
         }
         if ($url) { $parts.Add('[' + (Get-CWSourceLabel $source) + '](' + $url + ')') }

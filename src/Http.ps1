@@ -11,6 +11,8 @@
 
 $script:CWHttpUserAgent = 'CriticalWatch'
 $script:CWHttpClient = $null
+# Invoke-CWHttpGetMany が、1つの取得元に、同時につなぐ数。
+$script:CWHttpParallel = 8
 
 Add-Type -AssemblyName System.Net.Http
 # Windows PowerShell 5.1 は、構成によっては TLS 1.2 を使わない。使うものに加える。
@@ -191,4 +193,56 @@ function Invoke-CWHttpGet {
     $problem = [InvalidOperationException]::new($Url + ': ' + $reasons)
     if (-not $silent) { $problem.Data['CWAnswered'] = $reasons }
     throw $problem
+}
+
+function Invoke-CWHttpGetMany {
+    # 小さな文書の多い取得元（Amazon Linux の VEX）から、Urls の文書を、同時に CWHttpParallel 個ずつ取る。
+    # 1回目で受け取れなかったものだけを、Invoke-CWHttpGet で、1つずつ取り直す（待ち時間と回数も同じ）。
+    # 返すもの: Items = 終えた文書ごとに @{ Url; Text; Refused = 3回とも失敗の応答だったときの、その結果の文 }。
+    # Stopped = 応答が無く、続きをやめたときの理由（無ければ $null）。Items に無い Url は、取っていない。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Urls, [ValidateRange(1, 600)][int]$TimeoutSeconds = 60)
+    $items = [Collections.Generic.List[object]]::new()
+    $again = [Collections.Generic.List[string]]::new()
+    $running = [Collections.Generic.List[object]]::new()
+    $next = 0
+    while ($next -lt $Urls.Length -or $running.Count -gt 0) {
+        # 1つでも受け取れなければ、新しく始めない。取得元が止まっているときに、すべてを試し続けないため。
+        while ($next -lt $Urls.Length -and $running.Count -lt $script:CWHttpParallel -and $again.Count -eq 0) {
+            $uri = [Uri]$Urls[$next]
+            if ($uri.Scheme -cne 'https') { throw ('HTTPS の URL ではありません: ' + $Urls[$next]) }
+            # .NET の既定では、1つの取得元に、同時に2つまでしかつながない。
+            [Net.ServicePointManager]::FindServicePoint($uri).ConnectionLimit = $script:CWHttpParallel
+            $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds))
+            $request = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Get, $uri)
+            $running.Add(@{ Url = $Urls[$next]; Cancel = $cancel; Request = $request; Task = (Get-CWHttpClient).SendAsync($request, [Net.Http.HttpCompletionOption]::ResponseContentRead, $cancel.Token) })
+            $next++
+        }
+        if ($running.Count -gt 0) {
+            $tasks = [Threading.Tasks.Task[]]::new($running.Count)
+            for ($i = 0; $i -lt $tasks.Length; $i++) { $tasks[$i] = $running[$i].Task }
+            $done = [Threading.Tasks.Task]::WaitAny($tasks)
+            $entry = $running[$done]
+            $running.RemoveAt($done)
+            $text = $null
+            if ($entry.Task.Status -eq [Threading.Tasks.TaskStatus]::RanToCompletion) {
+                $response = $entry.Task.Result
+                if ([int]$response.StatusCode -eq 200 -and @($response.Content.Headers.ContentEncoding).Count -eq 0) { $text = ConvertFrom-CWHttpBytes $response.Content.ReadAsByteArrayAsync().Result }
+                $response.Dispose()
+            }
+            $entry.Request.Dispose()
+            $entry.Cancel.Dispose()
+            if ($null -ne $text) { $items.Add([ordered]@{ Url = $entry.Url; Text = $text; Refused = $null }) } else { $again.Add($entry.Url) }
+            continue
+        }
+        foreach ($url in $again) {
+            try { $items.Add([ordered]@{ Url = $url; Text = (Invoke-CWHttpGet -Url $url -TimeoutSeconds $TimeoutSeconds)['Text']; Refused = $null }) }
+            catch {
+                $refused = $_.Exception.GetBaseException().Data['CWAnswered']
+                if ($null -eq $refused) { return [ordered]@{ Items = $items.ToArray(); Stopped = $_.Exception.Message } }
+                $items.Add([ordered]@{ Url = $url; Text = $null; Refused = [string]$refused })
+            }
+        }
+        $again.Clear()
+    }
+    return [ordered]@{ Items = $items.ToArray(); Stopped = $null }
 }
