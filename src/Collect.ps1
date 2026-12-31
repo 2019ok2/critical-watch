@@ -155,6 +155,23 @@ function Resolve-CWListInput {
     return $result
 }
 
+function Test-CWNvdAgain {
+    # 保存してある NVD の調査の記録を、初めから読み直す要があるか（5.5）。前の判定が残さなかった記録が、今の設定（Settings）で、
+    # 知らせるものになることがあるとき: スコアの下限を 7.0 より低くした、個別に入れたソフトの版を変えたか、加えたか、書くのを
+    # やめた、Except から名前を外した。Before は、前の判定の設定（無ければ $null）。
+    param([Parameter(Mandatory = $true)]$Settings, [AllowNull()]$Before)
+    if ($null -eq $Before) { return $false }
+    if ($Settings.UrgentScore -lt $Before.UrgentScore -and $Settings.UrgentScore -lt $script:CWImportantScore) { return $true }
+    foreach ($target in $Settings.Software) {
+        foreach ($old in $Before.Software) {
+            if ([string]$old.Key -cne [string]$target.Key) { continue }
+            if (($old.Versions -join '|') -cne ($target.Versions -join '|')) { return $true }
+            foreach ($name in $old.ExceptKeys) { if ($target.ExceptKeys -cnotcontains $name) { return $true } }
+        }
+    }
+    return $false
+}
+
 function Resolve-CWNvdInputs {
     # NVD で、判定が使う調査の記録を選ぶ（7.1）。前の判定より後の、まだ使っていない記録のすべてを、
     # 古い順に。NVD の記録は変更分だけを持つので、1つも飛ばさない。
@@ -544,10 +561,9 @@ function Write-CWSettingsChange {
         if ($old.ContainsKey([string]$target.Key) -and [string]$old[[string]$target.Key].Level -cne [string]$target.Level) {
             Write-CWProgress $Context ('設定: ' + $target.Name + ' の通知の範囲を、' + $script:CWSettingsLevels[[string]$old[[string]$target.Key].Level] + 'から、' + $script:CWSettingsLevels[[string]$target.Level] + 'に変えた')
         }
-        if ($target.Version -and $old.ContainsKey([string]$target.Key) -and [string]$old[[string]$target.Key].Version -cne [string]$target.Version) {
-            Write-CWProgress $Context ('設定: ' + $target.Name + ' の版を、' + $old[[string]$target.Key].Version + ' から ' + $target.Version + ' に変えた')
-        }
         if ($old.ContainsKey([string]$target.Key)) {
+            $texts = @(foreach ($side in @($old[[string]$target.Key], $target)) { $text = $side.Versions -join '、'; if (-not $text) { $text = 'なし' }; $text })
+            if ($texts[0] -cne $texts[1]) { Write-CWProgress $Context ('設定: ' + $target.Name + ' の版を、' + $texts[0] + ' から ' + $texts[1] + ' に変えた') }
             $parts = @(foreach ($side in @($old[[string]$target.Key], $target)) { $text = Format-CWConnectors $side.Connectors; if (-not $text) { $text = 'なし' }; $text })
             if ($parts[0] -cne $parts[1]) { Write-CWProgress $Context ('設定: ' + $target.Name + ' の接続部品を、' + $parts[0] + ' から ' + $parts[1] + ' に変えた') }
         }
@@ -688,7 +704,7 @@ function Invoke-CWCollection {
             if (Test-CWKey $previousInputs $name) { $wasInput = [string]$previousInputs[$name] }
             if (Test-CWKey $previousCompleted $name) { $wasCompleted = [string]$previousCompleted[$name] }
             if ($name -ceq 'NVD') {
-                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSince $previousSince -Again:($null -ne $before -and $settings.UrgentScore -lt $before.UrgentScore -and $settings.UrgentScore -lt $script:CWImportantScore)
+                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSince $previousSince -Again:(Test-CWNvdAgain -Settings $settings -Before $before)
                 foreach ($target in $settings.Software) { if (Test-CWKey $found.Since ([string]$target.Key)) { $since[[string]$target.Key] = $found.Since[[string]$target.Key] } }
                 # 前の判定より後の NVD の記録に、観測か、読めない記録があれば、判定し直す。
                 foreach ($read in $found.Reads) { if ($read.Records.Count -gt 0 -or @($read.Unread).Count -gt 0) { $same = $false } }
@@ -720,7 +736,7 @@ function Invoke-CWCollection {
         if ($resolved.Contains('RdsMySQL')) {
             $found = $resolved['RdsMySQL']
             $rds = [ordered]@{ Records = $null; Old = $null; Failed = $false; Version = $null }
-            foreach ($product in $settings.Products) { if ($product.Version) { $rds['Version'] = [string]$product.Version } }
+            foreach ($product in $settings.Products) { if ($product.Versions.Length -gt 0) { $rds['Version'] = [string]$product.Versions[0] } }
             $read = $found.Record
             if ($null -eq $read -and $found.Input) { $read = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'RdsMySQL' -Id $found.Input }
             if ($null -ne $read -and (Test-CWKey $read 'Records')) { $rds['Records'] = $read['Records'] }
@@ -886,7 +902,7 @@ function Invoke-CWCollection {
                         $covered = [Collections.Generic.List[object]]::new()
                         $pending = [Collections.Generic.List[string]]::new()
                         foreach ($target in $settings.Software) {
-                            if (Test-CWKey $since ([string]$target.Key)) { $covered.Add([ordered]@{ Name = [string]$target.Name; Since = $since[[string]$target.Key] }) }
+                            if (Test-CWKey $since ([string]$target.Key)) { $covered.Add([ordered]@{ Name = [string]$target.Name; Since = $since[[string]$target.Key]; Versioned = ($target.Versions.Length -gt 0) }) }
                             else { $pending.Add([string]$target.Name) }
                         }
                         $entry['Since'] = $covered.ToArray()
@@ -923,7 +939,7 @@ function Invoke-CWCollection {
                 # 修正版の無いものの件数（5.7）。判定しなかった回は、判定の記録から、過去の一覧を組み立てて数える。
                 $after = $null
                 if ($null -ne $judged) { $after = $judged.State } else { $after = Read-CWJudgedRecords -DataDirectory $DataDirectory }
-                $standing = Get-CWStanding -State $after -Settings $settings -Rds $rds -Lists $listRead.Lists
+                $standing = Get-CWStanding -State $after -Settings $settings -Since $since -Rds $rds -Lists $listRead.Lists
                 $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Updated $updated.Length -Restart $restart -Unused $unused.Length -Finished (& $Clock)
                 foreach ($message in (New-CWReportMessages -Report $report -Zone $Zone)) { $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text }) }
                 $reported = [ordered]@{ Day = $day; Judgement = $judgementId; First = $false }

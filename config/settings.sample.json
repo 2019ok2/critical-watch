@@ -5,7 +5,7 @@
     { "Name": "MySQL", "Version": "8.4.13", "Level": "Important", "Except": [] }
   ],
   "Software": [
-    { "Name": "Apache Tomcat", "Level": "Important", "Except": [] }
+    { "Name": "Apache Tomcat", "Version": "9.0.113", "Level": "Important", "Except": [] }
   ],
   "UrgentScore": 9.0,
   "ScoreChange": {

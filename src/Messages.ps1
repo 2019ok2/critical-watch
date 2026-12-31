@@ -394,11 +394,12 @@ function Get-CWRdsLine {
 }
 
 function Get-CWUnsureLines {
-    # MySQL で、影響するかを確かめられないものごとに、その理由の1行（5.8、7.1）。
+    # 影響するかを確かめられないものの、その理由（5.8、7.1）。MySQL では1つごとに1行。版を書いたソフトでは、理由がどれも同じなので、1行だけ。
     param([Parameter(Mandatory = $true)]$Product)
     $lines = [Collections.Generic.List[string]]::new()
     foreach ($entry in (Get-CWItems $Product['Unfixed'])) {
         if ([string]$entry['Fix'] -cne 'Unsure') { continue }
+        if ([string]$Product['Kind'] -ceq 'Software') { $lines.Add('NVD の記載だけでは、設定の版に影響するかを決められない（別の製品についての記載か、版の範囲を比べられない）'); break }
         $item = [string]$entry['Item']
         if ($item -cmatch '^MySQL Server ([0-9.]+) 系$') { $lines.Add('Oracle は、サポートの終わった ' + $Matches[1] + ' 系に影響するかを、勧告に書いていない。AWS が ' + $Matches[1] + ' 系で直せば、もう一度知らせる') }
         else { $lines.Add('Oracle は、' + $item + ' より新しい版だけを、勧告に書いている。' + $item.Split(' ')[-1] + ' に影響しないとは限らない') }
@@ -537,21 +538,21 @@ function Format-CWRowNames {
 }
 
 function New-CWSplitMessages {
-    # 1通に収まらない知らせを、何通かに分ける（5.8）。First = 1通目だけに書く行。Lines = 続けて書く行（1行は、
-    # 上限よりずっと短い）。Name と Tail は、見出しの前と後。2通目からの見出しには、Tail を書かない。
+    # 1通に収まらない知らせを、何通かに分ける（5.8）。First = 1通目だけに書く行。Head と Lines = 続けて書く行（1行は、
+    # 上限よりずっと短い）。Lines の前に、区切りの線を入れる。Name と Tail は、見出しの前と後。2通目からの見出しには、Tail を書かない。
     # 2通目からの ID は、Id の後に -2、-3 と続ける。
     param(
         [Parameter(Mandatory = $true)][string]$Id, [Parameter(Mandatory = $true)][string]$Kind, [Parameter(Mandatory = $true)][string]$Name, [AllowEmptyString()][string]$Tail = '', [string]$Color = '',
-        [AllowEmptyCollection()][string[]]$First = @(), [AllowEmptyCollection()][string[]]$Lines = @(), [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone
+        [AllowEmptyCollection()][string[]]$First = @(), [AllowEmptyCollection()][string[]]$Head = @(), [AllowEmptyCollection()][string[]]$Lines = @(), [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone
     )
     $build = {
-        param([string]$Part, [int]$Number, [AllowEmptyCollection()][string[]]$Shown)
+        param([string]$Part, [int]$Number, [AllowEmptyCollection()][string[]]$Shown, [int]$From)
         $body = [Collections.Generic.List[object]]::new()
         $text = $Name + $Part
         if ($Number -eq 1 -and $Tail) { $text += '  ' + $Tail }
         $body.Add((New-CWCardLine -Text $text -Bold -Size 'Large' -Color $Color))
         if ($Number -eq 1) { foreach ($line in $First) { $body.Add((New-CWCardLine -Text $line)) } }
-        for ($i = 0; $i -lt $Shown.Length; $i++) { $body.Add((New-CWCardLine -Text $Shown[$i] -Separator:($i -eq 0))) }
+        for ($i = 0; $i -lt $Shown.Length; $i++) { $body.Add((New-CWCardLine -Text $Shown[$i] -Separator:(($From + $i) -eq $Head.Length -or ($i -eq 0 -and $Number -gt 1)))) }
         $own = $Id
         if ($Number -gt 1) { $own += '-' + $Number }
         $body.Add((New-CWFooter -RunId $RunId -Id $own -Zone $Zone))
@@ -560,9 +561,9 @@ function New-CWSplitMessages {
     # 行ごとの大きさを足して、分ける。見出しの数字と区切りの分は、多めに見ておく。
     $parts = [Collections.Generic.List[object]]::new()
     $current = [Collections.Generic.List[string]]::new()
-    $used = (& $build '（000/000通目）' 1 @()).Bytes + 100
-    $rest = (& $build '（000/000通目）' 2 @()).Bytes + 100
-    foreach ($line in $Lines) {
+    $used = (& $build '（000/000通目）' 1 @() 0).Bytes + 100
+    $rest = (& $build '（000/000通目）' 2 @() 0).Bytes + 100
+    foreach ($line in ($Head + $Lines)) {
         $size = [Text.Encoding]::UTF8.GetByteCount((ConvertTo-CWJson (New-CWCardLine -Text $line))) + 1
         if ($used + $size -gt $script:CWTeamsLimitBytes) {
             $parts.Add($current.ToArray())
@@ -574,10 +575,12 @@ function New-CWSplitMessages {
     }
     $parts.Add($current.ToArray())
     $messages = [Collections.Generic.List[object]]::new()
+    $from = 0
     for ($i = 1; $i -le $parts.Count; $i++) {
         $part = ''
         if ($parts.Count -gt 1) { $part = '（' + $i + '/' + $parts.Count + '通目）' }
-        $message = & $build $part $i $parts[$i - 1]
+        $message = & $build $part $i $parts[$i - 1] $from
+        $from += $parts[$i - 1].Length
         if ($message.Bytes -gt $script:CWTeamsLimitBytes) { throw ($message.Id + ' のメッセージが、' + $script:CWTeamsLimitBytes + ' バイトに収まりません。') }
         $messages.Add($message)
     }
@@ -788,7 +791,7 @@ function Format-CWListLine {
 function Get-CWStartScopeLines {
     # 監視の開始の、確かめた範囲と確かめていない範囲（5.5）。Coverage: 使う取得元ごとに1つ。
     # @{ Source; Read = 最後まで取れたか; Unread = 読めない記録の数;
-    #    Since = NVD のとき、@{ Name; Since } の一覧; Pending = NVD がまだ確かめていない名前 }。
+    #    Since = NVD のとき、@{ Name; Since; Versioned = 設定に版を書いたか } の一覧; Pending = NVD がまだ確かめていない名前 }。
     # Counts: @{ Products; Software }（監視製品の数）。
     param([AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
     $checked = [Collections.Generic.List[string]]::new()
@@ -799,17 +802,24 @@ function Get-CWStartScopeLines {
         $since = Get-CWItems $entry['Since']
         $pending = Get-CWItems $entry['Pending']
         if ([string]$entry['Source'] -ceq 'NVD') {
-            # 名前ごとに、確かめた範囲の始めが違うことがある。同じ日のものをまとめる。
-            $byDate = [ordered]@{}
-            foreach ($item in $since) {
-                $date = Format-CWShownDate -Time $item['Since'] -Zone $Zone
-                if (-not $byDate.Contains($date)) { $byDate[$date] = [Collections.Generic.List[string]]::new() }
-                $byDate[$date].Add([string]$item['Name'])
-            }
-            foreach ($date in $byDate.Keys) {
-                $names = $byDate[$date].ToArray() -join '、'
-                $checked.Add($label + ' は ' + $date + ' 以降の変更だけ（' + $names + '）')
-                $unchecked.Add($label + ' の ' + $date + ' より前の変更（' + $names + '）')
+            # 版を書いたソフトは、すべての年を確かめている。最近のものに限るのは、版で決められないものだけ（7.1）。
+            $all = [string[]]@(foreach ($item in $since) { if ($item['Versioned']) { [string]$item['Name'] } })
+            if ($all.Length -gt 0) { $checked.Add($label + ' はすべての年（' + ($all -join '、') + '）') }
+            # 名前ごとに、最近のものの始めが違うことがある。同じ日のものをまとめる。
+            foreach ($versioned in @($false, $true)) {
+                $byDate = [ordered]@{}
+                foreach ($item in $since) {
+                    if ([bool]$item['Versioned'] -ne $versioned) { continue }
+                    $date = Format-CWShownDate -Time $item['Since'] -Zone $Zone
+                    if (-not $byDate.Contains($date)) { $byDate[$date] = [Collections.Generic.List[string]]::new() }
+                    $byDate[$date].Add([string]$item['Name'])
+                }
+                foreach ($date in $byDate.Keys) {
+                    $names = '（' + ($byDate[$date].ToArray() -join '、') + '）'
+                    if ($versioned) { $unchecked.Add($label + ' の ' + $date + ' より前の変更のうち、版で決められないもの' + $names); continue }
+                    $checked.Add($label + ' は ' + $date + ' 以降の変更だけ' + $names)
+                    $unchecked.Add($label + ' の ' + $date + ' より前の変更' + $names)
+                }
             }
             if ($pending.Count -gt 0) { $unchecked.Add($label + ' は、' + ($pending -join '、') + ' をまだ確かめていない') }
         }
@@ -837,12 +847,21 @@ function Get-CWStartBreakdownLine {
     if ($null -ne $Entry['Matched']) {
         $byNvd = $Covered -ccontains $name
         if ([int]$Entry['Matched'] -eq 0) {
-            if ($byNvd) { return $name + ': 過去2か月に変更された CVE と、KEV に、この名前に当たるものは無かった。名前の書き方が違うかもしれない' }
+            if ($byNvd) { return $name + ': NVD と KEV に、この名前に当たるものは無かった。名前の書き方が違うかもしれない' }
             return $name + ': KEV に、この名前に当たるものは無かった。NVD は、まだ確かめていない'
         }
         $where = 'KEV'
         if ($byNvd) { $where = 'NVD と KEV' }
-        return $name + ': ' + $where + ' で当たった CVE ' + [int]$Entry['Matched'] + '件（通知の条件に当たったのは ' + [int]$Entry['Problems'] + '件）。当たった製品名: ' + $names
+        $shown = $name + ': ' + $where + ' で当たった CVE ' + (Format-CWCount $Entry['Matched']) + '件'
+        $told = '通知の条件に当たったもの ' + (Format-CWCount $Entry['Problems']) + '件'
+        $tail = '。当たった製品名: ' + $names
+        if ($null -eq $Entry['Compared']) {
+            # 版を書いていないソフトは、NVD のすべての年に名前を当て、最近のものだけを知らせる（7.1）。
+            if ($byNvd) { $told += '（版を書いていないので、直近2か月に変更されたものと、KEV に載っているものだけ）' }
+            return $shown + '。' + $told + $tail
+        }
+        if ([int]$Entry['Compared'] -eq 0) { return $shown + '。版と比べられたものは無かった。名前を、公開元が書く製品名に合わせる。' + $told + $tail }
+        return $shown + 'のうち、版と比べられたもの ' + (Format-CWCount $Entry['Compared']) + '件。' + $told + $tail
     }
     if ([int]$Entry['Problems'] -eq 0) { return $name + ': 通知の条件に当たるものは無かった' }
     return $name + ': 通知の条件に当たった ' + [int]$Entry['Problems'] + '件。行の名前: ' + $names
@@ -862,6 +881,9 @@ function Get-CWStartScopeText {
     foreach ($entry in (Get-CWItems $Start['Versions'])) {
         $part = [string]$entry['Part']
         if ($part -and -not $entry['From']) { $scopes.Add([string]$entry['Product'] + ' の接続部品に、' + $part + ' ' + [string]$entry['To'] + ' を加えた'); continue }
+        # 個別に入れたソフトの版は、書かないこともできる。
+        if (-not $entry['From']) { $scopes.Add([string]$entry['Product'] + ' に、版 ' + [string]$entry['To'] + ' を書いた'); continue }
+        if (-not $entry['To']) { $scopes.Add([string]$entry['Product'] + ' の版（' + [string]$entry['From'] + '）を書くのをやめた'); continue }
         if ($part) { $part = ' ' + $part + ' の' } else { $part = '' }
         $scopes.Add([string]$entry['Product'] + ' の' + $part + '版を、' + [string]$entry['From'] + ' から ' + [string]$entry['To'] + ' に変えた')
     }
@@ -880,7 +902,7 @@ function Get-CWStartScopeText {
 
 function New-CWStartMessages {
     # 監視の開始（5.5、5.8）。すぐに知らせるもの（KEV と重大）のすべての名前を、パッケージごとにまとめて、何通かに
-    # 分けて載せる。1通目に、件数、先に対応するパッケージ、確かめた範囲、監視を始めた製品の内訳を書く。
+    # 分けて載せる。1通目に、件数、先に対応するパッケージ、確かめた範囲を書き、監視を始めた製品の内訳を続ける。
     # Coverage と Counts は Get-CWStartScopeLines の形。Lists は Format-CWListLine の形（Servers を書いた製品が無ければ空）。ListPath は、全件の一覧（CSV）の、記録のフォルダーからの場所。
     param(
         [Parameter(Mandatory = $true)]$Start, [AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [Parameter(Mandatory = $true)][string]$ListPath, [AllowEmptyCollection()][object[]]$Lists = @(),
@@ -920,8 +942,8 @@ function New-CWStartMessages {
     $covered = [Collections.Generic.List[string]]::new()
     foreach ($entry in $Coverage) { foreach ($item in (Get-CWItems $entry['Since'])) { $covered.Add([string]$item['Name']) } }
     if ($Lists.Count -gt 0) { $first.Add((Format-CWListLine -Lists $Lists -Zone $Zone)) }
-    foreach ($entry in (Get-CWItems $Start['Breakdown'])) { $first.Add((Get-CWStartBreakdownLine -Entry $entry -Covered $covered.ToArray())) }
-    return , (New-CWSplitMessages -Id $Start.Id -Kind 'Start' -Name '監視の開始' -Tail ((Get-CWStartScopeText $Start) + (Format-CWStartCounts $Start)) -Color 'Attention' -First $first.ToArray() -Lines (Get-CWPackageLines $groups) -RunId $Collection -Zone $Zone)
+    $breakdown = [string[]]@(foreach ($entry in (Get-CWItems $Start['Breakdown'])) { Get-CWStartBreakdownLine -Entry $entry -Covered $covered.ToArray() })
+    return , (New-CWSplitMessages -Id $Start.Id -Kind 'Start' -Name '監視の開始' -Tail ((Get-CWStartScopeText $Start) + (Format-CWStartCounts $Start)) -Color 'Attention' -First $first.ToArray() -Head $breakdown -Lines (Get-CWPackageLines $groups) -RunId $Collection -Zone $Zone)
 }
 
 function Get-CWProblemSubject {

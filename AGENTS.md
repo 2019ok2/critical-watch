@@ -61,11 +61,13 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealNvdScore.ps1`、`tests\Test-RealAlasVex.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1`、`tests\Test-RealUpdated.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-Real*.ps1` のすべてです。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online -WithSoftware
+powershell.exe -NoProfile -File tests\Test-RealSoftware.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealAlasVex.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealRds.ps1 -Online
@@ -79,9 +81,11 @@ powershell.exe -NoProfile -File tests\Test-RealUpdated.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 ```
 
-`tests\Test-RealNvd.ps1` は、実際の NVD から、過去2か月の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであること、名前に当たる CVE を落としていないことを確かめます。約16分かかります。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
+`tests\Test-RealNvd.ps1` は、実際の NVD から、すべての CVE（年ごとのファイルと、その後の変更）を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであること、名前に当たる CVE を落としていないことを確かめます。約16分かかります。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
 
-`tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。
+`tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。`-WithSoftware` を付けると、個別に入れたソフトのある設定で、ソフトの調査とスコアの調査が、年ごとのファイルを1回だけ取ることを確かめます。
+
+`tests\Test-RealSoftware.ps1` は、個別に入れたソフトの、版の比べ方を確かめます。実際の NVD と KEV から、収集のコードで取り、知らせるものを、NVD の検索（版を書いた CPE で、影響ありのもの）の答えと比べます。版の無いソフトが直近2か月だけになること、版を加える回に取り直さないこと、製品名が `n/a` だけの CVE が当たること、公開元が違う名前で書いた CVE（Node.js の `nodejs / node`、Dovecot の `OX Dovecot CE` など）が当たることも確かめます。最後の (8) は、サーバーの一覧とソフトを両方書いた設定で、収集が最後まで動くことの確かめで、`-Part Servers` を付けると、これだけを動かします（先に、`tests\Test-RealInstalledList.ps1` と `tests\Test-RealNvdScore.ps1` を動かしておく）。1回動かした後は、`-Again <前の回の記録の場所>` で、NVD から取り直さずに、確かめだけを動かせます。このときの (1) から (5) が確かめるのは、前の回のコードが出した判定です。版の比べ方（`src\SoftwareVersion.ps1`）、NVD の読み取り、判定を変えたら、`-Again` を付けずに動かします（ほかのテストと同時で、約65分）。
 
 `tests\Test-RealAlasVex.ps1` は、実際の AWS から、Amazon Linux 2023 の CVE ごとの文書（約4万個、約1.5 GB）を、収集のコードで取り、テストが別に取って数えたものと比べます。約21分かかります。Amazon Linux 2023 を使うほかのテストは、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-alas-vex-*`）を写して使うので、先に動かしておきます。
 
@@ -91,13 +95,13 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealCisaKev.ps1` は、CISA KEV を、収集のコードで公式サイトから取り、テストが自分で取って読んだ一覧と、すべての項目を比べます。約25秒かかります。
 
-`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲とスコアの下限の切り替え。`-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の alas2023.html>` は、前の実際の応答から今までの変化。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。
+`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲とスコアの下限の切り替え。`-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の alas2023.html>` は、前の実際の応答から今までの変化。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。Red Hat のファイルは、1時間ごとに変わります。範囲を切り替える回は、取得元に「今から後に変わったか」を聞き、本物の 304 を受け取ります。途中で更新されると、範囲の切り替えで増えたものと、更新で増えたものを、分けられないためです。
 
-`tests\Test-RealFix.ps1` は、修正版の有無（`docs/design.md` 5.1）と、後から出た修正版の知らせを確かめます。部分ごとに、同時に動かせます。`-Part Count` は、件数、監視の開始と CSV の中身、定期報告の中身。`-Part RedHat -OldRedHat <控えた cvemap.xml の gzip>`、`-Part Rds -OldRds <前のページの .md>`、`-Part Alas -OldAlas <前の alas2023.html>` は、前の実際の応答と、今の応答の順に収集します（2分から8分）。前の応答は、控えておいたものか、Internet Archive（`web.archive.org/web/<時刻>id_/<URL>`。元のままの中身）から取ります。その間に修正版が1つも出ていなければ、「確かめられなかった」と出ます。
+`tests\Test-RealFix.ps1` は、修正版の有無（`docs/design.md` 5.1）と、後から出た修正版の知らせを確かめます。部分ごとに、同時に動かせます。`-Part Count` は、件数、監視の開始と CSV の中身、定期報告の中身。`-Part RedHat -OldRedHat <控えた cvemap.xml の gzip>`、`-Part Rds -OldRds <前のページの .md>`、`-Part Alas -OldAlas <前の alas2023.html>` は、前の実際の応答と、今の応答の順に収集します（2分から8分）。前の応答は、控えておいたものか、Internet Archive（`web.archive.org/web/<時刻>id_/<URL>`。元のままの中身）から取ります。その間に修正版が1つも出ていなければ、「確かめられなかった」と出ます。数日前の Red Hat のファイルでは、そうなることがあります。Internet Archive にある1年ほど前のもの（`web.archive.org/web/20251210143411id_/https://security.access.redhat.com/data/metrics/cvemap.xml`、21.9 MB）なら、確かめられました（15章の実験 BA）。`tests\Test-RealLevel.ps1 -Part Change` にも使えます。
 
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
-`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、`docs/server-list.md` の命令を取り出して、対話の端末（`bash`）に貼り付けて動かします。壊れた貼り付け（途中で切れた、行が落ちた、字が変わった）で、ファイルができないことも確かめます。一覧を、`dnf` で別に数えたものと比べます。約7分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
+`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、`docs/server-list.md` の命令を取り出して、対話の端末（`bash`）に貼り付けて動かします。壊れた貼り付け（途中で切れた、行が落ちた、字が変わった）で、ファイルができないことも確かめます。一覧を、`dnf` で別に数えたものと比べます。本物の MySQL の接続部品を、WAR や、1つにまとめた jar の中などに置き、すべて見つけることも確かめます。約15分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
 
 `tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、上のテストを動かしておきます。`-Part Narrow` は絞り込み、`-Part Trouble -OldAlas <前の alas2023.html>` は使えない一覧、古い一覧、定期報告です。2つは、同時に動かせます。一覧の読み取り、名前の合わせ方、判定の範囲を変えたら、両方を動かします。
 
@@ -127,16 +131,22 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 - **BOM の無い `.ps1` は、手元の試しのスクリプトでも動かない。** 日本語があると、構文の誤りになる。
 - **画面に出す文に「〜」を使わない。** 5.1 の画面の文字コード（CP932）で、`?` になる。
 - **すべての記録を判定に通すと遅い。** 約2万件で100秒かかる。`Test-CWMayBeKept` で、当たり得ないものを先に外す。
+- **関数を呼ぶのが遅い。** 1回に 0.1から0.2ミリ秒かかる。何十万件も通る所では、関数を呼ばずにその場に書き、同じ文字の結果は、覚えて使い回す。正規表現は速く、`Compiled` を付けても変わらない。NVD の約45万件の読み取りは、これで約15分から約5分になった。直す前に、どこに時間がかかるかを測る。
 - **最上位では、`$script:名前` と `$名前` は同じ変数。** 控えておく変数と、結果を受ける変数に、同じ名前を付けると、上書きされる。
 - **スクリプトブロックの中の `$名前` は、呼んだ側の変数を見る。** テストが `Invoke-CWCollection -Fetch` に渡したブロックの中で `& $fetch` と書くと、関数の引数 `$Fetch`（そのブロック自身）を呼び、終わりなく呼び直して失敗した。取得元の失敗と見分けにくいので、`$script:fetch` と書く。
 - **`$Matches` は、次に成功した `-match` で上書きされる。** 1つの条件に `-match` を2つ書くと、前の結果は読めない。正規表現を1つにまとめる。
 - **くり返しの変数にも、引数と同じ名前を付けない。** 引数 `$State` のある関数で `foreach ($state in …)` と書くと、2回目から `$State` が文字列になる。大文字と小文字だけの違いも、同じ変数。
 - **テストが読んだものが、空でないことを確かめる。** 正規表現が当たらず、両方が空のまま「同じ」になって、合格したことがある。
-- **部品が受け取る値に欄を加えたら、その値を組み立てている所を、すべて探して動かす。** 判定の部品に `Version` を加えたとき、`New-InstalledList.ps1` が欄を入れておらず、必ず失敗するままプッシュした。`New-InstalledList.ps1` を通すテストは、`tests\Test-RealInstalledList.ps1` だけ。
+- **部品が受け取る値に欄を加えたら、その値を組み立てている所を、すべて探して動かす。** 判定の部品に `Version` を加えたとき、`New-InstalledList.ps1` が欄を入れておらず、必ず失敗するままプッシュした。`Connectors` を加えたときも、同じ所が失敗した。値を自分で組み立てるのをやめ、設定を読む部品（`ConvertTo-CWSettings`）で作る形に直した。`New-InstalledList.ps1` を通すテストは、`tests\Test-RealInstalledList.ps1` だけ。
 - **入口のスクリプトは、部品を `src\Load.ps1` で読み込む。要る部品を、自分で並べない。** `Test-Settings.ps1` は3つの部品を自分で並べていたので、設定の部品が MySQL の版の部品を使うようになったときから、必ず失敗していた。`tests\Test-Settings.ps1` は、部品だけを確かめて、入口を動かしていなかったので、見つけられなかった（2026-12-31）。入口の確かめは、別のプロセスで動かす。同じプロセスでは、テストが読み込んだ部品が見えて、抜けが分からない。
 - **いっしょに使う値の欄の名前を変えたら、前の名前を読んでいる所を、すべて探す。** 判定の範囲の `Version` を `Versions` に変えたとき、版の変更を見る所だけが前の名前を読んでいて、設定の版を変えた収集が必ず失敗した（2026-12-31）。版を変えないテストは、どれも合格していた。
+- **`$null` をパイプに流すと、`$null` が1つ流れる。** JSON に無い項目を `| Where-Object { $_['名前'] }` に渡すと、中で失敗する。`foreach` なら、1回も回らない。
+- **設定の組み合わせを、1つは通しで動かす。** ソフトだけの設定と、一覧だけの設定は、どちらも合格していたのに、両方を書いた設定で、必ず失敗した。1つの関数の離れた所で、同じ名前の変数を、違う意味に使っていたため。
+- **製品の数で増える文は、「1通目だけに載せる」と決めない。** ソフトを69個書いた設定で、監視の開始の内訳が、1通の上限（25,600バイト）を超え、収集を終えられなかった（2027-01-01）。1通に収まらない文は、次の通に続ける。ソフトの多い設定でも、1回は通しで動かす。
 - **くり返しの中のくり返しで、同じ名前の変数を使わない。** 中の変数が、外の変数を上書きし、外の値のつもりで、最後の部品を JSON に書いて失敗した。
 - **テストが期待する値も、決まりを変えたときに見直す。** 期待した値が古いままだと、正しいコードが失敗し、誤ったコードが合格する。別の数え方で、期待した値を確かめてから、どちらを直すかを決める。
+- **語の切れ目を探す正規表現は、文の始めも切れ目にする。** `(?<=[^a-z0-9]語)` の形は、前に1字あることを求めるので、文の始めの語に当たらない。JSON の原文を探していたときは、前に必ず `"` があって動いていた。値だけをつないだ文に同じ式を使うと、開発元の名前だけで当たる記録（`moby / buildkit`）を落とし、21,569件のうち 870件が抜けた（2027-01-01）。名前は、開発元、製品、パッケージ、説明文のどこで当たるかで、それぞれ別の道を通る。例を1つずつ確かめる。
+- **集めた記録は、別の道具で数えたものと比べる。** 上の抜けは、知らせた結果だけを見ても分からなかった。NVD のすべてのファイルを、収集のコードを使わずに（Python で）読んで、当たるはずの CVE の一覧を作り、足りないものと余分なものを、両方0にする。
 - **エラーを隠さない。** 出力の捨て先への書き込み、`-ErrorAction SilentlyContinue`、空の `catch` は、R10 の検査が見つける。
 
 ## 5. NVD について測って分かったこと
@@ -156,6 +166,15 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 - 1つの CVE に、同じ製品が、大文字と小文字だけが違う2つの名前（`OpenSSL` と `openssl`）で載ることがある。`[ordered]@{}` は、大文字と小文字を区別しない。名前を1回ずつにするときも区別しないと、同じ CVE を2回数える。
 - 同じミリ秒に、2,000件を超える更新が集まっていることがある。更新日時で細かく分けて取るときは、その時刻の前後で区切り、その時刻だけを、ページに分けて取る。
 - NVD の一括ファイル（2.0 の形式）は、最終更新が5日前のままのことがあった。新しさが要る用途には、使えない。
+- 届け出た組織が、製品名を `n/a` とだけ書いた CVE が、約3,500件ある。製品名に当てるだけでは、見逃す（15章の実験 AW）。
+- 届け出た組織は、影響しない製品も、行に書く（`defaultStatus` が `unaffected`）。行があることを、影響ありと読まない。`defaultStatus` が無ければ、`unknown`。`changes` は、順に並んでいるとは限らないので、`at` で並べ直す。NVD の公式の形（スキーマ）に書いてある。
+- 名前を、CPE の文字の全体に当てない。プラグインの CPE は、後ろの欄（`target_sw`）に `wordpress` と書いてある。見るのは、開発元と製品の欄だけ。
+- NVD の検索（`cpeName` に版を書いた CPE と、`isVulnerable`）は、版の比べ方の答え合わせに使える。
+- CPE の名前の中の「:」は、`\:` と書かれる（`lemonldap\:\:ng`。JSON では `\\:`）。「:」で切るだけだと、名前が途中で切れて、当たらない。
+- 公開元が、影響する版を範囲で書くとは限らない。Oracle の Java は、いちばん新しい版の名前だけを書く。Node.js は、2026年10月まで、系列ごとに「22.23.3 から 22.23.3 まで」と書いていた。書かれた版だけを影響ありと読むと、それより古い版を使っている人が、見逃す。
+- 同じソフトの製品名は、公開元によって違う（`MongoDB Server`、`OX Dovecot CE`、`moby`、`nodejs / node`、`BIND 9`）。設定の名前と同じかだけで決めると、版と比べられず、NVD が分析しない CVE は、2か月を過ぎると届かない。NVD が `Deferred` にした CVE は、この先も分析されない。
+- 数の並びが同じでも、同じ付け方とは限らない。Corretto の8は、自分を `8.472.08.1` と示し、Oracle は同じものを `8u472` と書く。数のまま比べると、すべてが「影響なし」になる。比べられない書き方は、設定の読み取りで断る。
+- テストが、自分でスコアを数えるときは、CVSS 2.0 を、新しい方式が無いときだけ数える（`tests\RealCount.ps1` の `Get-TestTop`）。
 
 NVD の年ごとのファイルについて分かったことは、次のとおりです（15章の実験 AO）。
 
@@ -198,6 +217,7 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - 公開元の名前は、モジュールの名札（`httpd:2.4`）、元のパッケージの名前（`openssl`）、パッケージの名前（`mod_http2`）の、どれかで書かれる。1つでも省くと、入っているものを「入っていない」と間違える。実際のデータで、どれも起きた。
 - `dnf module list --enabled` は、パッケージを消した後も、モジュールを「使う」と示す。入っているかどうかは、パッケージの `MODULARITYLABEL` で見る。
 - 絞り込みの範囲は、前の一覧と今の一覧の両方で見る。前の一覧で除いていた行が、今の一覧で見えるようになったのは、範囲が広がったため。出来事ではなく、監視の開始にする。
+- OS の配布元の RPM かは、提供元（`Vendor`）の名前の全体で、OS ごとに決める。始めだけで見ると、`Amazon Linux SPAL`（補助の置き場。AWS は CVE を追わない）と、RHEL 8 に入れた `amazon-ssm-agent`（`Amazon.com`）が隠れる。隠れたものは、誰も知らせない。Red Hat の別の製品（JBoss Web Server の Tomcat など）は、提供元が同じ `Red Hat, Inc.` なので、リリース番号（`.el8` の後に続く字）で見分ける。
 - 一覧の時刻は、書き換えられない。古い一覧の動きは、実際に前に取った一覧と、進めた時計で確かめる。
 - **`docs/server-list.md` の命令を変えたら、照合値（`cksum`）も直す。** 直し忘れると、貼り付けた命令が「文字が変わっています」で止まる。照合値は、空の行と、コメントだけの行を除いた文字のもの。`tests\Test-RealInstalledList.ps1` が、貼り付けて確かめる。
 - 貼り付ける命令には、タブを入れない（端末が、補完のキーとして受け取る）。全体を1つのヒアドキュメントにすると、`sudo` のパスワードの欄に、続きの文字が入らない。
@@ -205,7 +225,7 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - パッケージのエポックは、途中で変わることがある（Amazon Linux 2023 の kernel は、2025年7月に 0 から 1）。`rpm` は、エポックを先に比べる。最新の環境だけで確かめると、見つからない。約1年前の版でも確かめる。
 - たった今パッケージを入れたコンテナーの一覧は、どれも「再起動が要る」になる。起動の時刻より後に入れたため。
 - コンテナーと Flatpak を「使っていない」と決めるのは、すべてのサーバーで、印も、調べられなかった所も無いときだけ。コマンドの有り無しでは決めない。`podman images` は、聞くだけで置き場所を作るので、イメージの印を見つけたときだけ聞く。
-- 一覧で調べることを増やしたら、始めの印（`# critical-watch 2`）の数を上げる。前の形の一覧を、「調べて、無かった」と読まないため。
+- 一覧で調べることを増やしたら、始めの印（`# critical-watch 3`）の数を上げる。前の形の一覧を、「調べて、無かった」と読まないため。
 - コンテナーの中で本物の podman を動かすには、`chroot` ではなく `pivot_root` が要る。広げたイメージの `newuidmap` は権限が落ちているので、`shadow-utils` を入れ直す。
 - WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
 
@@ -223,6 +243,7 @@ Amazon Linux の VEX について測って分かったことは、次のとお�
 - RHEL 8 の延長サポートの行（製品名が「Red Hat Enterprise Linux 8.」で始まるもの）は、読まない。評価も、本体の行と違うことがある（`docs/design.md` 5.1）。
 - 修正版の有無（更新できる、修正待ち、予定なし、不明）は、文に書くだけで、知らせるかどうかには使わない（`docs/design.md` 5.1）。分からないものは「不明」とし、修正待ちに倒さない。
 - MySQL は、設定の `Version`（RDS の版）に関係するサーバー本体と、`Connectors` に書いた接続部品だけを知らせる。書いていない接続部品は、無いものとする。公開元が、使っている版に影響するかを書いていないものは、「影響するかは確かめられない」と書いて知らせる（`docs/design.md` 7.1）。
+- 個別に入れたソフトは、設定の `Version` に残っているものを、すべての年から知らせる。版を書いていないソフトと、版で決められないものは、直近2か月に変更されたものと KEV だけ（`docs/design.md` 7.1）。
 - Teams のカードの投稿は、300秒に25回まで。Webhook の 2xx は、投稿できたことを示さない。続けて送る間隔（13秒）を縮めない（`docs/design.md` 5.7）。
 - Amazon Linux 2023 の、修正版がまだ無い脆弱性は、AWS の CVE ごとの文書（VEX）から読む。直ったかは、VEX ではなく、ALAS の勧告で決める（`docs/design.md` 7.1）。
 - このシステムは、サーバーでは動かさない。サーバーには、スクリプトも置かない。人が命令を貼り付けて動かし、できたファイルを PC に持ち出す（`docs/design.md` 2章、7.4）。

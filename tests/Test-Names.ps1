@@ -28,8 +28,8 @@ Assert-CWTrue (Test-Hit 'Apache Log4j' 'Apache Log4j2 Core') '数字が続くの
 Assert-CWTrue (Test-Hit 'log4j' 'Log4shell Log4j2') '前に、途中まで同じ語があっても、後の語に当たる。'
 Assert-CWTrue (-not (Test-Hit 'log4j' 'Log4j2x')) '数字の後に英字が続く語には、当たらない。'
 Assert-CWTrue (-not (Test-Hit 'Apache Tomcat' 'Apache2 Tomcat')) '最後でない語の後の数字は、許さない。'
-Assert-CWTrue (-not (Test-Hit 'Foo 2' 'Foo 21')) '数字で終わる名前は、続く数字に当たらない。'
-Assert-CWTrue (Test-Hit 'Foo 2' 'Foo 2 Server') '数字で終わる名前も、語のまとまりとしては当たる。'
+Assert-CWTrue (-not (Test-Hit 'Foo2' 'Foo21')) '数字で終わる名前は、続く数字に当たらない。'
+Assert-CWTrue (Test-Hit 'Foo2' 'Foo2 Server') '数字で終わる名前も、語のまとまりとしては当たる。'
 Assert-CWTrue (Test-Hit 'Log4j2' 'Apache Log4j2') '設定に Log4j2 と書けば当たる。'
 Assert-CWTrue (-not (Test-Hit 'Apache Tomcat' 'Apache Software Foundation Tomcat')) '語が続いていなければ、当たらない。'
 Assert-CWTrue (-not (Test-Hit 'Tomcat Apache' 'Apache Tomcat')) '語の順が違えば、当たらない。'
@@ -37,7 +37,22 @@ Assert-CWTrue (-not (Test-Hit 'nginx 1.24' 'F5 NGINX Plus')) '版を付けた名
 Assert-CWTrue (-not (Test-Hit '' 'F5 NGINX Plus')) '空の名前は、何にも当たらない。'
 Assert-CWTrue (-not (Test-Hit 'nginx' '')) '空の製品名には、何も当たらない。'
 
-# 3. CPE: 開発元の部分と製品の部分だけを使う。版や動作環境の部分は、製品名ではない。
+# 3. 設定の名前に当てる、ほかの名前: 終わりの語を除いた名前と、公開元が書く別の名前。設計書の表のとおり。
+function Get-TestPhrases([string]$Setting) { return (Get-CWNamePhrases (ConvertTo-CWNameWords $Setting)) -join '|' }
+Assert-CWEqual 'apache tomcat' (Get-TestPhrases 'Apache Tomcat') 'ほかの名前が無ければ、書いたままの名前だけ。'
+Assert-CWEqual 'mongodb server|mongodb' (Get-TestPhrases 'MongoDB Server') '終わりの Server を除いた名前でも当てる。'
+Assert-CWEqual 'bind 9|bind' (Get-TestPhrases 'BIND 9') '終わりの番号を除いた名前でも当てる。'
+Assert-CWEqual 'apache tomcat 9 0|apache tomcat' (Get-TestPhrases 'Apache Tomcat 9.0') '名前に版を付けて書いても、除いた名前で当たる。'
+Assert-CWEqual 'sql server 2019' (Get-TestPhrases 'SQL Server 2019') '除くと、広い語だけが残る名前では、除かない。'
+Assert-CWEqual 'node js|nodejs node' (Get-TestPhrases 'Node.js') '公開元が書く、ほかの名前でも当てる。'
+Assert-CWEqual 'java 17|java|java se' (Get-TestPhrases 'Java 17') '終わりの語を除いた名前の、ほかの名前でも当てる。'
+Assert-CWEqual 'confluence data center|confluence' (Get-TestPhrases 'Confluence Data Center') '終わりの Data Center を除いた名前でも当てる。'
+Assert-CWEqual '' (Get-TestPhrases '') '空の名前には、当てる名前が無い。'
+foreach ($name in $script:CWOtherNames.Keys) {
+    foreach ($text in (@($name) + @($script:CWOtherNames[$name]))) { Assert-CWEqual (ConvertTo-CWNameWords $text) $text ('表の名前は、そろえた形で書いてある: ' + $text) }
+}
+
+# 4. CPE: 開発元の部分と製品の部分だけを使う。版や動作環境の部分は、製品名ではない。
 $cpe = Get-CWCpeNames 'cpe:2.3:a:apache:tomcat:9.0.1:*:*:*:*:*:*:*'
 Assert-CWEqual 'apache|tomcat' ($cpe.Vendor + '|' + $cpe.Product) 'CPE の開発元と製品の部分。'
 Assert-CWTrue ($null -eq (Get-CWCpeNames 'Apache Tomcat')) 'CPE の形でない名前は、CPE として読まない。'

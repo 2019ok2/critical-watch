@@ -1,13 +1,13 @@
 ﻿# 設定（docs/design.md 7.3）: 何を監視し、どう通知するか。1つのファイル（config\settings.json）に、
 # 人が書く。このシステムは、読むだけで、書かない。
-# 人が書くのは、名前、通知の範囲（Level）、MySQL の版（Version）と接続部品（Connectors）、サーバーの名前（Servers）、すぐに知らせるスコアの下限（UrgentScore）と、スコアの変化の通知だけ。使う取得元と、製品名への当て方は、プログラムが持つ
+# 人が書くのは、名前、通知の範囲（Level）、MySQL と個別に入れたソフトの版（Version）、MySQL の接続部品（Connectors）、サーバーの名前（Servers）、すぐに知らせるスコアの下限（UrgentScore）と、スコアの変化の通知だけ。使う取得元と、製品名への当て方は、プログラムが持つ
 # （下の表と、src/Names.ps1）。
 # ファイルは、全体が通ったときだけ使う。1か所でも通らなければ、そのファイルは使わない。
 # 通る項目だけを使うことも、既定の値に切り替えることもしない。通らなかったときは、場所と理由を
 # 返す。前に通った設定で続けるかどうかは、呼び出し側（収集）が決める（8章）。
 # JSON は、この部品が自分で読む。2つの PowerShell は、書き間違い（同じ項目が2回ある、余分な
 # 「,」、コメントなど）の受け方が違い、黙って通すものがあるため。場所は、行の番号で示す。
-# src/Store.ps1（ファイルの読み取り）、src/Names.ps1、src/MySqlVersion.ps1（版の形）が要る。
+# src/Store.ps1（ファイルの読み取り）、src/Names.ps1、src/MySqlVersion.ps1 と src/SoftwareVersion.ps1（版の形）が要る。
 
 $script:CWSettingsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\settings.json'
 # 基本の製品（7.3 の表）: 設定に書ける名前と、その製品の行を持つ取得元。NeedsVersion: 版を必ず書く製品。Servers: サーバーの一覧（7.4）で絞れるか。
@@ -245,17 +245,17 @@ function ConvertTo-CWSettingsStep {
 }
 
 function ConvertTo-CWSettingsVersion {
-    # 使っている版。Basic は、上の表の製品。版を書かない製品では $null。
+    # 基本の製品の、使っている版の一覧。Basic は、上の表の製品。書けるのは、版を書く製品の、1つの版だけ。版を書かない製品では、空。
     param([Parameter(Mandatory = $true)][Collections.IDictionary]$Item, [Parameter(Mandatory = $true)]$Basic, [Parameter(Mandatory = $true)][string]$Where)
     $written = @($Item.Keys) -ccontains 'Version'
     if (-not $Basic['NeedsVersion']) {
-        if ($written) { throw ($Where + ' に、Version は書けません（書けるのは MySQL だけ）。') }
-        return $null
+        if ($written) { throw ($Where + ' に、Version は書けません（書けるのは、MySQL と、Software に書くソフトだけ）。') }
+        return , [string[]]@()
     }
     if (-not $written) { throw ($Where + ' に、項目がありません: Version（使っている RDS for MySQL の版。例: "8.4.13"）') }
     $version = $Item['Version']
     if ($version -isnot [string] -or $null -eq (ConvertTo-CWMySqlVersion $version)) { throw ($Where + '.Version が、版の形ではありません: ' + [string]$version + '（"8.4.13"、"8.4.13.R5"、"8.0.46-RDS.20261202" のように書く）') }
-    return $version
+    return , [string[]]@($version)
 }
 
 function ConvertTo-CWSettingsVersionList {
@@ -326,8 +326,8 @@ function ConvertTo-CWSettings {
     # 使う形にして返す。最初に見つけた問題で、項目の場所と理由を示して例外を投げる。
     # 返すもの: Products（基本の製品）、Software（個別に入れたソフト）、Targets（その両方。監視
     # 製品）、UrgentScore（すぐに知らせるスコアの下限）、ScoreChange。監視製品は @{ Name; Key = そろえた名前; Kind = Product か Software;
-    # Source = 基本の製品の取得元; Version = 使っている版（MySQL だけ。ほかは $null）; Connectors = 使っている MySQL の接続部品
-    # （ConvertTo-CWSettingsConnectors の形。ほかの製品では空）; Level = 通知の範囲; Except = 書かれた除く名前; ExceptKeys = そろえた
+    # Source = 基本の製品の取得元; Versions = 使っている版の一覧（MySQL では1つ。個別に入れたソフトで書いていないときと、ほかの
+    # 製品では、空）; Connectors = 使っている MySQL の接続部品（ConvertTo-CWSettingsConnectors の形。ほかの製品では空）; Level = 通知の範囲; Except = 書かれた除く名前; ExceptKeys = そろえた
     # 除く名前; Servers = 一覧で絞るときの、サーバーの名前（絞らなければ空） }。
     param([AllowNull()]$Value)
     Assert-CWSettingsObject $Value @('Products', 'Software', 'ScoreChange') -Optional @('UrgentScore') -Where '設定'
@@ -348,19 +348,25 @@ function ConvertTo-CWSettings {
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Version = (ConvertTo-CWSettingsVersion $list[$i] $basic $where); Connectors = (ConvertTo-CWSettingsConnectors $list[$i] $basic $where); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys; Servers = (ConvertTo-CWSettingsServers $list[$i] $where $basic.Servers) })
+        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Versions = (ConvertTo-CWSettingsVersion $list[$i] $basic $where); Connectors = (ConvertTo-CWSettingsConnectors $list[$i] $basic $where); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys; Servers = (ConvertTo-CWSettingsServers $list[$i] $where $basic.Servers) })
     }
     $software = [Collections.Generic.List[object]]::new()
     $list = ConvertTo-CWSettingsList $Value['Software'] 'Software'
     for ($i = 0; $i -lt $list.Length; $i++) {
         $where = 'Software[' + $i + ']'
-        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except') -Where $where
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except', 'Version') -Where $where
         $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
         $key = ConvertTo-CWNameWords $name
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Version = $null; Connectors = @(); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys; Servers = @() })
+        $versions = [string[]]@()
+        if (@($list[$i].Keys) -ccontains 'Version') { $versions = ConvertTo-CWSettingsVersionList $list[$i]['Version'] $script:CWSoftwareVersionPattern '"9.0.113" か ["9.0.113", "10.1.50"] のように書く。「.」で区切った数の後に、読めない字（+security-01、-lts など）が付く版は、数だけを書く。分からなければ、Version の項目を消す' ($where + '.Version') }
+        # 公開元は、Java の8を 8u471 のように書く。8.0.472 や 8.472.08.1 を数のまま比べると、どれも「影響なし」になり、見逃す（7.3）。
+        if ((Get-CWNamePhrases $key) -ccontains 'java se') {
+            foreach ($text in $versions) { if ($text -cmatch '^[2-8](?:\.|$)') { throw ($where + '.Version の Java の版が、比べられない形です: ' + $text + '（java -version が示す 1.8.0_472 か、8u472 の形で書く）') } }
+        }
+        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Versions = $versions; Connectors = @(); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys; Servers = @() })
     }
     if ($products.Count + $software.Count -eq 0) { throw 'Products と Software が、どちらも空です。監視するものを、1つ以上書きます。' }
     $change = $Value['ScoreChange']
@@ -386,7 +392,7 @@ function ConvertTo-CWSettingsData {
         $items = [Collections.Generic.List[object]]::new()
         foreach ($item in $Settings.$part) {
             $entry = [ordered]@{ Name = $item.Name; Level = $item.Level; Except = @($item.Except) }
-            if ($item.Version) { $entry['Version'] = $item.Version }
+            if ($item.Versions.Length -gt 0) { $entry['Version'] = $item.Versions; if ($part -ceq 'Products') { $entry['Version'] = $item.Versions[0] } }
             if (@($item.Connectors).Count -gt 0) { $entry['Connectors'] = @(foreach ($connector in $item.Connectors) { [ordered]@{ Name = $connector.Name; Version = @($connector.Versions) } }) }
             if (@($item.Servers).Count -gt 0) { $entry['Servers'] = @($item.Servers) }
             $items.Add($entry)

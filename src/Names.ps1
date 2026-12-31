@@ -4,16 +4,36 @@
 #   当て方:   設定の名前の語が、製品名の中に、同じ順に、続いて現れれば当たり。語の途中には
 #             当たらない（git は gitlab に当たらない）。ただし、英字で終わる名前は、最後の語の
 #             すぐ後に数字だけが続く語にも当たる（log4j は log4j2 に当たる）。
+#   ほかの名前: 終わりの「Server」や番号を除いた名前と、公開元が書く別の名前（docker と moby）でも当てる。
 #   除き方:   そろえた名前の全体が同じときだけ（kernel は kernel-rt を除かない）。
 # 追加の部品は要らない。
 
 $script:CWNameSeparators = [regex]::new('[^a-z0-9]+', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWCpePrefix = 'cpe:2.3:'
+$script:CWCpeSeparator = [regex]::new('(?<=(?:^|[^\\])(?:\\\\)*):', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+# 設定の名前の、終わりの語。除いた名前でも当てる（MongoDB Server は MongoDB でも、BIND 9 は BIND でも）。除くと、広い語（CWNameBroad）
+# だけが残る名前（SQL Server）では、除かない。
+$script:CWNameTail = [regex]::new('(?: (?:server|core|oss|community|edition|enterprise|data center|[0-9]+))+$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:CWNameBroad = @('sql', 'windows', 'web', 'http', 'application', 'database', 'directory', 'mail', 'ftp', 'dns', 'proxy', 'media', 'file', 'print')
+# 設定の名前（そろえたもの）-> 一緒に当てる、公開元が書くほかの名前（7.1 の表）。
+$script:CWOtherNames = @{
+    'node js' = @('nodejs node'); 'nodejs' = @('nodejs node', 'node js')
+    'python' = @('cpython'); 'cpython' = @('python')
+    'docker' = @('docker engine', 'moby'); 'docker engine' = @('docker', 'moby'); 'docker ce' = @('docker', 'docker engine', 'moby'); 'moby' = @('docker', 'docker engine')
+    'java' = @('java se'); 'openjdk' = @('java se'); 'jdk' = @('java se'); 'oracle jdk' = @('java se'); 'corretto' = @('java se'); 'amazon corretto' = @('java se'); 'temurin' = @('java se'); 'eclipse temurin' = @('java se')
+    'erlang' = @('erlang otp'); 'dovecot' = @('ox dovecot ce'); 'roundcube' = @('roundcube webmail'); 'xwiki' = @('xwiki platform')
+    'varnish' = @('varnish cache', 'vinyl cache'); 'varnish cache' = @('varnish', 'vinyl cache')
+    'openssl' = @('openssl library'); 'gitea' = @('gitea open source git server'); 'laravel' = @('laravel framework')
+    'jira' = @('jira software'); 'jira software' = @('jira'); 'kubernetes' = @('kubernetes kubelet', 'kubernetes kube apiserver')
+    'splunk' = @('splunk enterprise'); 'magento' = @('magento open source', 'adobe commerce'); 'wazuh' = @('wazuh manager'); 'joomla' = @('joomla cms'); 'typo3' = @('typo3 cms')
+    'nexus repository' = @('nexus repository manager'); 'nexus repository manager' = @('nexus repository')
+    'curl' = @('libcurl'); 'libcurl' = @('curl'); 'bind9' = @('bind')
+    'httpd' = @('apache http server'); 'apache httpd' = @('apache http server'); 'apache2' = @('apache http server')
+}
 # 製品の記載が無い記録を、説明文で当てたときの行の名前（7.1）。
 $script:CWDescriptionRowName = '製品の記載なし（説明文に名前がある）'
 # 行の名前 -> 名前を当てるときの文（Get-CWRowWords の結果）。行の名前だけで
-# 決まり、変わらない値なので、一度そろえたら使い回す。同じ名前の行は何度も現れ、ソフトの数だけ
-# 繰り返して当てるため。
+# 決まり、変わらない値なので、一度そろえたら使い回す。同じ名前の行は、何度も現れるため。
 $script:CWRowWordsByName = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 
 function ConvertTo-CWNameWords {
@@ -23,6 +43,18 @@ function ConvertTo-CWNameWords {
     return $script:CWNameSeparators.Replace($Text.ToLowerInvariant(), ' ').Trim()
 }
 
+function Get-CWNamePhrases {
+    # 設定の名前（Key。そろえたもの）に当てる名前の、すべて: 書いたままの名前、終わりの語を除いた名前、公開元が書くほかの名前。
+    # 初めのものは、書いたままの名前。空の名前なら、空の一覧。
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Key)
+    $all = [Collections.Generic.List[string]]::new()
+    foreach ($name in @($Key, $script:CWNameTail.Replace($Key, ''))) {
+        if ($name -cne $Key -and $script:CWNameBroad -ccontains $name) { continue }
+        foreach ($phrase in (@($name) + @($script:CWOtherNames[$name]))) { if ($phrase -and -not $all.Contains($phrase)) { $all.Add($phrase) } }
+    }
+    return , $all.ToArray()
+}
+
 function Test-CWNamePhrase {
     # Words（そろえた製品名）の中に、Phrase（そろえた設定の名前）が、語のまとまりとして入っているか。
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Words, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Phrase)
@@ -30,7 +62,7 @@ function Test-CWNamePhrase {
     $text = ' ' + $Words + ' '
     if ($text.Contains(' ' + $Phrase + ' ')) { return $true }
     # 英字で終わる名前は、すぐ後に続く数字を飛ばして、そこで語が終われば当たり。数字で終わる名前は、
-    # 別の番号に当たるので（Foo 2 と Foo 21）、飛ばさない。
+    # 別の番号に当たるので（Foo2 と Foo21）、飛ばさない。
     if ([char]::IsDigit($Phrase[$Phrase.Length - 1])) { return $false }
     $at = $text.IndexOf(' ' + $Phrase, [StringComparison]::Ordinal)
     while ($at -ge 0) {
@@ -42,12 +74,17 @@ function Test-CWNamePhrase {
     return $false
 }
 
+function Split-CWCpe([string]$Cpe) {
+    # CPE 2.3 の文字列を、欄に分ける。「\:」は、名前の中の字（lemonldap\:\:ng）で、区切りではない。
+    return , $script:CWCpeSeparator.Split($Cpe)
+}
+
 function Get-CWCpeNames {
     # CPE 2.3 の文字列の、開発元の部分と製品の部分。CPE の形でなければ $null。
     # 版や動作環境の部分（target_sw の wordpress など）は、製品名ではないので返さない。
     param([AllowNull()][AllowEmptyString()][string]$Cpe)
     if (-not $Cpe -or -not $Cpe.StartsWith($script:CWCpePrefix, [StringComparison]::OrdinalIgnoreCase)) { return $null }
-    $parts = $Cpe.Split(':')
+    $parts = Split-CWCpe $Cpe
     if ($parts.Length -lt 5) { return $null }
     return [ordered]@{ Vendor = $parts[3]; Product = $parts[4] }
 }
@@ -62,24 +99,51 @@ function Get-CWRowWords {
     return ConvertTo-CWNameWords $name
 }
 
-function Get-CWNamedRows {
-    # 観測の行のうち、Phrase（そろえたソフトの名前）に当たるもの。行の記載が無い観測（Rows が
-    # 無いか空）は、説明文に当て、当たれば、その旨の行を1つ返す（7.1 の「個別に入れたソフト」）。
-    param([AllowNull()]$Rows, [AllowNull()][AllowEmptyString()][string]$Description, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Phrase)
-    $hits = [Collections.Generic.List[object]]::new()
-    $any = $false
+function Get-CWRowsWords {
+    # 観測の行（Rows）の、名前を当てるときの文。行と同じ順。行の記載が無い観測（Rows が無いか空）では、
+    # 説明文（Description）をそろえたもの1つ。
+    param([AllowNull()]$Rows, [AllowNull()][AllowEmptyString()][string]$Description)
+    $all = [Collections.Generic.List[string]]::new()
     foreach ($row in $Rows) {
-        $any = $true
         $name = [string]$row['Name']
         $words = $null
         if (-not $script:CWRowWordsByName.TryGetValue($name, [ref]$words)) {
             $words = Get-CWRowWords $row
             $script:CWRowWordsByName[$name] = $words
         }
-        if (Test-CWNamePhrase -Words $words -Phrase $Phrase) { $hits.Add($row) }
+        $all.Add($words)
     }
-    if (-not $any -and (Test-CWNamePhrase -Words (ConvertTo-CWNameWords $Description) -Phrase $Phrase)) {
-        $hits.Add([ordered]@{ Name = $script:CWDescriptionRowName; Item = $null; Scope = $null; Status = 'Affected' })
+    if ($all.Count -eq 0) { $all.Add((ConvertTo-CWNameWords $Description)) }
+    return , $all.ToArray()
+}
+
+function Get-CWSourceWords {
+    # 1つの CVE の、NVD と KEV の観測（Sources。取得元 -> @{ Content }）の、名前を当てるときの文を、すべてつないだもの。
+    # この文に名前の文字が入っていないソフトには、当たる行が無い。ソフトごとに行をたどる前に、外すために使う。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources)
+    $all = [Collections.Generic.List[string]]::new()
+    foreach ($source in @('NVD', 'CISAKEV')) {
+        if (-not (Test-CWKey $Sources $source)) { continue }
+        $content = $Sources[$source]['Content']
+        $all.AddRange([string[]](Get-CWRowsWords -Rows $content['Rows'] -Description ([string]$content['Description'])))
+    }
+    return [string]::Join("`n", $all)
+}
+
+function Get-CWNamedRows {
+    # 観測の行のうち、Phrases（Get-CWNamePhrases の結果）のどれかに当たるもの。行の記載が無い観測（Rows が
+    # 無いか空）は、説明文に当て、当たれば、その旨の行を1つ返す（7.1 の「個別に入れたソフト」）。
+    param([AllowNull()]$Rows, [AllowNull()][AllowEmptyString()][string]$Description, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Phrases)
+    $words = Get-CWRowsWords -Rows $Rows -Description $Description
+    $hits = [Collections.Generic.List[object]]::new()
+    $count = 0
+    foreach ($row in $Rows) {
+        # 名前の文字が入っていなければ、当たらない。関数を呼ぶのは遅いので、入っている行だけを、語の切れ目まで見る。
+        foreach ($phrase in $Phrases) { if ($words[$count].Contains($phrase) -and (Test-CWNamePhrase -Words $words[$count] -Phrase $phrase)) { $hits.Add($row); break } }
+        $count++
+    }
+    if ($count -eq 0) {
+        foreach ($phrase in $Phrases) { if (Test-CWNamePhrase -Words $words[0] -Phrase $phrase) { $hits.Add([ordered]@{ Name = $script:CWDescriptionRowName; Item = $null; Scope = $null; Status = 'Affected' }); break } }
     }
     return , $hits.ToArray()
 }

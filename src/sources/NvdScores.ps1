@@ -9,6 +9,8 @@ $script:CWNvdFeedFirstYear = 2002
 $script:CWNvdScoreMetric = [regex]::new('"source"\s*:\s*"([^"]*)",\s*"type"\s*:\s*"[^"]*",\s*"cvssData"\s*:\s*\{\s*"version"\s*:\s*"([0-9.]+)"[^{}]*?"baseScore"\s*:\s*([0-9.]+)', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreField = [regex]::new('"cvssData"\s*:', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreRejected = [regex]::new('"vulnStatus"\s*:\s*"Rejected"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+# 採点の並び（採点者、CVSS の版、スコア）-> スコアの文。並びだけで決まる値なので、使い回す。同じ並びが、何千もの CVE に現れるため。
+$script:CWNvdScoreLines = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 # 採点者の名前。NVD は、メールアドレスか、組織の番号（UUID）で書く。番号のうち、数の多い2つに、名前を付ける。
 $script:CWNvdScoreNames = @{ 'nvd@nist.gov' = 'NVD'; '134c704f-9b21-4f2e-91b3-4a467353bcc0' = 'CISA'; '416baaa9-dc9f-4396-8d5f-8c081fb06d67' = 'kernel.org' }
 
@@ -39,31 +41,32 @@ function Get-CWNvdTopScore {
 }
 
 function Read-CWNvdScores {
-    # Reader の応答を読み、Table に、CVE -> いちばん高いスコアの文（Get-CWNvdTopScore。無ければ空）を入れる。
-    # 返すものは、Read-CWNvdRecords と同じ。
-    param([Parameter(Mandatory = $true)][IO.TextReader]$Reader, [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Table)
-    return Read-CWNvdRecords -Reader $Reader -Each {
-        param([string[]]$Ids, [string[]]$Bodies)
-        $fields = 0
-        $metrics = 0
-        for ($i = 0; $i -lt $Ids.Length; $i++) {
-            $values = $script:CWNvdScoreMetric.Matches($Bodies[$i])
-            $metrics += $values.Count
-            $fields += $script:CWNvdScoreField.Matches($Bodies[$i]).Count
-            $line = ''
-            if ($values.Count -gt 0 -and -not $script:CWNvdScoreRejected.IsMatch($Bodies[$i])) { $line = Get-CWNvdTopScore -Metrics $values -Key $Ids[$i] }
-            $Table[$Ids[$i]] = $line
+    # Bodies（CVE ごとの記録の文。Ids は、その CVE の ID）を読み、Table に、CVE -> いちばん高いスコアの文（Get-CWNvdTopScore。無ければ空）を入れる。
+    param([Parameter(Mandatory = $true)][string[]]$Ids, [Parameter(Mandatory = $true)][string[]]$Bodies, [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Table)
+    $fields = 0
+    $metrics = 0
+    for ($i = 0; $i -lt $Ids.Length; $i++) {
+        $values = $script:CWNvdScoreMetric.Matches($Bodies[$i])
+        $metrics += $values.Count
+        $fields += $script:CWNvdScoreField.Matches($Bodies[$i]).Count
+        $line = ''
+        if ($values.Count -gt 0 -and -not $script:CWNvdScoreRejected.IsMatch($Bodies[$i])) {
+            $list = ''
+            foreach ($value in $values) { $list += $value.Groups[1].Value + '|' + $value.Groups[2].Value + '|' + $value.Groups[3].Value + '|' }
+            if (-not $script:CWNvdScoreLines.TryGetValue($list, [ref]$line)) {
+                $line = Get-CWNvdTopScore -Metrics $values -Key $Ids[$i]
+                $script:CWNvdScoreLines[$list] = $line
+            }
         }
-        if ($fields -ne $metrics) { throw ('NVD の応答に、読めない採点があります（' + $fields + ' 件のうち、読めたのは ' + $metrics + ' 件）。') }
+        $Table[$Ids[$i]] = $line
     }
+    if ($fields -ne $metrics) { throw ('NVD の応答に、読めない採点があります（' + $fields + ' 件のうち、読めたのは ' + $metrics + ' 件）。') }
 }
 
 function ConvertFrom-CWNvdScorePage {
     # CVE API 2.0 の1ページを、ConvertFrom-CWNvdPage と同じ形にしたもの。Records は、CVE -> スコアの文。
     param([Parameter(Mandatory = $true)][string]$Text)
-    $table = [ordered]@{}
-    $reader = [IO.StringReader]::new($Text)
-    try { $read = Read-CWNvdScores -Reader $reader -Table $table }
-    finally { $reader.Dispose() }
-    return [ordered]@{ Total = $read.Total; Start = $read.Start; Count = $read.Count; Records = $table; Unread = @() }
+    $pageTable = [ordered]@{}
+    $read = Read-CWNvdRecords -Reader ([IO.StringReader]::new($Text)) -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $pageTable }
+    return [ordered]@{ Total = $read.Total; Start = $read.Start; Count = $read.Count; Records = $pageTable; Unread = @() }
 }

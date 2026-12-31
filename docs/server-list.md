@@ -2,7 +2,7 @@
 
 サーバーに入っているものを、サーバーで人が1回だけ命令を動かして調べ、結果のファイルを1つ、Windows に持ち出す手順です。Critical Watch は、サーバーでは動きません。サーバーには、スクリプトもソフトも置きません。
 
-RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべてのサーバーで、1台に1回ずつ、混んでいない時間に行います。** ディスク全体のファイルの名前をたどるためです。 2か月に1回と、パッケージを更新したとき、加えたとき、サーバーを増やしたときに、取り直します。
+RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべてのサーバーで、1台に1回ずつ、混んでいない時間に行います。** ディスク全体のファイルの名前をたどるためです。2か月に1回と、パッケージを更新したとき、加えたとき、サーバーを増やしたときに、取り直します。
 
 ## 手順
 
@@ -10,10 +10,18 @@ RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべての�
 2. サーバーに、`sudo` を使える利用者でサインインし、結果を置くフォルダー（ふつうは、ホームフォルダー）に移ります。
 3. 下の「貼り付ける命令」の全部を写し、サーバーの画面に貼り付けて、Enter を押します。
 4. `sudo` がパスワードを聞いたら、打ちます。貼り付けた文字が、パスワードの欄に入ることはありません。
-5. 終わるまで待つと、「できたファイル: …/<サーバーの名前>.txt」と出ます。「調べられなかった所が…」と出ても、ファイルは使えます。ファイルの `unread` の行にある所だけを、人が別に確かめます。かかる時間は、ファイルの数で変わります。公開コンテナーでは1秒ほどでしたが、本番のサーバーはファイルが多いので、もっと長くかかる見込みです。途中で止めたいときは、Ctrl+C を押します。止めた回のファイルは使われません。
+5. 終わるまで待つと、「できたファイル: …/<サーバーの名前>.txt」と出ます。「調べられなかった所が…」と出ても、ファイルは使えます。ファイルの `unread` と `part-unread` の行にある所だけを、人が別に確かめます。かかる時間は、ファイルの数で変わります。公開コンテナーでは約5秒でした。Java のプログラム（`.jar`）が3,000個、6.7 GB あるサーバーで、約3分の見込みです（開発用の PC の中で測った値です）。途中で止めたいときは、Ctrl+C を押します。止めた回のファイルは使われません。
 6. そのファイルを、この PC の `output\サーバーの一覧\` に、名前を変えずに置きます。改行や文字コードの印（BOM）が変わっても、読めます。取り直したときは、同じ名前のファイルを置き換えます。
 7. すべてのサーバーの分がそろったら、`config\settings.json` の、その製品の `Servers` に、ファイルの名前から `.txt` を除いたものを、すべて書きます。
 8. サーバーに残った結果のファイルは、消してかまいません。
+
+## 一覧を取ったら、サポートの終わった部品が無いかを見る（RHEL 8）
+
+RHEL 8 の部品には、RHEL 8 より先に、サポートが終わるものがあります。終わった部品の脆弱性は、Red Hat が書かないので、**入っていても、このシステムには何も届きません。** 一覧を取ったときに、人が確かめます。
+
+1. Red Hat の [RHEL Application Streams Life Cycle](https://access.redhat.com/support/policy/updates/rhel-app-streams-life-cycle) のページの、「RHEL 8 Application Streams Release Life Cycle」の表で、「Retirement Date」の月が過ぎた部品を見ます。
+2. その部品が、一覧のファイルに無いかを探します。`Node.js 20` は `nodejs:20`、`Python 3.9` は `python39:3.9` のように、名前と番号でつないだ形か、`java-11-openjdk`（OpenJDK 11）、`python3.11`、`dotnet-runtime-8.0` のような、番号の付いた名前で書いてあります。
+3. あれば、サポート中の版に替えます。替えるまでの間は、`config\settings.json` の `Software` に、名前と版（`Node.js`、`20.20.2` など）を書くと、NVD がその版に影響ありと書いたものは、届きます。
 
 ## うまくいかないとき
 
@@ -31,28 +39,40 @@ RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべての�
 - **ほかの処理を優先します。** CPU は、いちばん低い優先度（`nice`）で動きます。`ionice` があるサーバーでは、ディスクも、ほかの処理が使っていないときだけ使います。ただし、ディスクの設定によっては効きません。
 - はじめの5行は、貼り付けた文字が、1つも欠けず、変わっていないことを、照合値（`cksum`）で確かめます。違えば、何も調べずに止まります。最後の行が届くまで、何も動きません。
 - 1つ目に、入っている RPM の一覧を書きます。版、元のパッケージ、入れた時刻です。
-- 2つ目に、OS の配布元のほかから入れたものを書きます。設定の `Software` に書く名前を、人が選ぶためです。種類は、下の表です。
+- 2つ目に、OS の配布元のほかから入れたものを書きます。設定の `Software` に書く名前と版、`MySQL` の `Connectors` に書く接続部品の名前と版を、人が選ぶためです。種類は、下の表です。
 - 同じ所で、コンテナーのイメージと Flatpak が、どこかにあるかも調べます。**どのサーバーにも無ければ、その分の脆弱性は、届かなくなります。** `unread` の行が1つでもあるサーバーは、「無い」と言い切れないので、今までどおり届きます。
 - 3つ目に、終わりの印を書きます。サーバーが起動した時刻と、動いている kernel の版は、更新の後に再起動したかを確かめるためです。行の数は、持ち出す途中で欠けたことを、PC で見つけるためです。
 - 起動の引数と環境変数は、パスワードが混じることがあるので、書きません。
 
 | 種類 | 中身 |
 |---|---|
-| `rpm-other` | OS の配布元でない RPM |
+| `rpm-other` | OS に付いているものでない RPM。RHEL 8 に入れた AWS の RPM（`amazon-ssm-agent` など）、Red Hat の別の製品の RPM（JBoss Web Server の Tomcat など）、Amazon Linux 2023 の補助の置き場（SPAL）の RPM も出る。どれも、このシステムが読む、OS の勧告には載らない |
 | `running`、`service` | RPM のものでない、動いているプログラムとサービス |
-| `path` | `/opt`、`/usr/local`、`/srv` の中身 |
-| `java`、`python`、`npm` | Java、Python、npm の部品。ソフトの中に入っている部品も、すべて出る。数百行になることがある |
+| `path` | `/opt`、`/usr/local`、`/srv`、`/var/www` の中身。WordPress のような、Web の公開フォルダーに置いたものも出る |
+| `java`、`python`、`npm` | Java、Python、npm の部品。WAR、EAR、1つにまとめた JAR、Jenkins のプラグイン、zip の中の部品も出る。場所の `!/` の後が、書庫の中の場所。数百行になることがある |
+| `connector` | MySQL の接続部品。名前と版は、設定の `Connectors` に、そのまま書ける。版が空なら、読み取れなかったので、場所のファイルを人が確かめる |
 | `container` | コンテナーのイメージの名前（root のもの）。中身は見ない |
 | `container-store` | コンテナーのイメージの置き場所。どの利用者のものでも、1つでもあれば出る |
 | `flatpak` | Flatpak で入れたもの。どの利用者のものでも出る |
 | `unread` | 調べられなかった所。読めないフォルダー、ネットワークの先のフォルダー、イメージの一覧を読めなかった `docker` か `podman` |
+| `part-unread` | 開けなかった書庫。壊れているもの、暗号化されているもの、広げると 256 MB を超えるもの。サーバーに Python が無いときも出る |
+
+次のものは、この命令では見つけられません。使っているかを、サーバーの担当者に確かめます。
+
+- 上の `path` の場所のほかに置いた、動いていないプログラム（Java、Python、npm の部品は、どこにあっても出る）
+- Ruby（gem）、PHP（Composer）、Go、Rust の部品
+- C や C++ のプログラムに、作るときに組み込んだ接続部品（静的リンク）
+- 1つの実行ファイルにまとめたプログラム（PyInstaller、.NET の単一ファイル）の中の部品
+- コンテナーのイメージの中の部品
+- `tar.gz` などの、zip でない書庫の中の部品
+- このサーバーではなく、ほかの所（AWS Lambda、別の PC など）から MySQL につなぐプログラムの部品
 
 ## 貼り付ける命令
 
 ```bash
 $([ "$(id -u)" = 0 ] || echo sudo) bash -c '
 text="$(tr -d "\r" | LC_ALL=C grep -av "^ *\(#.*\)\?$")"
-[ "$(printf "%s\n" "$text" | cksum)" = "2652531050 4711" ] || {
+[ "$(printf "%s\n" "$text" | cksum)" = "2129855102 9011" ] || {
   echo "止めました: 貼り付けた文字が、欠けたか、変わっています。何も調べていません。もう一度、全部を貼り付けてください"; exit 2; }
 nice -n 19 $(command -v ionice >/dev/null && echo ionice -c3 -t) bash -c "$text" < /dev/null' <<'CRITICAL_WATCH_END'
 export LC_ALL=C
@@ -65,12 +85,17 @@ out="$(uname -n).txt"
 stop() { echo "止めました: $1。$out は使えません" >&2; exit 2; }
 
 # 1. RPM の一覧。結果のファイルは、始めの印から書き始める
-echo '# critical-watch 2' > "$out" || stop "今のフォルダーに書けません"
+echo '# critical-watch 3' > "$out" || stop "今のフォルダーに書けません"
 rpm -qa --qf '%{NAME}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{INSTALLTIME}\t%{SUMMARY}\n' >> "$out" ||
   stop "RPM の一覧を作れません"
 echo "# software" >> "$out"
 
 # 2. OS の配布元のほかから入れたもの。欄: 種類、名前、版、場所か提供元
+# OS の配布元の RPM。中の部品も、OS の配布元が直すので、調べない。提供元の名前の全体で決める。RHEL に入れた AWS の RPM と、
+# Amazon Linux の補助の置き場 (SPAL) の RPM は、OS の配布元が脆弱性を知らせないので、含めない。Red Hat の別の製品 (JBoss など) の
+# RPM も同じ。版の el8 の後に、字が続くので分かる (el8jws など)
+vendor='^Red Hat, Inc[.]$'
+! grep -q '^ID="*amzn' /etc/os-release || vendor='^Amazon( Linux|[.]com| Web Services, Inc)?$'
 # 調べない場所: 仮の置き場、コンテナーの中身。ネットワークの先のフォルダーも調べず、unread に書く
 # コンテナーのイメージがある印 (podman、docker、containerd)。どの利用者のものでも、動いていなくても残る
 images=(-type f '(' -path '*-images/images.json' -size +2c -o -path '*/imagedb/content/sha256/*' -o
@@ -83,16 +108,18 @@ walk() {
     '(' -fstype nfs -o -fstype nfs4 -o -fstype cifs -o -fstype autofs ')' -printf 'net\t%p\n' -prune -o \
     "${images[@]}" -o -type l -regex '.*/(app|runtime)/[^/]+/[^/]+/[^/]+/active' -printf 'flatpak\t%p\n' -o \
     -type d -name node_modules ! -path '*/node_modules/*' -printf 'npm\t%p\n' -o \
-    -type f '(' -name '*.jar' -o -name '*.war' -o -name '*.ear' ')' -printf 'java\t%p\n' -o \
-    -type f -path '*.dist-info/METADATA' -printf 'python\t%p\n' 2>&1
+    -type f -iregex '.*\.(jar|war|ear|rar|sar|hpi|jpi)' -printf 'java\t%p\n' -o \
+    -type f -regex '.*\.dist-info/METADATA|.*\.egg-info/PKG-INFO|.*/EGG-INFO/PKG-INFO' -printf 'python\t%p\n' -o \
+    -type f '(' -iregex '.*\.(zip|whl|egg|pyz|nupkg)' -o -regex '.*/(com/mysql/(cj/(core/)?Constants|jdbc/DatabaseMetaData)\.class|mysql/connector/version\.py|@mysql/xdevapi/package\.json|libmyodbc[0-9][^S/]*\.so|libmysqlcppconn[^/]*|MySql\.Data\.dll)' ')' -printf 'part\t%p\n' 2>&1
   code=$?
   [ "$code" -le 1 ] || printf 'find: 終了コード %s\n' "$code"
 }
 owned() { rpm -qf --quiet "$1" >/dev/null 2>&1; }
+os_owned() { rpm -qf --qf '%{RELEASE}\t%{VENDOR}\n' "$1" 2>/dev/null | grep -v '[.]el8[a-z]' | cut -f 2 | grep -qE "$vendor"; }
 npm_parts() {
   # 1つの node_modules の、いちばん上の部品
   for file in "$1"/*/package.json "$1"/@*/*/package.json; do
-    [ -f "$file" ] && ! owned "$file" || continue
+    [ -f "$file" ] && ! os_owned "$file" || continue
     # 名前は、置き場所の名前が package.json の name のどれかと同じなら、それ。作者などの name と
     # 紛れないため。どれとも違えば (別名で入れたもの)、はじめの name
     name="${file#"$1"/}"; name="${name%/package.json}"
@@ -102,10 +129,76 @@ npm_parts() {
     printf 'npm\t%s\t%s\t%s\n' "$name" "$version" "$file"
   done
 }
+inside() {
+  # jar、war、zip などの書庫の中の部品 (java、python) と、MySQL の接続部品 (connector)。入力は、ファイルの場所。書庫は、広げずに読む
+  python="$(command -v /usr/libexec/platform-python python3 | head -n 1)"
+  [ -n "$python" ] && "$python" -I -c '
+import io, os, re, sys, zipfile
+java = re.compile(r"\.(jar|war|ear|rar|sar|hpi|jpi)$", re.I)
+book = re.compile(r"\.(jar|war|ear|rar|sar|hpi|jpi|zip|whl|egg|pyz|nupkg)$", re.I)
+info = re.compile(r"\.dist-info/METADATA$|\.egg-info/PKG-INFO$|(^|/)EGG-INFO/PKG-INFO$")
+maven = re.compile(r"(^|/)META-INF/maven/[^/]+/([^/]+)/pom\.properties$")
+# 接続部品のファイルの名前、設定に書く名前、版の書き方 (C++ は、ファイルの名前にある)
+tools = [(re.compile("(^|/)(" + a + ")$"), "Connector/" + b, re.compile(c, re.S)) for a, b, c in [
+  (r"com/mysql/(cj/(core/)?Constants|jdbc/DatabaseMetaData)\.class", "J", rb"mysql-connector-j(?:ava)?-([0-9.]+)"),
+  (r"mysql/connector/version\.py", "Python", rb"VERSION = \(([0-9, ]+)"),
+  (r"@mysql/xdevapi/package\.json", "Node.js", rb"\"version\": *\"([0-9.]+)"),
+  (r"libmyodbc[0-9][^S/]*\.so", "ODBC", rb"[^0-9]0?([0-9]{2}\.[0-9]{2}\.[0-9]{4})[^0-9]"),
+  (r"libmysqlcppconn[^/]*", "C++", rb"^[^\n]*\.so\.[0-9]+\.([0-9]+\.[0-9]+\.[0-9]+)\n"),
+  (r"MySql\.Data\.dll", "NET", rb"P.r.o.d.u.c.t.V.e.r.s.i.o.n.(?:\0\0)+((?:[0-9.]\0)+)")]]
+def show(*cells):
+  line = "\t".join(re.sub(r"[\t\r\n]", " ", cell) for cell in cells) + "\n"
+  sys.stdout.buffer.write(line.encode("utf-8", "surrogateescape"))
+def tool(name, data):
+  for shape, title, version in tools:
+    if shape.search(name):
+      hit = version.search(name.encode("utf-8", "surrogateescape") + b"\n" + data)
+      return title, ".".join(str(int(n)) for n in re.findall(rb"[0-9]+", hit.group(1).replace(b"\0", b""))) if hit else ""
+def look(path, source, room, depth):
+  found = {}
+  with zipfile.ZipFile(source) as box:
+    for item in box.infolist():
+      name = item.filename
+      place = path + "!/" + name
+      own = maven.search(name)
+      if java.search(name): show("java", os.path.basename(name), "", place)
+      if not (own or book.search(name) or info.search(name) or any(shape.search(name) for shape, _, _ in tools)): continue
+      try:
+        # 広げた中身を、メモリーに合わせて 256 MB までに収める。書庫の重なりは、8つまで
+        if item.file_size > room or depth > 8: raise ValueError
+        data = box.read(item)
+        if book.search(name): look(place, io.BytesIO(data), room - len(data), depth + 1)
+        elif own:
+          # 1つにまとめた jar の、元の部品。書庫の名前と同じ部品は、もう出ている
+          version = re.search(rb"(?m)^version=(\S+)", data)
+          if not os.path.basename(path).startswith(own.group(2)): show("java", own.group(2), version.group(1).decode("ascii", "replace") if version else "", path)
+        elif info.search(name):
+          cells = [re.search("(?m)^" + key + ": *(.*?)\r?$", data.decode("utf-8", "replace")) for key in ("Name", "Version")]
+          show("python", *[cell.group(1) if cell else "" for cell in cells], place)
+        else:
+          title, version = tool(name, data)
+          found[title] = found.get(title) or version
+      except Exception: show("part-unread", "", "", place)
+  for title in found: show("connector", title, found[title], path)
+done = set()
+for line in sys.stdin.buffer:
+  path = line.rstrip(b"\n").decode("utf-8", "surrogateescape")
+  try:
+    with open(path.encode("utf-8", "surrogateescape"), "rb") as file:
+      if book.search(path): look(path, file, 268435456, 1)
+      else:
+        row = tool(path, file.read())
+        # 1つの接続部品の、いくつものファイルは、1行にする
+        if row and (row, os.path.dirname(path)) not in done: show("connector", row[0], row[1], path)
+        done.add((row, os.path.dirname(path)))
+  except FileNotFoundError: pass
+  except Exception: show("part-unread", "", "", path)
+' || printf 'part-unread\t書庫の中を、最後まで調べられない (Python が無いか、途中で止まった)\t\t\n'
+}
 {
   # OS の配布元でない RPM
   rpm -qa --qf '%{NAME}\t%{VERSION}-%{RELEASE}\t%{VENDOR}\n' |
-    awk -F'\t' '$1 != "gpg-pubkey" && $3 !~ /^(Red Hat, Inc\.|Amazon Linux|Amazon\.com)/ { print "rpm-other\t" $0 }'
+    awk -F'\t' -v vendor="$vendor" '$1 != "gpg-pubkey" && ($3 !~ vendor || $2 ~ /[.]el8[a-z]/) { print "rpm-other\t" $0 }'
   # 動いているプログラムのうち、RPM のものでないもの (引数は出さない)
   for link in /proc/[0-9]*/exe; do readlink "$link"; done 2>/dev/null | sed 's/ (deleted)$//' | sort -u |
     while IFS= read -r file; do [ -e "$file" ] && ! owned "$file" && printf 'running\t%s\t\t%s\n' "${file##*/}" "$file"; done
@@ -114,17 +207,18 @@ npm_parts() {
     [ -f "$unit" ] && [ ! -L "$unit" ] && ! owned "$unit" && printf 'service\t%s\t\t%s\n' "${unit##*/}" "$unit"
   done
   # 手で入れることの多い場所
-  for path in /opt/* /usr/local/* /usr/local/bin/* /usr/local/sbin/* /usr/local/lib/* /srv/*; do
+  for path in /opt/* /usr/local/* /usr/local/bin/* /usr/local/sbin/* /usr/local/lib/* /srv/* /var/www/* /var/www/html/*; do
     [ -e "$path" ] && ! owned "$path" && printf 'path\t%s\t\t%s\n' "${path##*/}" "$path"
   done
   # コンテナーと Flatpak を使っているか、Java、Python、npm の部品、調べられなかった場所
-  store=
-  walk | while IFS=$'\t' read -r kind file; do
+  walk | { store= parts=
+  while IFS=$'\t' read -r kind file; do
     case "$kind" in
       net) printf 'unread\tネットワークの先のフォルダー\t\t%s\n' "$file" ;;
       # Log4j など。版は、ファイル名から人が読む
-      java) owned "$file" || printf 'java\t%s\t\t%s\n' "${file##*/}" "$file" ;;
-      python) owned "$file" || awk -v f="$file" '/^Name: /&&!n{n=$2} /^Version: /&&!v{v=$2} /^$/{exit} END{print "python\t" n "\t" v "\t" f}' "$file" ;;
+      java) os_owned "$file" || { printf 'java\t%s\t\t%s\n' "${file##*/}" "$file"; parts+="$file"$'\n'; } ;;
+      part) os_owned "$file" || parts+="$file"$'\n' ;;
+      python) os_owned "$file" || awk -v f="$file" '/^Name: /&&!n{n=$2} /^Version: /&&!v{v=$2} /^$/{exit} END{print "python\t" n "\t" v "\t" f}' "$file" ;;
       # イメージの印は、1つ見つかれば足りる
       image) [ -n "$store" ] || printf 'container-store\t\t\t%s\n' "$file"; store=1 ;;
       flatpak) name="${file%/*/*/active}"; printf 'flatpak\t%s\t\t%s\n' "${name##*/}" "$file" ;;
@@ -134,6 +228,7 @@ npm_parts() {
       *) printf 'unread\t%s\t\t\n' "$kind" ;;
     esac
   done
+  printf '%s' "$parts" | inside; }
   # コンテナーのイメージ
   for tool in docker podman; do
     # イメージがどこにも無ければ、聞かない (podman は、聞くだけで置き場所を作る)
@@ -147,7 +242,7 @@ npm_parts() {
 lines="$(wc -l < "$out")"
 echo "# end $(date -u +%Y-%m-%dT%H:%M:%SZ) boot=$boot kernel=$(uname -r) lines=$lines" >> "$out" || stop "結果を書けません"
 echo "できたファイル: $PWD/$out ($lines 行)"
-unread="$(grep -c '^unread' "$out")"
-[ "$unread" = 0 ] || { echo "調べられなかった所が $unread か所あります。$out の unread の行を見てください"; exit 2; }
+unread="$(grep -c '^\(part-\)\?unread' "$out")"
+[ "$unread" = 0 ] || { echo "調べられなかった所が $unread か所あります。$out の unread と part-unread の行を見てください"; exit 2; }
 CRITICAL_WATCH_END
 ```

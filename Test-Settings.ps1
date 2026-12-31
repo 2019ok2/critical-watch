@@ -23,11 +23,12 @@ foreach ($target in $read.Settings.Targets) {
     $kind = '個別に入れたソフト'
     if ($target.Kind -ceq 'Product') { $kind = '基本の製品' }
     $line = $kind + ': ' + $target.Name + '（通知の範囲: ' + $script:CWSettingsLevels[$target.Level] + '）'
-    if ($target.Version) { $line += '（版: ' + $target.Version + '）' }
+    if ($target.Versions.Length -gt 0) { $line += '（版: ' + ($target.Versions -join '、') + '）' }
     if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
     if (@($target.Servers).Count -gt 0) { $line += '（サーバーの一覧で絞る: ' + (@($target.Servers) -join '、') + '）' }
     Write-Host $line
-    if ($target.Version) {
+    if ($target.Kind -ceq 'Software' -and $target.Versions.Length -eq 0) { Write-Host '  版を書いていないので、直近2か月に変更されたものと、KEV に載っているものだけを知らせる。版が分かれば、Version に書く' }
+    if ($target.Source -ceq 'OracleMySQL') {
         $parts = Format-CWConnectors $target.Connectors
         if ($parts) { Write-Host ('  接続部品: ' + $parts) } else { Write-Host '  接続部品は書いていないので、知らせない。使っていれば、Connectors に、名前と版を書く' }
     }

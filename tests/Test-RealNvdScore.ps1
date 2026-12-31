@@ -1,5 +1,6 @@
 ﻿#Requires -Version 5.1
 # NVD のスコアの調査の、実際の NVD でのテスト（docs/design.md 7.1 の「NVD のスコア」）。約260 MB を受け取るので、時間がかかる。
+# WithSoftware を付けると、個別に入れたソフトを1つ加えて動かす。NVD の調査と、スコアの調査が、1回の取得を分け合うことを確かめる。
 #   (1) 初めの回: 3時間前の時計で、年ごとのファイルのすべてと、その後の変更を取り、最後まで読める。
 #   (2) 続けて動かすと、間が空いていないので、NVD に何も要求しない。
 #   (3) 2回目: 今の時計で、その3時間の変更だけを取る。
@@ -7,8 +8,8 @@
 #       ファイル）と、すべての CVE で同じ。違うものは、NVD に1件ずつ問い合わせて、今の値と比べる。
 #   (5) NVD につながらない回は、「取得できず」で終わり、前の値と、続きの位置が残る。
 # 取った記録は、ほかのテストが使う（tests\RealCount.ps1 の Copy-TestNvd）。
-#   動かし方: tests\Test-RealNvdScore.ps1 -Online
-param([switch]$Online)
+#   動かし方: tests\Test-RealNvdScore.ps1 -Online [-WithSoftware]
+param([switch]$Online, [switch]$WithSoftware)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -22,8 +23,13 @@ $root = New-CWTestFolder 'real-nvd-score'
 $data = Join-Path $root 'data'
 Write-Output ('記録の場所: ' + $root)
 $settingsPath = Join-Path $root 'settings.json'
+$product = [ordered]@{ Name = 'RHEL 8' }
+$software = @()
+$source = @{ Source = 'NVDScore' }
+# 取得元は、1つしか選べない。2つの調査を動かすので、すべての取得元につなぐ。製品は、取得元が小さい MySQL にする。
+if ($WithSoftware) { $product = [ordered]@{ Name = 'MySQL'; Version = '8.4.13' }; $software = @([ordered]@{ Name = 'Apache Tomcat'; Version = '9.0.113' }); $source = @{} }
 Write-CWNewFile -Path $settingsPath -Text (ConvertTo-CWJson ([ordered]@{
-            Products = @([ordered]@{ Name = 'RHEL 8' }); Software = @()
+            Products = @($product); Software = $software
             ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
         }))
 $script:asked = [Collections.Generic.List[string]]::new()
@@ -32,7 +38,7 @@ $script:cut = $false
 $fetch = {
     param($Request)
     $url = [string]$Request['Url']
-    $script:asked.Add($url)
+    if ($url.Contains('nvd.nist.gov/')) { $script:asked.Add($url) }
     if ($script:cut) { $url = 'https://127.0.0.1:9/none' }
     $response = Invoke-CWHttpGet -Url $url -LimitSeconds ([double]$Request['LimitSeconds']) -KeepGzip:([bool]$Request['KeepGzip']) -Packed:([bool]$Request['Packed'])
     if ($url -cmatch '-(2002|2003)\.json\.gz$') { $script:kept[$Matches[1]] = $response['Bytes'] }
@@ -44,7 +50,7 @@ $clock = { [DateTimeOffset]::UtcNow + $script:shift }
 function Invoke-TestScore {
     # 1回収集し、その調査の記録（調査をしなかった回は $null）を返す。
     $script:asked.Clear()
-    $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'NVDScore' -Fetch $fetch -Clock $clock -Echo
+    $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath @source -Fetch $fetch -Clock $clock -Echo
     foreach ($step in (Get-CWItems (Read-CWJsonFile -Path $result.Path).Value['Steps'])) {
         if ([string]$step['Kind'] -ceq 'NVDScore') { return (Read-CWJsonFile -Path (Join-Path $data ('sites\NVDScore\' + $step['RunId'] + '.json'))).Value }
     }
@@ -79,12 +85,18 @@ Assert-CWTrue ([bool]$whole['Whole'] -and [string]$whole['Base'] -ceq [string]$w
 $years = [DateTime]::UtcNow.Year - 2001
 $feeds = @($script:asked | Where-Object { $_ -clike '*.json.gz' }).Count
 Assert-CWEqual $years $feeds '(1) 2002年から今の年までのファイルを、1回ずつ取った。'
+if ($WithSoftware) {
+    $named = (Read-CWJsonFile -Path @(Get-ChildItem -LiteralPath (Join-Path $data 'sites\NVD') -Filter '*.json' -File)[0].FullName).Value
+    $hits = $named['Records'].Count
+    Assert-CWTrue ([string]$named['Result'] -ceq 'Complete' -and $hits -gt 300 -and [string]$named['Position'] -ceq [string]$whole['Position']) ('(1) 同じ取得で、NVD の調査も、最後まで読めた。名前に当たった CVE ' + $hits + ' 件')
+    Write-Output ('確かめた: (1) NVD の調査とスコアの調査が、1回の取得を分け合った。名前に当たった CVE ' + $hits + ' 件')
+}
 $total = $whole['Count']
 $memory = [int]([Diagnostics.Process]::GetCurrentProcess().PeakWorkingSet64 / 1MB)
 Write-Output ('確かめた: (1) スコアのある CVE ' + $total + ' 件。' + [int]$watch.Elapsed.TotalSeconds + ' 秒、API の要求 ' + ($script:asked.Count - $feeds) + ' 回、使ったメモリーの最大（MB）' + $memory)
 
 Assert-CWTrue ($null -eq (Invoke-TestScore)) '(2) 続けて動かした回は、調査をしない。'
-Assert-CWEqual 0 $script:asked.Count '(2) 要求も、しない。'
+Assert-CWEqual 0 $script:asked.Count '(2) NVD への要求も、しない。'
 Write-Output '確かめた: (2) 続けて動かすと、取らない'
 
 $script:shift = [TimeSpan]::Zero

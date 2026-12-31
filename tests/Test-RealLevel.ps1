@@ -37,6 +37,8 @@ $script:limit = 25600
 $script:kept = @{}
 # 前の応答を使うか。
 $script:useOld = $false
+# 取得元が更新されても、最初に取ったものを使い続けるか。
+$script:hold = $false
 $fetch = {
     param($Request)
     if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
@@ -49,6 +51,9 @@ $fetch = {
     $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
     if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
     if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
+    # Red Hat のファイルは、約1時間ごとに更新される。範囲の切り替えの途中で変わると、比べる相手が変わる。前の応答の時刻の
+    # 代わりに、今の時刻より後に変わったかを尋ねると、取得元は、実際の 304（変わっていない）を返す。
+    if ($script:hold -and ($arguments.Contains('IfModifiedSince') -or $arguments.Contains('IfNoneMatch'))) { $arguments.Remove('IfNoneMatch'); $arguments['IfModifiedSince'] = [DateTimeOffset]::UtcNow.ToString('R') }
     $response = Invoke-CWHttpGet @arguments
     if ([int]$response['Status'] -ne 304) {
         if ([string]$Request['Url'] -clike '*cvemap.xml') { $script:kept['RedHat'] = $response['Bytes'] }
@@ -119,6 +124,7 @@ if ($Part -cne 'Change') {
     Read-TestNvd $data
     $names = @('RHEL 8', 'Amazon Linux 2023', 'MySQL')
     $record = Invoke-TestCollection (New-TestSettings 'critical' ([ordered]@{ 'RHEL 8' = 'Critical'; 'Amazon Linux 2023' = 'Critical'; 'MySQL' = 'Critical' }))
+    $script:hold = $true
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $products = [ordered]@{ 'RHEL 8' = (Read-TestRedHat $script:kept['RedHat']); 'Amazon Linux 2023' = (Join-TestVex (Read-TestAlas $script:kept['AmazonLinux2023']) $data); 'MySQL' = (Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:kept['RdsMySQL'])) }
     $kev = Read-TestKev $script:kept['CISAKEV']
@@ -182,6 +188,7 @@ if ($Part -cne 'Change') {
 }
 
 if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
+    $script:hold = $false
     $root = New-CWTestFolder 'real-change'
     $data = Join-Path $root 'data'
     Copy-TestNvd $data

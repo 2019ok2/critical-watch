@@ -5,10 +5,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'Assert.ps1')
 . (Join-Path $PSScriptRoot 'SourceRules.ps1')
-. (Join-Path $script:CWRepositoryRoot 'src\Store.ps1')
-. (Join-Path $script:CWRepositoryRoot 'src\Names.ps1')
-. (Join-Path $script:CWRepositoryRoot 'src\MySqlVersion.ps1')
-. (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')
+. (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
 
 $sample = @'
 {
@@ -96,11 +93,11 @@ Assert-Refused $sample.Replace('"RHEL 8"', '"RHEL8"') @('Products[0].Name', 'RHE
 Assert-Refused $sample.Replace('"RHEL 8"', '"RHEL 9"') @('Products[0].Name', 'RHEL 9') '基本の製品に無い RHEL 9'
 
 # MySQL の版（7.3）: 必ず書く。ほかの製品には書けない。
-Assert-CWEqual '||8.4.13||' (@($settings.Targets | ForEach-Object { $_.Version }) -join '|') '版を持つのは、MySQL だけ。'
+Assert-CWEqual '||8.4.13||' (@($settings.Targets | ForEach-Object { $_.Versions -join ' ' }) -join '|') '版を書いた製品だけが、版を持つ。'
 Assert-Refused $sample.Replace(', "Version": "8.4.13"', '') @('Products[2]', 'Version', '8.4.13') 'MySQL に版が無い'
 foreach ($bad in @('"8.4"', '"8.4.x"', '"8.4.13.5"', '8.4', '""', 'null')) { Assert-Refused $sample.Replace('"8.4.13"', $bad) @('Products[2].Version', '版の形ではありません') ('版の書き間違い: ' + $bad) }
-Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Version": "8.4.13" }') @('Products[1]', 'Version', 'MySQL だけ') 'ほかの製品に版を書いた'
-foreach ($good in @('8.4.13.R5', '8.0.46-RDS.20261202')) { Assert-CWEqual $good (Read-Text $sample.Replace('"8.4.13"', '"' + $good + '"')).Settings.Products[2].Version ('版の形: ' + $good) }
+Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Version": "8.4.13" }') @('Products[1]', 'Version', 'Software に書くソフトだけ') 'ほかの製品に版を書いた'
+foreach ($good in @('8.4.13.R5', '8.0.46-RDS.20261202')) { Assert-CWEqual $good (Read-Text $sample.Replace('"8.4.13"', '"' + $good + '"')).Settings.Products[2].Versions[0] ('版の形: ' + $good) }
 Assert-CWTrue ((Get-CWSettingsText $settings) -cne (Get-CWSettingsText (Read-Text $sample.Replace('8.4.13', '8.4.14')).Settings)) '版が違えば、違う設定（次の収集で判定し直す）。'
 
 # MySQL の接続部品（Connectors。7.3）: 使っているものの、名前と版。書かなければ、無いもの。
@@ -118,6 +115,22 @@ Assert-Refused $parts.Replace(', "Version": "8.0.32.1"', '') @('Products[2].Conn
 foreach ($bad in @('"9.7"', '"9.7.x"', '9.7', '""', 'null', '[]', '["9.7"]', '"8.0.46-RDS.20261202"')) { Assert-Refused $parts.Replace('"8.0.32.1"', $bad) @('Products[2].Connectors[1].Version', '9.7.1') ('接続部品の版の書き間違い: ' + $bad) }
 Assert-Refused $sample.Replace('"Version": "8.4.13"', '"Version": "8.4.13", "Connectors": []') @('Products[2].Connectors', '空です') '空の Connectors'
 Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Connectors": [{ "Name": "Connector/J", "Version": "9.7.1" }] }') @('Products[1]', 'Connectors', 'MySQL だけ') 'ほかの製品に接続部品を書いた'
+
+# 個別に入れたソフトの版（Version。7.3）: 書かなくてもよい。1つか、一覧で書く。
+$tomcat = '{"Products":[],"Software":[{"Name":"Apache Tomcat","Version":["9.0.113","10.1.50","9.0.113"]},{"Name":"OpenSSL","Version":"1.1.1w"},{"Name":"Jenkins"}],"ScoreChange":{"Notify":true,"Direction":"Both","MinimumDifference":0.1,"NotifyNewScorer":true}}'
+$read = Read-Text $tomcat
+Assert-CWTrue $read.Ok ('個別に入れたソフトの版を書ける: ' + $read.Reason)
+Assert-CWEqual '9.0.113 10.1.50|1.1.1w|' (@($read.Settings.Software | ForEach-Object { $_.Versions -join ' ' }) -join '|') '版の一覧。同じ版は、1つとして扱う。書かなければ、空。'
+Assert-CWEqual (Get-CWSettingsText $read.Settings) (Get-CWSettingsText (ConvertTo-CWSettings (ConvertFrom-CWJson -Text (Get-CWSettingsText $read.Settings)))) '記録に残した設定からも、版を読み直せる。'
+Assert-CWTrue ((Get-CWSettingsText $read.Settings) -cne (Get-CWSettingsText (Read-Text $tomcat.Replace('1.1.1w', '3.5.4')).Settings)) '版が違えば、違う設定（次の収集で判定し直す）。'
+foreach ($good in @('9.0.113', '10.1.0-M1', '3.0.0-rc2', '3.15.0a7', '4.1.130.Final', '9.9p1', '8u471', '1.8.0_471', '2.528.3', '7.1.2-13', '2.4.7-p3', '8')) { Assert-CWEqual $good (Read-Text $tomcat.Replace('1.1.1w', $good)).Settings.Software[1].Versions[0] ('版の形: ' + $good) }
+foreach ($bad in @('"12.3.1+security-01"', '"8-11"', '"最新"', '"9.0.x"', '1.1', '""', 'null', '[]', '["最新"]', '{}')) { Assert-Refused $tomcat.Replace('"1.1.1w"', $bad) @('Software[1].Version', '9.0.113') ('個別に入れたソフトの版の書き間違い: ' + $bad) }
+# Java の8は、公開元が書く形（8u471）と比べられる書き方だけを通す。
+foreach ($name in @('Java SE', 'OpenJDK', 'Amazon Corretto')) {
+    $java = $tomcat.Replace('"OpenSSL"', '"' + $name + '"')
+    Assert-CWEqual '1.8.0_472' (Read-Text $java.Replace('1.1.1w', '1.8.0_472')).Settings.Software[1].Versions[0] ($name + ' の版の形')
+    foreach ($bad in @('8.472.08.1', '8.0.472', '8')) { Assert-Refused $java.Replace('1.1.1w', $bad) @('Software[1].Version', '8u472') ($name + ' の版の書き間違い: ' + $bad) }
+}
 
 # 4. 同じ設定は、同じ文になる。判定の記録に残した中身は、読み直せる。
 $text = Get-CWSettingsText $settings

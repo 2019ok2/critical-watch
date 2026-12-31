@@ -17,6 +17,12 @@
 #   (7) 対話の端末への貼り付け、(8) 改行と文字コードの印の変わったファイル。
 #   (9) コンテナーと Flatpak を使っているかを、本物の podman と flatpak で確かめる。道具だけがある、root でない利用者が
 #       使っている、消した後の3つで、「無い」「ある」「無い」になる。
+#   (10) 本物の MySQL の接続部品6種類を、RPM、ファイルのまま、名前を変えた jar、WAR、EAR、1つにまとめた jar、Jenkins のプラグイン、
+#       Python の zip、npm の部品の中の部品として置くと、どれも、設定に書ける名前と版で出る。開けない書庫は、part-unread に出る。
+#       RHEL 8 と Amazon Linux 2023 の両方で確かめる。
+#   (11) OS の配布元が脆弱性を知らせない RPM だけが、rpm-other に出る。RHEL 8 に入れた AWS の SSM エージェントと、Amazon Linux 2023 の
+#       Red Hat の、RHEL 8 とは別の製品の RPM と、補助の置き場（SPAL）の RPM は出て、Amazon Linux 2023 の基本の置き場の SSM エージェントと Corretto は出ない。
+#       Web の公開フォルダーに置いた、本物の WordPress も出る。
 # WSL と、その中の curl が要る。WSL には何も入れず、使ったフォルダーは消す。
 #   動かし方: tests\Test-RealInstalledList.ps1 -Online
 param([switch]$Online)
@@ -100,10 +106,14 @@ INNER
 }
 rhel() { image rhel https://registry.access.redhat.com ubi8/ubi latest '' && steps rhel new httpd python39; }
 rhelold() { image rhelold https://registry.access.redhat.com ubi8/ubi 8.6 '' && steps rhelold old openssl-libs; }
-amazon() { # 名前、札、手順の種類、パッケージ
-  local token name=$1 tag=$2; shift 2
+amazonimage() { # 名前、札
+  local token
   token=$(get https://public.ecr.aws/token/ | sed 's/.*"token":"\([^"]*\)".*/\1/') || return 1
-  image $name https://public.ecr.aws amazonlinux/amazonlinux $tag "Authorization: Bearer $token" && steps $name "$@"
+  image $1 https://public.ecr.aws amazonlinux/amazonlinux $2 "Authorization: Bearer $token"
+}
+amazon() { # 名前、札、手順の種類、パッケージ
+  local name=$1 tag=$2; shift 2
+  amazonimage $name $tag && steps $name "$@"
 }
 uses() { # RHEL 8 に、本物の podman と flatpak を入れて、使う前、使っている間、消した後の一覧を取る
   image uses https://registry.access.redhat.com ubi8/ubi latest '' || return 1
@@ -133,8 +143,66 @@ INNER
     cd '$top'; pivot_root . old; exec /bin/bash /uses.sh" || return 1
   for n in 0 1 1b 2; do for f in "$root"/lists/$n/*.txt; do [ ! -f "$f" ] || cp "$f" "$OUT/uses-${n%b}.txt"; done; done
 }
+parts() { # 名前、RPM の種類（el の数）、加えるパッケージ。本物の MySQL の接続部品と Log4j を、いろいろな形で置いて、一覧を取る
+  local root="$T/$1"
+  mkdir -p "$root/lists"; cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"
+  cat > "$root/parts.sh" <<'INNER'
+set -e
+export HOME=/root
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+get() { curl -sSfL -A CriticalWatch -m 300 "$@"; }
+el=$1; shift
+yum=https://repo.mysql.com/yum/mysql-connectors-community/el/$el/x86_64
+maven=https://repo1.maven.org/maven2
+[ $el != 8 ] || dnf -y -q module enable nodejs:20
+dnf -y -q install zip unzip tar findutils nodejs npm "$@"
+mkdir -p /srv/rpm /srv/w/WEB-INF/lib /srv/s /srv/z /opt/a/lib /opt/a/net
+cd /srv/rpm
+for f in odbc-26.10.0 c++-9.1.0 python3-9.1.0; do get $yum/mysql-connector-$f-1.el$el.x86_64.rpm -o $f.rpm; done
+rpm -i --nodeps --nosignature *.rpm
+if [ $el = 8 ]; then
+  get https://s3.amazonaws.com/ec2-downloads-windows/SSMAgent/latest/linux_amd64/amazon-ssm-agent.rpm -o ssm
+  # Red Hat の、RHEL 8 とは別の製品（Fast Datapath）の RPM
+  get https://mirror.openshift.com/pub/openshift-v4/x86_64/dependencies/rpms/4.12-el8-beta/openvswitch-selinux-extra-policy-1.0-31.el8fdp.noarch.rpm -o fdp
+  rpm -i --nodeps --nosignature --noscripts ssm fdp
+else
+  dnf -y -q install amazon-ssm-agent java-17-amazon-corretto-headless spal-release
+  dnf -y -q install tinyproxy
+fi
+mkdir -p /var/www/html
+get https://wordpress.org/wordpress-6.8.3.tar.gz | tar -xz -C /var/www/html
+get $maven/mysql/mysql-connector-java/5.1.49/mysql-connector-java-5.1.49.jar -o /opt/a/lib/old.jar
+get $maven/mysql/mysql-connector-java/6.0.6/mysql-connector-java-6.0.6.jar -o /opt/a/lib/middle.jar
+get $maven/com/mysql/mysql-connector-j/8.0.33/mysql-connector-j-8.0.33.jar -o /opt/a/lib/mysql.jar
+get $maven/com/mysql/mysql-connector-j/9.1.0/mysql-connector-j-9.1.0.jar -o /srv/w/WEB-INF/lib/mysql-connector-j-9.1.0.jar
+get $maven/org/apache/logging/log4j/log4j-core/2.14.1/log4j-core-2.14.1.jar -o /srv/w/WEB-INF/lib/log4j-core-2.14.1.jar
+(cd /srv/w && zip -qr /srv/app.war . && zip -qj /opt/a/app.ear /srv/app.war)
+(cd /srv/s && for f in ../w/WEB-INF/lib/*.jar; do unzip -qo $f; done && zip -qr /opt/a/shaded.jar .)
+get https://updates.jenkins.io/download/plugins/mysql-api/9.7.0-93.v116e5451fd05/mysql-api.hpi -o /opt/a/mysql-api.hpi
+get https://www.nuget.org/api/v2/package/MySql.Data/9.1.0 -o /srv/net.zip
+unzip -qj /srv/net.zip lib/net8.0/MySql.Data.dll -d /opt/a/net
+python3.9 -m pip install -q --disable-pip-version-check --target /srv/z mysql-connector-python==9.1.0
+echo 'print(1)' > /srv/z/__main__.py
+python3.9 -m zipapp /srv/z -o /opt/a/app.pyz
+mkdir -p /opt/a/node_modules/x
+cd /opt/a/node_modules/x
+npm init -y > /dev/null
+npm install --silent @mysql/xdevapi@8.0.35
+echo 'jar ではない' > /opt/a/broken.jar
+rm -rf /srv/rpm /srv/w /srv/s /srv/z /srv/app.war /srv/net.zip
+cd /lists
+bash /command.sh || [ $? = 2 ]
+echo '終わり parts'
+INNER
+  unshare --mount --pid --fork bash -c "mount -t proc proc '$root/proc'; for x in null zero random urandom; do touch '$root/dev/'\$x; mount --bind /dev/\$x '$root/dev/'\$x; done; chroot '$root' /bin/bash /parts.sh ${*:2}" || return 1
+  cp "$root"/lists/*.txt "$OUT/$1.txt"
+}
+rhelparts() { image rhelparts https://registry.access.redhat.com ubi8/ubi latest '' && parts rhelparts 8 python39 python39-pip; }
+amazonparts() { amazonimage amazonparts 2023 && parts amazonparts 9 python3-pip; }
 code=0; jobs=
 uses & jobs="$jobs $!"
+rhelparts & jobs="$jobs $!"
+amazonparts & jobs="$jobs $!"
 rhel & jobs="$jobs $!"
 rhelold & jobs="$jobs $!"
 amazon amazon 2023 new httpd bind-utils & jobs="$jobs $!"
@@ -467,6 +535,36 @@ foreach ($case in @(@('uses-0', 'None'), @('uses-1', 'Used'), @('uses-2', 'None'
     foreach ($kind in @('Container', 'Flatpak')) { Assert-CWEqual $case[1] $read.Uses[$kind] ('(9) ' + $case[0] + ' の ' + $kind) }
 }
 Write-Output '確かめた: (9) 本物の podman と flatpak の、使う前、root でない利用者が使っている間、消した後'
+# (10) 置いた接続部品。名前、版、場所。
+$wanted = @(
+    'Connector/C++ 9.1.0 /usr/lib64/libmysqlcppconn', 'Connector/ODBC 26.10.0 /usr/lib64/libmyodbc26', 'Connector/Python 9.1.0 /usr/lib64/python3.9/site-packages/mysql/connector/version.py'
+    'Connector/J 5.1.49 /opt/a/lib/old.jar', 'Connector/J 6.0.6 /opt/a/lib/middle.jar', 'Connector/J 8.0.33 /opt/a/lib/mysql.jar', 'Connector/J 9.1.0 /opt/a/app.ear!/app.war!/WEB-INF/lib/mysql-connector-j-9.1.0.jar'
+    'Connector/J 9.1.0 /opt/a/shaded.jar', 'Connector/J 9.7.0 /opt/a/mysql-api.hpi!/WEB-INF/lib/mysql-connector-j-9.7.0.jar', 'Connector/NET 9.1.0 /opt/a/net/MySql.Data.dll'
+    'Connector/Python 9.1.0 /opt/a/app.pyz', 'Connector/Node.js 8.0.35 /opt/a/node_modules/x/node_modules/@mysql/xdevapi/package.json'
+)
+# (11) 入れた RPM のうち、OS の配布元のものでないもの。
+$others = @{
+    rhelparts = @('amazon-ssm-agent', 'mysql-connector-c++', 'mysql-connector-odbc', 'mysql-connector-python3', 'openvswitch-selinux-extra-policy')
+    amazonparts = @('mysql-connector-c++', 'mysql-connector-odbc', 'mysql-connector-python3', 'spal-release', 'spal-repo-cdn', 'tinyproxy')
+}
+foreach ($name in @('rhelparts', 'amazonparts')) {
+    $label = '(10) ' + $name + ': '
+    $read = Read-CWServerFile -Path (Join-Path $wslFolder ($name + '.txt'))
+    Assert-CWTrue ($null -eq $read.Reason) ($label + '使える一覧。' + $read.Reason)
+    $connectors = @($read.Software | Where-Object { $_[0] -ceq 'connector' })
+    Assert-TestSame $wanted @($connectors | ForEach-Object { ($_[1..3] -join ' ') -creplace '(libmysqlcppconn|libmyodbc26)[^/]*$', '$1' }) ($label + '置いた接続部品が、すべて出る。')
+    Assert-CWEqual $wanted.Count $connectors.Count ($label + '同じ接続部品を、2回出さない。')
+    foreach ($line in $connectors) { Assert-CWTrue ($script:CWMySqlConnectors -ccontains $line[1] -and $line[2] -cmatch $script:CWMySqlConnectorVersion) ($label + '設定の接続部品に、そのまま書ける: ' + ($line -join ' ')) }
+    $parts = @($read.Software | Where-Object { $_[0] -ceq 'java' -and $_[1] -clike 'log4j-core*' } | ForEach-Object { $_[1..3] -join ' ' })
+    Assert-TestSame @('log4j-core-2.14.1.jar  /opt/a/app.ear!/app.war!/WEB-INF/lib/log4j-core-2.14.1.jar', 'log4j-core 2.14.1 /opt/a/shaded.jar') $parts ($label + '書庫の中の Log4j も出る。')
+    $closed = @($read.Software | Where-Object { $_[0] -clike '*unread' } | ForEach-Object { $_[0] + ' ' + $_[3] })
+    Assert-TestSame @('part-unread /opt/a/broken.jar') $closed ($label + '開けない書庫を、調べられなかったものとして出す。')
+    Assert-CWTrue (@($read.Packages | Where-Object { $_.Name -ceq 'amazon-ssm-agent' }).Count -eq 1) ('(11) ' + $name + ': SSM エージェントが入っている。')
+    Assert-TestSame $others[$name] @($read.Software | Where-Object { $_[0] -ceq 'rpm-other' } | ForEach-Object { $_[1] }) ('(11) ' + $name + ': OS の配布元が脆弱性を知らせない RPM だけが出る。')
+    Assert-CWTrue (@($read.Software | Where-Object { $_[0] -ceq 'path' -and $_[3] -ceq '/var/www/html/wordpress' }).Count -eq 1) ('(11) ' + $name + ': Web の公開フォルダーに置いた WordPress が出る。')
+}
+Write-Output ('確かめた: (10) 2つの OS で、本物の接続部品 ' + $wanted.Count + ' 個ずつと、書庫の中の Log4j')
+Write-Output '確かめた: (11) RHEL 8 に入れた AWS の RPM と Red Hat の別の製品の RPM、Amazon Linux 2023 の補助の置き場の RPM、公開フォルダーの WordPress'
 Write-Output '確かめた: (8) 改行が CRLF で、BOM の付いた一覧'
 $good = Read-CWText -Path (Join-Path $wslFolder 'rhel-1.txt')
 $lines = $good.TrimEnd("`n").Split("`n")

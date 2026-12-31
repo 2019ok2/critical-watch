@@ -30,7 +30,8 @@ function Read-VendorNames {
     # Sources は、その製品の取得元。Records は、取得元 -> 調査の記録の観測（CISA KEV を含む）。
     # NvdScores は、CVE -> NVD のスコアの文（無ければ $null。公開元の値だけで数える）。
     param([Parameter(Mandatory = $true)][string]$Product, [Parameter(Mandatory = $true)][string[]]$Sources, [Parameter(Mandatory = $true)]$Records, [AllowNull()]$NvdScores)
-    $scope = Get-CWScope @{ UrgentScore = $script:CWDefaultUrgentScore; Targets = @(@{ Name = $Product; Key = (ConvertTo-CWNameWords $Product); Kind = 'Product'; Source = $Sources[0]; Version = $null; Level = 'Important'; ExceptKeys = @() }) }
+    # 判定の範囲は、その製品だけを書いた設定から作る。ここで値を組み立てると、判定に欄が増えたときに抜ける。
+    $scope = Get-CWScope (ConvertTo-CWSettings @{ Products = @(@{ Name = $Product }); Software = @(); ScoreChange = @{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true } })
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($source in $Sources) { foreach ($key in $Records[$source].Keys) { [void]$keys.Add([string]$key) } }

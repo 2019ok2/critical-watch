@@ -236,12 +236,10 @@ Write-Output '合格 (8) 二重に動かさない'
 }
 if ($Part -ceq 'Monitor') { Write-Output '合格 Test-RealMonitor（(1) から (8)）'; return }
 
-# (9) NVD の間隔。範囲を1日に縮めて、過去の時刻で動かす（NVD は、先の時刻の範囲を返せないため）。
-$script:CWNvdFirstDays = 1
+# (9) NVD の間隔。過去の時刻で動かす（NVD は、先の時刻の範囲を返せないため）。始めの回は、すべての年のファイルを取る。
 $data = Join-Path $root 'nvd'
 $nvdSettings = Join-Path $root 'settings-nvd.json'
-# Linux は、1日の変更に、スコアが 7.0 以上 9.0 未満のものが、ほぼ必ずある名前として加える（(10)）。
-Write-CWNewFile -Path $nvdSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat","Level":"Critical"},{"Name":"OpenSSL","Level":"Critical"},{"Name":"WordPress","Level":"Critical"},{"Name":"Linux","Level":"Critical"}],' + $scoreChange + '}')
+Write-CWNewFile -Path $nvdSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat","Level":"Critical"},{"Name":"OpenSSL","Level":"Critical"},{"Name":"WordPress","Level":"Critical"}],' + $scoreChange + '}')
 $results = [Collections.Generic.List[string]]::new()
 $begin = [DateTimeOffset]::UtcNow.AddHours(-4)
 foreach ($step in @(@(0, 0), @(30, 0), @(90, 0), @(120, -2), @(150, 0))) {
@@ -255,23 +253,32 @@ foreach ($step in @(@(0, 0), @(30, 0), @(90, 0), @(120, -2), @(150, 0))) {
 Assert-CWEqual 'Complete 取らない 取らない Complete 取らない' ($results.ToArray() -join ' ') 'NVD は、始めと、約2時間後にだけ取る'
 Write-Output '合格 (9) NVD の間隔'
 
-# (10) 個別に入れたソフトの、通知の範囲を広げる。NVD からは取り直さない。増えた分は、調査の記録の、
-# スコアが 7.0 以上 9.0 未満の CVE と同じ（調査の記録には、名前に当たる CVE だけが載る）。
+# (10) 個別に入れたソフトの、通知の範囲を広げる。NVD からは取り直さない。増えた分は、調査の記録の、直近2か月に変更された、
+# スコアが 7.0 以上 9.0 未満の CVE と同じ（版を書いていないソフトなので。調査の記録には、名前に当たる CVE だけが載る）。
 $wideSettings = Join-Path $root 'settings-nvd-wide.json'
-Write-CWNewFile -Path $wideSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat"},{"Name":"OpenSSL"},{"Name":"WordPress","Level":"Important"},{"Name":"Linux"}],' + $scoreChange + '}')
+Write-CWNewFile -Path $wideSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat"},{"Name":"OpenSSL"},{"Name":"WordPress","Level":"Important"}],' + $scoreChange + '}')
 $script:offset = $begin.AddMinutes(160) - [DateTimeOffset]::UtcNow
 $run = Invoke-CWCollection -DataDirectory $data -SettingsPath $wideSettings -Clock $clock -Zone $tokyo -Source 'NVD'
 $start = (Read-TestJudgement $run.JudgementId)['Start']
 $latest = @{}
 $paths = [IO.Directory]::GetFiles((Join-Path $data 'sites\NVD'))
 [Array]::Sort($paths, [StringComparer]::Ordinal)
-foreach ($path in $paths) { $site = (Read-CWJsonFile -Path $path).Value; if (Test-CWKey $site 'Records') { foreach ($key in $site['Records'].Keys) { $latest[[string]$key] = $site['Records'][$key] } } }
+$since = ''
+foreach ($path in $paths) { $site = (Read-CWJsonFile -Path $path).Value; if (Test-CWKey $site 'Records') { $since = [string]$site['Targets'][0]['Since']; foreach ($key in $site['Records'].Keys) { $latest[[string]$key] = $site['Records'][$key] } } }
+Assert-CWTrue ([DateTimeOffset]::Parse($since, $script:CWInvariant) -lt $begin.AddDays(-61)) '直近2か月の始めが、始めの回の2か月前'
 $wanted = [Collections.Generic.List[string]]::new()
 foreach ($key in $latest.Keys) {
-    $top = 0.0
-    foreach ($score in $latest[$key]['Scores']) { $top = [Math]::Max($top, [double]$score['Score']) }
-    $listed = @($latest[$key]['Rows'] | Where-Object { $_['Status'] -cne 'NotAffected' }).Count
-    if ($latest[$key]['Rejected'] -ne $true -and $listed -gt 0 -and $top -ge 7 -and $top -lt 9) { $wanted.Add($key) }
+    $top = Get-TestTop $latest[$key]['Scores']
+    # 名前に当たる、影響ありの行があるか。製品の記載が無い CVE は、説明文に名前があるので、調査の記録にある。
+    $listed = @($latest[$key]['Rows']).Count -eq 0
+    foreach ($row in $latest[$key]['Rows']) {
+        # CPE は、開発元と製品名だけを見る。WordPress のプラグインの CPE には、動く先として wordpress が入っている。
+        $words = [string]$row['Name']
+        if ($words -clike 'cpe:*') { $words = $words.Split(':')[3..4] -join ' ' }
+        if ($row['Status'] -cne 'NotAffected' -and (' ' + [regex]::Replace($words.ToLowerInvariant(), '[^a-z0-9]+', ' ') + ' ') -cmatch ' (?:apache tomcat|openssl|wordpress)[0-9]* ') { $listed = $true }
+    }
+    # 変更日は、同じ書き方の世界時なので、文のまま比べられる。
+    if ($latest[$key]['Rejected'] -ne $true -and $listed -and [string]::CompareOrdinal([string]$latest[$key]['Modified'], $since) -ge 0 -and $top -ge 7 -and $top -lt 9) { $wanted.Add($key) }
 }
 $wanted.Sort([StringComparer]::Ordinal)
 Assert-CWTrue ($wanted.Count -gt 0) '名前に当たる、スコアが 7.0 以上 9.0 未満の CVE がある（確かめが、意味を持つ）'
@@ -280,6 +287,6 @@ $told = [Collections.Generic.List[string]]::new()
 foreach ($item in $start['Items']) { $told.Add([string]$item['Key']) }
 $told.Sort([StringComparer]::Ordinal)
 Assert-CWEqual ($wanted.ToArray() -join ' ') ($told.ToArray() -join ' ') '広げて増えたものは、調査の記録から数えたものと同じ'
-Assert-CWEqual 'Apache Tomcat OpenSSL WordPress Linux' (@($start['Widened']) -join ' ') '広げたソフトの名前'
+Assert-CWEqual 'Apache Tomcat OpenSSL WordPress' (@($start['Widened']) -join ' ') '広げたソフトの名前'
 Write-Output ('合格 (10) ソフトの範囲を広げる（増えた ' + $told.Count + ' 件）')
 Write-Output ('合格 Test-RealMonitor。記録: ' + $root)
