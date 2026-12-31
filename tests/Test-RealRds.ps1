@@ -6,12 +6,19 @@
 #   (3) 監視の開始で数えるものと、その修正版の有無が、設定の版で、テストが別に数えたものと同じ。
 # 版の切り替え（-Part Version）:
 #   (7) 設定の版を変えると、新しい版で初めて関係ありになったものだけが、監視の開始の1通で届く。出来事は作らない。
-#       Oracle が勧告に書かなくなった系列（8.0）でも、AWS が後の版で直した CVE は、関係ありにする。
+#       Oracle が勧告に書かなくなった系列（8.0、5.7）でも、AWS が後の版で直した CVE は、関係ありにする。AWS もまだ直して
+#       いなければ、「影響するかは確かめられない」とする。
 # NVD のスコア（-Part NvdLater）:
 #   (8) 初めの回に取れず、次の回に取れると、新しく当たったものと、重大になったものが、監視の開始で届く。
 # Oracle が書かない系列（-Part Series）:
 #   (9) 8.0 系で、AWS のページを初めの回に読めず、次の回に読めると、ページから関係ありと分かったものが、監視の開始で
 #       届く。同じ CVE を、RHEL 8 の分として先に知らせていても、MySQL の分を落とさない。約5分。
+# 接続部品（-Part Connectors）:
+#   (10) 設定の Connectors に書いた部品だけを、その版と比べて知らせる。書いていない部品は知らせない。加えた部品と、変えた版で
+#        初めて関係ありになったものが、監視の開始で届く。外しただけの回は、何も届かない。
+# 影響するかを確かめられないもの（-Part Unsure）:
+#   (11) 8.0 系と Connector/J 9.1.0 で、Oracle の2026年10月の文書を後から受け取ると、載っているものが出来事として届き、
+#        確かめられないことと、その理由が、知らせと定期報告に載る。
 # 知らせ（-Part Notice）:
 #   （修正版が後から載ったときの「修正版が出た」は、tests\Test-RealFix.ps1 が確かめる）
 #   (4) AWS のページと、Oracle の2026年11月の文書が 404 のときも、MySQL の判定は進み、RDS の修正版の
@@ -19,10 +26,10 @@
 #   (5) どちらも取れるようになると、11月の CVE が出来事として届き、知らせに版が載る。失敗は復旧する。
 #   (6) 続けて収集すると、判定し直さない。
 # テストの数え方は、ページを <a name> の目印で切り、CVE の ID を正規表現で拾う。収集は、見出しと行の形で
-# 読む。応答は、実際の通信の部品で受け取って控えるだけで、変えない。(4) の 404 は、その要求だけを、AWS と
+# 読む。応答は、実際の通信の部品で受け取って控えるだけで、変えない。(4) と (11) の 404 は、その要求だけを、AWS と
 # Oracle の、存在しない URL に向けて受け取る、本物の応答。
 #   動かし方: tests\Test-RealRds.ps1 -Online（部分ごとに、同時に動かせる）
-param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version', 'NvdLater', 'Series')][string]$Part = 'All')
+param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version', 'NvdLater', 'Series', 'Connectors', 'Unsure')][string]$Part = 'All')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -107,7 +114,9 @@ function Get-TestTold([string]$Version = $script:testVersion) {
 
 function Write-TestSettings([string]$Name, [string]$Version = $script:testVersion, [string[]]$Others = @()) {
     $path = Join-Path $script:root $Name
-    $products = @(foreach ($other in $Others) { [ordered]@{ Name = $other } }) + @([ordered]@{ Name = 'MySQL'; Version = $Version })
+    $own = New-TestProduct 'MySQL'
+    $own['Version'] = $Version
+    $products = @(foreach ($other in $Others) { [ordered]@{ Name = $other } }) + @($own)
     Write-CWNewFile -Path $path -Text (ConvertTo-CWJson ([ordered]@{
                 Products = $products; Software = @()
                 ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
@@ -165,7 +174,7 @@ if (@('All', 'Page') -ccontains $Part) {
         if ($expected.Told[$cve] -ceq 'Important') { $level = 'Important' }
         Assert-CWEqual $level $item['Level'] ('(3) 重さ: ' + $cve)
         $levels[$level]++
-        Assert-CWEqual $expected.Products[$cve].Fix $item['Products']['MySQL']['Fix'] ('(3) 修正版の有無: ' + $cve)
+        Assert-TestMySqlItem $expected.Products[$cve] $item['Products']['MySQL'] ('(3) ' + $cve)
         if ($expected.Products[$cve].Fix -ceq 'Fixed') { $usable++ }
     }
     Assert-CWTrue ($usable -gt 0) '(3) 更新できるものがある（確かめが、意味を持つ）。'
@@ -202,7 +211,7 @@ if (@('All', 'Notice') -ccontains $Part) {
     foreach ($event in (Get-CWItems (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $second.JudgementId + '.json'))).Value['Events'])) {
         $cve = [string]$event['Key']
         $own = $expected.Products[$cve]
-        Assert-CWEqual $own.Fix $event['Now']['Products']['MySQL']['Fix'] ('(5) 修正版の有無: ' + $cve)
+        Assert-TestMySqlItem $own $event['Now']['Products']['MySQL'] ('(5) ' + $cve)
         # 初めて読めた回なので、直った版があっても、「修正版が出た」とは知らせない（7.1）。
         foreach ($reason in $event['Reasons']) { Assert-CWTrue ([string]$reason['Name'] -cne 'Fix') ('(5) 初めて読めた回は、修正版が出たとは知らせない: ' + $cve) }
         $line = Get-CWRdsLine -Product $event['Now']['Products']['MySQL'] -Rds @{ Records = @{}; Failed = $false; Version = $script:testVersion }
@@ -227,21 +236,140 @@ if (@('All', 'Version') -ccontains $Part) {
     New-TestData 'real-rds-version'
     [void](Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Echo)
     $before = $script:testVersion
-    foreach ($version in @('8.0.44', '8.0.46-RDS.20260908', '8.4.7', '8.0.46-RDS.20261202', '8.4.13', '8.4.13.R5')) {
+    foreach ($version in @('8.0.44', '8.0.46-RDS.20260908', '8.4.7', '8.0.46-RDS.20261202', '5.7.44-RDS.20260902', '8.4.13', '8.4.13.R5')) {
         $was = Get-TestTold $before
         $now = Get-TestTold $version
-        # 接続部品の分だけを知らせていた CVE は、サーバー本体にも関係すると分かれば、もう一度知らせる。
-        $added = @($now.Told.Keys | Where-Object { -not $was.Products.ContainsKey($_) -or ($now.Products[$_].Server -and -not $was.Products[$_].Server) })
+        # 影響するかを確かめられなかった CVE は、新しい版に影響すると分かれば、もう一度知らせる。逆も同じ。
+        $added = @($now.Told.Keys | Where-Object { -not $was.Products.ContainsKey($_) -or $now.Products[$_].Server -ne $was.Products[$_].Server })
+        $unsure = @($added | Where-Object { $now.Products[$_].Fix -ceq 'Unsure' }).Count
         $result = Invoke-CWCollection -DataDirectory $data -SettingsPath (Write-TestSettings ('to-' + $version + '.json') $version) -Fetch $receive -Echo
         $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
         Assert-CWTrue ($null -ne $record['Start']) ('(7) 版を変えると、監視の開始を知らせる: ' + $version)
         Assert-TestSame $added @((Get-CWItems $record['Start']['Items']) | ForEach-Object { [string]$_['Key'] }) ('(7) 新しい版で、初めて関係ありになったもの: ' + $version)
+        foreach ($item in (Get-CWItems $record['Start']['Items'])) { Assert-TestMySqlItem $now.Products[[string]$item['Key']] $item['Products']['MySQL'] ('(7) ' + $version + ' の ' + $item.Key) }
         Assert-CWEqual 0 (Get-CWItems $record['Events']).Count ('(7) 版を変えただけで、出来事を作らない: ' + $version)
         $text = 'MySQL の版を、' + $before + ' から ' + $version + ' に変えた'
         Assert-CWTrue (([string]@($record['Messages'] | Where-Object { $_['Kind'] -ceq 'Start' })[0]['Text']).Contains($text)) ('(7) 見出しに「' + $text + '」がある。')
-        Write-Output ('確かめた: (7) ' + $text + '。知らせるもの ' + $was.Told.Count + ' 件から ' + $now.Told.Count + ' 件。監視の開始に ' + $added.Count + ' 件')
+        Write-Output ('確かめた: (7) ' + $text + '。知らせるもの ' + $was.Told.Count + ' 件から ' + $now.Told.Count + ' 件。監視の開始に ' + $added.Count + ' 件（うち、影響するかは確かめられないもの ' + $unsure + ' 件）')
         $before = $version
     }
+}
+if (@('All', 'Connectors') -ccontains $Part) {
+    New-TestData 'real-rds-connectors'
+    $was = $null
+    $before = [ordered]@{}
+    $count = 0
+    foreach ($step in @(
+            @{ Set = [ordered]@{}; Has = @() }
+            @{ Set = [ordered]@{ 'Connector/J' = '9.1.0' }; Has = @('MySQL の接続部品に、Connector/J 9.1.0 を加えた') }
+            @{ Set = [ordered]@{ 'Connector/J' = '8.0.33'; 'Connector/ODBC' = '9.1.0' }; Has = @('MySQL の Connector/J の版を、9.1.0 から 8.0.33 に変えた', 'MySQL の接続部品に、Connector/ODBC 9.1.0 を加えた') }
+            @{ Set = [ordered]@{ 'Connector/J' = @('8.0.33', '9.7.1'); 'Connector/ODBC' = '9.1.0' }; Has = @('MySQL の Connector/J の版を、8.0.33 から 8.0.33、9.7.1 に変えた') }
+            @{ Set = [ordered]@{ 'Connector/J' = '9.7.1' }; Has = @() }
+        )) {
+        $count++
+        $script:testConnectors = $step.Set
+        $shown = @(foreach ($name in $step.Set.Keys) { foreach ($text in @($step.Set[$name])) { $name + ' ' + $text } }) -join '、'
+        if (-not $shown) { $shown = '書かない' }
+        $result = Invoke-CWCollection -DataDirectory $data -SettingsPath (Write-TestSettings ('connectors-' + $count + '.json')) -Fetch $receive -Echo
+        $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
+        $now = Get-TestTold
+        # 新しく知らせるもの: 加えた版に関係するもの。入れ替えた版では、外した版と同じ状態のものは、もう知らせてある。
+        $new = @(foreach ($cve in $now.Told.Keys) {
+                $fresh = $null -eq $was
+                foreach ($name in $step.Set.Keys) {
+                    $old = @($before[$name] | Where-Object { $_ })
+                    $gone = @($old | Where-Object { @($step.Set[$name]) -cnotcontains $_ })
+                    foreach ($text in @($step.Set[$name])) {
+                        $state = [string]$now.Products[$cve].Names[$name + ' ' + $text]
+                        if (-not $state -or $old -ccontains $text) { continue }
+                        $told = $false
+                        foreach ($other in $gone) { if ($was.Products.ContainsKey($cve) -and [string]$was.Products[$cve].Names[$name + ' ' + $other] -ceq $state) { $told = $true } }
+                        if (-not $told) { $fresh = $true }
+                    }
+                }
+                if ($fresh) { $cve }
+            })
+        Assert-CWEqual 0 (Get-CWItems $record['Events']).Count ('(10) 設定を変えただけで、出来事を作らない: ' + $shown)
+        $started = @($record['Messages'] | Where-Object { $_['Kind'] -ceq 'Start' })
+        if ($null -ne $was -and $step.Has.Count -eq 0) {
+            Assert-CWTrue ($null -eq $record['Start'] -and $started.Count -eq 0 -and $new.Count -eq 0) ('(10) 外しただけの回は、何も知らせない: ' + $shown)
+            Write-Output ('確かめた: (10) 接続部品を ' + $shown + ' だけにした。知らせるものは ' + $was.Told.Count + ' 件から ' + $now.Told.Count + ' 件に減り、何も届かない')
+        }
+        else {
+            $items = Get-CWItems $record['Start']['Items']
+            Assert-TestSame $new @($items | ForEach-Object { [string]$_['Key'] }) ('(10) 監視の開始で知らせるもの: ' + $shown)
+            $lines = Read-TestLines $started
+            foreach ($text in $step.Has) { Assert-CWTrue ($lines[0].Contains($text)) ('(10) 見出しに「' + $text + '」がある: ' + $lines[0]) }
+            $wanted = [Collections.Generic.List[string]]::new()
+            $sure = 0
+            $unsure = 0
+            foreach ($item in $items) {
+                $cve = [string]$item['Key']
+                $own = $now.Products[$cve]
+                Assert-TestMySqlItem $own $item['Products']['MySQL'] ('(10) ' + $shown + ' の ' + $cve)
+                foreach ($name in $own.Names.Keys) {
+                    if ($name.StartsWith('Connector')) { if ($own.Names[$name] -ceq 'Sure') { $sure++ } else { $unsure++ } }
+                    if ([string]$item['Level'] -ceq 'Critical') { $wanted.Add('MySQL|' + $name + '|' + (Get-TestMySqlLabel $own $name) + '|' + $cve) }
+                }
+            }
+            Assert-TestSame $wanted.ToArray() (Read-TestPackages $lines) ('(10) すぐに知らせるものの、名前ごとの行: ' + $shown)
+            if ($null -eq $was) { Assert-CWEqual 0 ($sure + $unsure) '(10) 書いていない接続部品は、知らせない。' }
+            else { Assert-CWTrue ($sure + $unsure -gt 0) ('(10) 接続部品で知らせるものがある（確かめが、意味を持つ）: ' + $shown) }
+            foreach ($line in ($lines | Where-Object { $_.StartsWith('Connector') } | Select-Object -First 3)) { Write-Output ('  ' + $line) }
+            Write-Output ('確かめた: (10) 接続部品 ' + $shown + '。監視の開始に ' + $new.Count + ' 件。接続部品の名前で、影響あり ' + $sure + ' 件、影響するかは確かめられない ' + $unsure + ' 件')
+        }
+        $was = $now
+        $before = $step.Set
+    }
+    $script:testConnectors = [ordered]@{}
+}
+if (@('All', 'Unsure') -ccontains $Part) {
+    $version = '8.0.46-RDS.20261202'
+    $script:testConnectors = [ordered]@{ 'Connector/J' = '9.1.0' }
+    New-TestData 'real-rds-unsure'
+    $path = Write-TestSettings 'unsure.json' $version
+    # Oracle の2026年10月の文書への要求だけを、存在しない URL に向ける。
+    $hide = {
+        param($Request)
+        if ([string]$Request['Url'] -clike '*cpuoct2026csaf.json') { $Request = @{ Url = 'https://www.oracle.com/docs/tech/security-alerts/critical-watch-no-such-file.json'; LimitSeconds = $Request['LimitSeconds']; KeepGzip = $Request['KeepGzip']; IfModifiedSince = $null; IfNoneMatch = $null } }
+        & $script:receive $Request
+    }
+    $first = Invoke-CWCollection -DataDirectory $data -SettingsPath $path -Fetch $hide -Echo
+    $was = Get-TestTold $version
+    $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $first.JudgementId + '.json'))).Value
+    Assert-TestSame @($was.Told.Keys) @((Get-CWItems $record['Start']['Items']) | ForEach-Object { [string]$_['Key'] }) '(11) 初めの回に、監視の開始で知らせるもの。'
+    $second = Invoke-CWCollection -DataDirectory $data -SettingsPath $path -Fetch $receive -Echo
+    $now = Get-TestTold $version
+    $added = @($now.Told.Keys | Where-Object { -not $was.Told.ContainsKey($_) })
+    $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $second.JudgementId + '.json'))).Value
+    Assert-TestSame $added @((Get-CWItems $record['Events']) | ForEach-Object { [string]$_['Key'] }) '(11) 10月の文書で加わったものが、出来事になる。'
+    $messages = Read-TestMessages $second
+    $report = Read-TestLines @((Read-CWJsonFile -Path (Join-Path $data ('judgements\' + (Invoke-CWCollection -DataDirectory $data -SettingsPath $path -Fetch $receive -Clock { [DateTimeOffset]::UtcNow.AddDays(1) } -Echo).JudgementId + '.json'))).Value['Messages'] | Where-Object { $_['Kind'] -ceq 'Report' })
+    $why = @{ Server = 'Oracle は、サポートの終わった 8.0 系に影響するかを、勧告に書いていない。AWS が 8.0 系で直せば、もう一度知らせる'; Connector = 'Oracle は、Connector/J 9.1.0 より新しい版だけを、勧告に書いている。9.1.0 に影響しないとは限らない' }
+    $levels = @{ Critical = 0; Important = 0 }
+    foreach ($event in (Get-CWItems $record['Events'])) {
+        $cve = [string]$event['Key']
+        $own = $now.Products[$cve]
+        Assert-TestMySqlItem $own $event['Now']['Products']['MySQL'] ('(11) ' + $cve)
+        if ($own.Fix -cne 'Unsure') { continue }
+        $levels[[string]$event['Level']]++
+        $names = @($own.Names.Keys) -join '、'
+        if ([string]$event['Level'] -ceq 'Critical') {
+            $lines = $messages[[string]$event['Id']]
+            Assert-CWTrue ($lines -ccontains ('MySQL: 影響するかは確かめられない（' + $names + '）')) ('(11) 知らせに、確かめられないことを書く: ' + $cve)
+            Assert-CWTrue (@($lines | Where-Object { $_.StartsWith('MySQL: 影響するかは確かめられない。') }).Count -eq 1) ('(11) 製品の行に、影響ありとは書かない: ' + $cve)
+            foreach ($name in $own.Names.Keys) { $kind = 'Connector'; if ($name.StartsWith('MySQL Server')) { $kind = 'Server' }; Assert-CWTrue ($lines -ccontains $why[$kind]) ('(11) 理由の行がある: ' + $cve + ' ' + $name) }
+            foreach ($line in $lines) { Write-Output ('  ' + $line) }
+        }
+        else {
+            $line = @($report | Where-Object { $_.StartsWith($cve + '  ') })
+            Assert-CWTrue ($line.Count -eq 1 -and $line[0].Contains('MySQL（' + $names + '）') -and $line[0].Contains('影響するかは確かめられない') -and -not $line[0].Contains('調査中')) ('(11) 定期報告の行: ' + ($line -join ' / '))
+            Write-Output ('  ' + $line[0])
+        }
+    }
+    Assert-CWTrue ($levels.Critical -gt 0 -and $levels.Important -gt 0) '(11) 影響するかを確かめられない出来事が、重大にも重要にもある（確かめが、意味を持つ）。'
+    $script:testConnectors = [ordered]@{}
+    Write-Output ('確かめた: (11) 後から公開された ' + $added.Count + ' 件のうち、影響するかを確かめられないもの ' + ($levels.Critical + $levels.Important) + ' 件が、そう書いて届いた')
 }
 if (@('All', 'Series') -ccontains $Part) {
     New-TestData 'real-rds-series'
@@ -274,7 +402,7 @@ if (@('All', 'Series') -ccontains $Part) {
     $items = @()
     if ($null -ne $record['Start']) { $items = Get-CWItems $record['Start']['Items'] }
     Assert-TestSame $added @($items | ForEach-Object { [string]$_['Key'] }) '(9) ページから、関係ありと分かったもの。'
-    foreach ($item in $items) { Assert-CWEqual $all[[string]$item['Key']].Fix $item['Products']['MySQL']['Fix'] ('(9) 修正版の有無: ' + $item.Key) }
+    foreach ($item in $items) { Assert-TestMySqlItem $all[[string]$item['Key']] $item['Products']['MySQL'] ('(9) ' + $item.Key) }
     Assert-CWEqual 0 (Get-CWItems $record['Events']).Count '(9) 初めて読めただけで、出来事を作らない。'
     Assert-CWTrue (([string]@($record['Messages'] | Where-Object { $_['Kind'] -ceq 'Start' })[0]['Text']).Contains('RDS で直った版を、初めて読めた')) '(9) 見出しに、理由がある。'
     Write-Output ('確かめた: (9) ' + $version + ' で、AWS のページから関係ありと分かった ' + $added.Count + ' 件（うち、RHEL 8 の分として先に知らせていたもの ' + $both + ' 件）を、監視の開始で知らせる')

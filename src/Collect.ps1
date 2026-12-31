@@ -547,6 +547,10 @@ function Write-CWSettingsChange {
         if ($target.Version -and $old.ContainsKey([string]$target.Key) -and [string]$old[[string]$target.Key].Version -cne [string]$target.Version) {
             Write-CWProgress $Context ('設定: ' + $target.Name + ' の版を、' + $old[[string]$target.Key].Version + ' から ' + $target.Version + ' に変えた')
         }
+        if ($old.ContainsKey([string]$target.Key)) {
+            $parts = @(foreach ($side in @($old[[string]$target.Key], $target)) { $text = Format-CWConnectors $side.Connectors; if (-not $text) { $text = 'なし' }; $text })
+            if ($parts[0] -cne $parts[1]) { Write-CWProgress $Context ('設定: ' + $target.Name + ' の接続部品を、' + $parts[0] + ' から ' + $parts[1] + ' に変えた') }
+        }
         $names = @($target.Except)
         $keys = @($target.ExceptKeys)
         for ($i = 0; $i -lt $keys.Count; $i++) {

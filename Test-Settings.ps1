@@ -27,6 +27,10 @@ foreach ($target in $read.Settings.Targets) {
     if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
     if (@($target.Servers).Count -gt 0) { $line += '（サーバーの一覧で絞る: ' + (@($target.Servers) -join '、') + '）' }
     Write-Host $line
+    if ($target.Version) {
+        $parts = Format-CWConnectors $target.Connectors
+        if ($parts) { Write-Host ('  接続部品: ' + $parts) } else { Write-Host '  接続部品は書いていないので、知らせない。使っていれば、Connectors に、名前と版を書く' }
+    }
 }
 Write-Host ('すぐに知らせるスコアの下限: ' + $read.Settings.UrgentScore.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))
 $labels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'Amazon Linux の VEX'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }

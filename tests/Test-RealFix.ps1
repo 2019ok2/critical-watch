@@ -333,8 +333,36 @@ if ($Part -ceq 'Rds' -or ($Part -ceq 'All' -and $OldRds)) {
     $lines = Read-TestLines @(@($record['Messages']) + @((Invoke-TestCollection 1)['Messages'] | Where-Object { $_['Kind'] -ceq 'Report' }))
     Assert-CWEqual $wanted.Count @($lines | Where-Object { $_.Contains('直した版が、もう入っている（更新済み）') }).Count '(5) 理由の文。'
     foreach ($line in ($lines | Where-Object { $_.Contains('もう入っている') } | Select-Object -First 3)) { Write-Output ('  ' + $line) }
-    $script:testVersion = $usual
     Write-Output ('確かめた: (5) 設定の版で、もう直っていたと後から分かった ' + $wanted.Count + ' 件が、条件から外れた')
+
+    # 影響するかを確かめられなかったものを、AWS が、8.0 系の、設定の版より後の版か、設定の版で直した。
+    foreach ($version in @('8.0.46-RDS.20260624', '8.0.46-RDS.20260908')) {
+        $script:testVersion = $version
+        New-TestData 'real-fix-rds-unsure' @('MySQL')
+        $script:past.Clear()
+        $script:past['RdsMySQL'] = [IO.Path]::GetFullPath($OldRds)
+        [void](Invoke-TestCollection)
+        $script:past.Clear()
+        $record = Invoke-TestCollection
+        $old = Read-TestMySql $oracle (Read-TestRdsPage ([IO.File]::ReadAllText($OldRds)))
+        $new = Read-TestMySql $oracle (Read-TestRdsPage $script:kept['RdsMySQL']['Text'])
+        $unsure = @($old.Keys | Where-Object { $old[$_].Fix -ceq 'Unsure' -and (Test-TestProblem $old[$_] $kev $_ $true) })
+        $wanted = @($new.Keys | Where-Object { $new[$_].Fix -ceq 'Fixed' -and (Test-TestProblem $new[$_] $kev $_ $true) -and (-not $old.ContainsKey($_) -or $old[$_].Fix -cne 'Fixed') })
+        $ended = @($unsure | Where-Object { -not $new.ContainsKey($_) })
+        $moved = @($wanted | Where-Object { $unsure -ccontains $_ })
+        Assert-CWTrue ($moved.Count + $ended.Count -gt 0) ('(5) 確かめられなかったものが、後から分かる（確かめが、意味を持つ）: ' + $version)
+        Assert-TestSame ($wanted + $ended) @((Get-CWItems $record['Events']) | ForEach-Object { [string]$_['Key'] }) ('(5) 影響するかが、後から分かったもの: ' + $version)
+        foreach ($event in (Get-CWItems $record['Events'])) {
+            $wants = 'Fix'
+            if ($ended -ccontains [string]$event['Key']) { $wants = 'Ended' }
+            Assert-CWEqual $wants (@($event['Reasons'] | ForEach-Object { [string]$_['Name'] }) -join '|') ('(5) 影響するかを確かめられなかったものの理由は、1つだけ: ' + $event.Key)
+        }
+        $script:shownKind = '修正版が出た'
+        if ($moved.Count -eq 0) { $script:shownKind = '条件から外れた' }
+        Show-TestMessage $record 'Event' $script:shownKind
+        Write-Output ('確かめた: (5) ' + $version + ' で、影響するかを確かめられなかった ' + $unsure.Count + ' 件のうち、後の版で直ったと分かった ' + $moved.Count + ' 件と、設定の版で直っていたと分かった ' + $ended.Count + ' 件が、1回だけ届いた')
+    }
+    $script:testVersion = $usual
 }
 
 if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {

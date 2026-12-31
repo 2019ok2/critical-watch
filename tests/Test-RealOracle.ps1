@@ -4,7 +4,8 @@
 # Oracle の MySQL だけ）で取り、次を確かめる。
 #   (1) 調査が、読めない文書が無ければ「最後まで読めた」、あれば「一部を読めず」で終わる。読めない
 #       記録になった文書は、テストが自分で読めなかった文書と同じ。
-#   (2) 読めた文書の MySQL の CVE と、いちばん高いスコアが、テストが自分で数えたものと同じ。
+#   (2) 読めた文書の MySQL の CVE と、いちばん高いスコアと、文書の製品の一覧にあるサーバー本体の系列が、テストが自分で
+#       数えたものと同じ。
 #   (3) 読めない文書があれば、その名前を、運用の問題（読めない記録）として知らせる。
 #   (4) 続けてもう一度収集すると、「変わっていない」で終わる。読めない文書の知らせは、続く。
 #       翌日の最初の収集（収集の時計だけを1日進める）は、すべてを受け取り直す。前の記録の記載を
@@ -44,6 +45,9 @@ $fetch = {
     $response
 }
 
+# MySQL Server に記載のある CVE -> 載せた文書の製品の一覧にある、MySQL Server の系列（8.4 など）。Read-TestDocument が加える。
+$script:series = @{}
+
 function Read-TestDocument {
     # 文書の文から、MySQL Server と MySQL Connectors に記載のある CVE と、そのいちばん高いスコア（無ければ -1）を、
     # 収集のコードを通さずに読む。文書として読めなければ $null。
@@ -56,6 +60,8 @@ function Read-TestDocument {
     if ($top -isnot [Collections.IDictionary] -or -not $top.ContainsKey('document') -or -not $top.ContainsKey('product_tree')) { return $null }
     # 製品の枝をたどり、MySQL の系統の枝の下の、2つの製品の ID を集める。
     $ids = [Collections.Generic.HashSet[string]]::new()
+    $servers = [Collections.Generic.HashSet[string]]::new()
+    $listed = [Collections.Generic.HashSet[string]]::new()
     $stack = [Collections.Generic.Stack[object]]::new()
     foreach ($branch in $top['product_tree']['branches']) { $stack.Push(@($branch, $false, $false)) }
     while ($stack.Count -gt 0) {
@@ -63,7 +69,10 @@ function Read-TestDocument {
         $branch = $pair[0]
         $inside = $pair[1] -or ($branch['category'] -eq 'product_family' -and $branch['name'] -match '^(Oracle )?MySQL')
         $chosen = $pair[2] -or ($inside -and $branch['category'] -eq 'product_name' -and @('MySQL Server', 'MySQL Connectors') -contains $branch['name'])
-        if ($chosen -and $branch.ContainsKey('product')) { [void]$ids.Add([string]$branch['product']['product_id']) }
+        if ($chosen -and $branch.ContainsKey('product')) {
+            [void]$ids.Add([string]$branch['product']['product_id'])
+            if ([string]$branch['product']['name'] -match '^MySQL Server.* Version (\d+\.\d+)') { [void]$servers.Add([string]$branch['product']['product_id']); [void]$listed.Add($Matches[1]) }
+        }
         if ($branch.ContainsKey('branches')) { foreach ($next in $branch['branches']) { $stack.Push(@($next, $inside, $chosen)) } }
     }
     $found = @{}
@@ -73,7 +82,13 @@ function Read-TestDocument {
         if ($vulnerability.ContainsKey('product_status')) {
             foreach ($status in $vulnerability['product_status'].Keys) {
                 if ($status -eq 'recommended') { continue }
-                foreach ($id in $vulnerability['product_status'][$status]) { if ($ids.Contains([string]$id)) { $named = $true } }
+                foreach ($id in $vulnerability['product_status'][$status]) {
+                    if ($ids.Contains([string]$id)) { $named = $true }
+                    if (-not $servers.Contains([string]$id)) { continue }
+                    $cve = [string]$vulnerability['cve']
+                    if (-not $script:series.ContainsKey($cve)) { $script:series[$cve] = [Collections.Generic.HashSet[string]]::new() }
+                    $script:series[$cve].UnionWith($listed)
+                }
             }
         }
         $best = -1.0
@@ -102,6 +117,7 @@ function Get-TestMarks($Observation) {
     $marks = [Collections.Generic.List[string]]::new()
     foreach ($row in $Observation['Rows']) { $marks.Add('行 ' + $row['Name'] + ' ' + $row['Status']) }
     foreach ($score in $Observation['Scores']) { $marks.Add('スコア ' + $score['Version'] + ' ' + ([double]$score['Score'])) }
+    if (Test-CWKey $Observation 'Series') { foreach ($series in $Observation['Series']) { $marks.Add('系列 ' + $series) } }
     return , $marks.ToArray()
 }
 
@@ -159,10 +175,16 @@ foreach ($cve in $expected.Keys) {
     if (-not (Test-CWKey $site['Records'] $cve)) { $different.Add($cve + ' が無い'); continue }
     $top = Get-TestTop $site['Records'][$cve]
     if ($top -ne $expected[$cve]) { $different.Add($cve + ' のスコアが ' + $top + ' と ' + $expected[$cve]) }
+    $listed = @()
+    if ($script:series.ContainsKey($cve)) { $listed = @($script:series[$cve]) }
+    $read = @()
+    if (Test-CWKey $site['Records'][$cve] 'Series') { $read = @($site['Records'][$cve]['Series']) }
+    if ((@($listed | Sort-Object) -join '、') -cne (@($read | Sort-Object) -join '、')) { $different.Add($cve + ' の系列が ' + ($read -join '、') + ' と ' + ($listed -join '、')) }
 }
+Assert-CWTrue ($script:series.Count -gt 100) ('(2) サーバー本体の系列を、テストが読めた: ' + $script:series.Count + ' 件')
 Assert-CWEqual 0 $different.Count ('(2) テストが自分で数えた CVE とスコアが、調査の記録と同じ。違うもの: ' + (($different | Select-Object -First 10) -join '、'))
 Assert-CWEqual $expected.Count $site['Records'].Count '(2) 調査の記録に、余分な CVE が無い。'
-Write-Output ('確かめた: (2) MySQL の CVE ' + $expected.Count + ' 件と、いちばん高いスコアが同じ')
+Write-Output ('確かめた: (2) MySQL の CVE ' + $expected.Count + ' 件と、いちばん高いスコアと、サーバー本体の系列（' + $script:series.Count + ' 件）が同じ')
 
 # (3) 読めない文書の知らせ。(4) 続けてもう一度収集する。
 function Assert-Problem($Result, [string]$Label) {

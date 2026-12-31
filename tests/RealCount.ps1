@@ -5,11 +5,14 @@
 # 応答の読み取りは、tests\Test-RealOracle.ps1 が確かめる）。
 # 製品ごとの結果は、キー -> @{ Level = Critical、Important、None; Fix = Fixed、Pending、NoPlan、Unknown;
 # Packages = 修正版の出ているパッケージの名前 -> 勧告の ID（RDS では版）の一覧 }。RHEL 8 には、Rest = 修正版の無い
-# パッケージの名前 -> Pending か NoPlan も付ける。
+# パッケージの名前 -> Pending か NoPlan も付ける。MySQL では、Fix が Unsure（影響するかは確かめられない）のこともあり、
+# Names = 知らせに書く名前 -> Sure か Unsure も付ける。
 # NVD のスコアは、調査の記録から読む（NVD の応答の読み取りは、tests\Test-RealNvdScore.ps1 が確かめる）。
-# MySQL の版は、このファイルの testVersion（暫定の版。13章の 2026-12-31 の行）で数える。
+# MySQL の版は、このファイルの testVersion（暫定の版。13章の 2026-12-31 の行）で、接続部品は testConnectors で数える。
 
 $script:testVersion = '8.4.13'
+# 設定に書く、MySQL の接続部品。名前 -> 版（1つか、一覧）。空なら、書かない。
+$script:testConnectors = [ordered]@{}
 # すぐに知らせるスコアの下限（設定の UrgentScore）。
 $script:testUrgent = 9.0
 # CVE -> @{ Version; Score }。Read-TestNvd が入れる。空なら、公開元の値だけで数える。
@@ -231,18 +234,43 @@ function Read-TestRdsPage([string]$Text) {
     return , $found
 }
 
-function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script:testVersion) {
+function Read-TestConnector($Rows, [string]$Part, [string]$Version) {
+    # 接続部品の1つの版が、その CVE の影響の範囲に入るか（In）、影響するかを確かめられないか（Unsure）、関係ないか（空）。
+    $base = [version]$Version
+    $series = [string]$base.Major + '.' + $base.Minor + '.'
+    $texts = @(foreach ($row in $Rows) {
+            if ($row['Item'] -cne 'MySQL Connectors' -or $row['Status'] -ceq 'NotAffected') { continue }
+            if ([string]$row['Name'] -cnotmatch '^MySQL Connectors(?:\((?:[^()]*_)?(Connector/[A-Za-z.+]+)\))? Version ([^()]+)$') { throw ('接続部品の行の書き方を、テストが知らない: ' + $row.Name) }
+            if (-not $Matches.ContainsKey(1) -or $Matches[1] -ieq $Part) { $Matches[2] }
+        })
+    $own = $false
+    foreach ($text in $texts) { if (($text + '.').StartsWith($series)) { $own = $true } }
+    $later = $false
+    foreach ($text in $texts) {
+        if ($text -cmatch '^([\d.]+)-([\d.]+)$') { if ($base -ge [version]$Matches[1] -and $base -le [version]$Matches[2]) { return 'In' }; if ($base -lt [version]$Matches[1]) { $later = $true } }
+        elseif ($text -cmatch '^([\d.]+) and prior$') { if ($base -le [version]$Matches[1] -and (-not $own -or $text.StartsWith($series))) { return 'In' } }
+        elseif ($text -cmatch '^[\d.]+$') { if (([string]$base + '.').StartsWith($text + '.')) { return 'In' }; if ($base -lt [version]$text) { $later = $true } }
+        else { throw ('接続部品の範囲の書き方を、テストが知らない: ' + $text) }
+    }
+    if ($later -and -not $own) { return 'Unsure' }
+    return ''
+}
+
+function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script:testVersion, $Connectors = $script:testConnectors) {
     # MySQL の、製品ごとの結果（7.1 の「MySQL の版の比べ方」）。Fixed は、Read-TestRdsPage の結果。
-    # Version は、ふつうの版か、R の付く版か、延長サポートの版。
+    # Version は、ふつうの版か、R の付く版か、延長サポートの版。Connectors は、接続部品の名前 -> 版。
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     $base = [version]($Version -replace '(\.R|-RDS\.)\d+$', '')
     $patch = 0
     if ($Version -cmatch '(?:\.R|-RDS\.)(\d+)$') { $patch = [int]$Matches[1] }
     $series = [string]$base.Major + '.' + $base.Minor + '.'
+    # AWS のページに、この系列の延長サポートの版があるか。
+    $extended = $false
+    if ($null -ne $Fixed) { foreach ($list in $Fixed.Values) { foreach ($fix in $list) { if ($fix.StartsWith($series) -and $fix.Contains('-RDS.')) { $extended = $true } } } }
     foreach ($key in $Record['Records'].Keys) {
         $entry = $Record['Records'][$key]
         $server = $false
-        $connector = $false
+        $done = $false
         $ranges = @($entry['Rows'] | Where-Object { $_['Item'] -ceq 'MySQL Server' } | ForEach-Object { @{ Text = ([string]$_['Name'] -csplit ' Version ')[-1]; Status = [string]$_['Status'] } })
         $own = @($ranges | Where-Object { ($_.Text + '.').StartsWith($series) }).Count -gt 0
         foreach ($range in $ranges) {
@@ -253,10 +281,8 @@ function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script
             else { throw ('MySQL の範囲の書き方を、テストが知らない: ' + $range.Text) }
             if ($in) { $server = $true }
         }
-        foreach ($row in $entry['Rows']) { if ($row['Item'] -ceq 'MySQL Connectors' -and $row['Status'] -cne 'NotAffected') { $connector = $true } }
         $packages = [ordered]@{}
         if ($null -ne $Fixed -and $Fixed.ContainsKey([string]$key)) {
-            $done = $false
             foreach ($fix in $Fixed[[string]$key]) {
                 $other = [version]($fix -replace '(\.R|-RDS\.)\d+$', '')
                 $number = 0
@@ -271,11 +297,26 @@ function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script
             if ($done) { $server = $false }
         }
         if (-not $server) { $packages.Clear() }
-        if (-not $server -and -not $connector) { continue }
+        $names = [ordered]@{}
+        if ($server) { $names['MySQL Server'] = 'Sure' }
+        elseif ($extended -and -not $done -and -not $own -and @($ranges | Where-Object { $_.Status -cne 'NotAffected' }).Count -gt 0) {
+            # この系列を、Oracle は書いておらず、AWS も直していない。勧告が、ほかの CVE では書いていれば、影響が無い。
+            $listed = @()
+            if (Test-CWKey $entry 'Series') { $listed = @($entry['Series']) }
+            if ($listed -cnotcontains $series.TrimEnd('.')) { $names['MySQL Server ' + $series.TrimEnd('.') + ' 系'] = 'Unsure' }
+        }
+        foreach ($part in $Connectors.Keys) {
+            foreach ($text in @($Connectors[$part])) {
+                $state = Read-TestConnector $entry['Rows'] $part $text
+                if ($state -ceq 'In') { $names[$part + ' ' + $text] = 'Sure' } elseif ($state) { $names[$part + ' ' + $text] = 'Unsure' }
+            }
+        }
+        if ($names.Count -eq 0) { continue }
         $top = Get-TestTop $entry['Scores'] @([string]$key)
-        $fix = 'Unknown'
+        $fix = 'Unsure'
+        if (@($names.Values) -ccontains 'Sure') { $fix = 'Unknown' }
         if ($packages.Count -gt 0) { $fix = 'Fixed' }
-        $found[[string]$key] = @{ Level = (Get-TestLevel 0 $top); Fix = $fix; Packages = $packages; Server = $server }
+        $found[[string]$key] = @{ Level = (Get-TestLevel 0 $top); Fix = $fix; Packages = $packages; Server = $server; Names = $names }
     }
     return , $found
 }
@@ -283,8 +324,29 @@ function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script
 function New-TestProduct([string]$Name) {
     # 設定に書く、基本の製品の1つ。
     $entry = [ordered]@{ Name = $Name }
-    if ($Name -ceq 'MySQL') { $entry['Version'] = $script:testVersion }
+    if ($Name -ceq 'MySQL') {
+        $entry['Version'] = $script:testVersion
+        if ($script:testConnectors.Count -gt 0) { $entry['Connectors'] = @(foreach ($part in $script:testConnectors.Keys) { [ordered]@{ Name = $part; Version = $script:testConnectors[$part] } }) }
+    }
     return $entry
+}
+
+function Get-TestMySqlLabel($Entry, [string]$Name) {
+    # Read-TestMySql の結果の1つの名前（Names）の、更新できるかの文。
+    if ($Entry.Names[$Name] -ceq 'Unsure') { return '影響するかは確かめられない' }
+    if ($Entry.Packages.Contains($Name)) { return '更新できる' }
+    return '修正版の有無は不明'
+}
+
+function Assert-TestMySqlItem($Entry, $Product, [string]$Label) {
+    # 監視の開始の1件か、出来事の、MySQL の値（Product）が、数えたもの（Entry）と同じか。
+    Assert-CWEqual $Entry.Fix $Product['Fix'] ($Label + ' の、修正版の有無。')
+    $value = 'UnderInvestigation'
+    if (@($Entry.Names.Values) -ccontains 'Sure') { $value = 'Affected' }
+    Assert-CWEqual $value $Product['Value'] ($Label + ' の、関係。')
+    if (Test-CWKey $Product 'Names') { Assert-TestSame @($Entry.Names.Keys) ([string[]](Get-CWItems $Product['Names'])) ($Label + ' の、名前。') }
+    $rest = @(foreach ($name in $Entry.Names.Keys) { if (-not $Entry.Packages.Contains($name)) { if ($Entry.Names[$name] -ceq 'Unsure') { $name + '|Unsure' } else { $name + '|Unknown' } } })
+    Assert-TestSame $rest @((Get-CWItems $Product['Unfixed']) | ForEach-Object { [string]$_['Item'] + '|' + [string]$_['Fix'] }) ($Label + ' の、修正版の無いもの。')
 }
 
 function New-TestInstalled([string[]]$Names, [string[]]$Unused = @('コンテナー', 'Flatpak')) {
@@ -399,7 +461,7 @@ function Read-TestPackages([string[]]$Lines) {
     $found = [Collections.Generic.List[string]]::new()
     $counts = [ordered]@{}
     foreach ($line in $Lines) {
-        if ($line -cnotmatch '^(.+)（(RHEL 8|Amazon Linux 2023|MySQL)）  (更新できる|修正待ち|予定なし|修正版の有無は不明)(?:・(\d+)件|（続き）)(.*)$') { continue }
+        if ($line -cnotmatch '^(.+)（(RHEL 8|Amazon Linux 2023|MySQL)）  (更新できる|修正待ち|予定なし|修正版の有無は不明|影響するかは確かめられない)(?:・(\d+)件|（続き）)(.*)$') { continue }
         $head = $Matches[2] + '|' + $Matches[1] + '|' + $Matches[3]
         $product = $Matches[2]
         $packages = $Matches[1].Split([char]'、')

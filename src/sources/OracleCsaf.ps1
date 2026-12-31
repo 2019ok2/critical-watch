@@ -5,7 +5,7 @@
 # CSAF の文書の読み方（製品の一覧と状態の語）も、ここに置く。使うのが、Oracle の文書だけのため。
 # 項目の必須と省略は、CSAF 2.0 の仕様（https://docs.oasis-open.org/csaf/csaf/v2.0/csaf-v2.0.html）に
 # 照らして確かめる。
-# src/Store.ps1（JSON）と src/Observations.ps1 が要る。
+# src/Store.ps1（JSON）、src/Observations.ps1、src/MySqlVersion.ps1（版の範囲）が要る。
 
 # product_status の区分を、判定が知っている関係の語に当てる（7.1 の表）。
 $script:CWCsafStatuses = @{
@@ -163,6 +163,16 @@ function ConvertFrom-CWOracleCsaf {
         }
     }
 
+    # この文書の製品の一覧にある、サーバー本体の系列。書いていない系列は、サポートが終わったか、まだ無い（7.1）。
+    $listed = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($productId in $mysql.Keys) {
+        foreach ($name in $mysql[$productId].Keys) {
+            if ($mysql[$productId][$name] -cne 'MySQL Server') { continue }
+            $range = ConvertTo-CWMySqlRange $name
+            if ($null -ne $range) { [void]$listed.Add($range.From[0..1] -join '.') }
+        }
+    }
+
     $records = [ordered]@{}
     $unread = [Collections.Generic.List[object]]::new()
     foreach ($vulnerability in (Get-CWCsafVulnerabilities -Document $document -Where $where)) {
@@ -208,6 +218,7 @@ function ConvertFrom-CWOracleCsaf {
             $observation.Url = $link
             $observation.Scores = $scores.ToArray()
             $observation.Rows = $rows.ToArray()
+            foreach ($row in $rows) { if ($row.Item -ceq 'MySQL Server') { $observation['Series'] = [string[]]@($listed); break } }
             $first = $null
             foreach ($note in (Get-CWJsonValue $vulnerability 'notes' List ($where + ': ' + $cve) -Optional -Minimum 1)) {
                 $note = Get-CWJsonObject $note ($where + ': ' + $cve + ' の notes の項目')
@@ -234,7 +245,7 @@ function Merge-CWOracleDocuments {
     # その回に取ったすべての文書（ConvertFrom-CWOracleCsaf の結果）の記載を、CVE ごとに合わせる
     # （7.1）。返すもの: @{ Records = CVE -> 観測; Unread = 読めない項目 }。どれかの文書で読めな
     # かった CVE は、ほかの文書に記載があっても、観測を作らない。欠けた記載を合わせると、スコアや
-    # 製品が減ったように見えるため。行とスコアはすべての文書のもの、公開日はいちばん古い文書の日、リンクと説明文は
+    # 製品が減ったように見えるため。行とスコアと、サーバー本体の系列（Series）はすべての文書のもの、公開日はいちばん古い文書の日、リンクと説明文は
     # いちばん新しい文書のもの。どの文書にも MySQL の系統の製品が無ければ、系統の名前が
     # 変わったとみなして例外を投げる（10章）。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Documents)
@@ -268,6 +279,11 @@ function Merge-CWOracleDocuments {
             $published = ConvertTo-CWOracleTime ([string]$content.Published) 'Oracle の文書の initial_release_date'
             if ($published -lt (ConvertTo-CWOracleTime ([string]$merged.Published) 'Oracle の文書の initial_release_date')) { $merged.Published = $content.Published }
             foreach ($row in $content.Rows) { if ($seen[$cve].Add('R|' + $row.Name + '|' + $row.Status)) { $merged.Rows.Add($row) } }
+            if (Test-CWKey $content 'Series') {
+                $all = [Collections.Generic.SortedSet[string]]::new([string[]]@($content['Series']), [StringComparer]::Ordinal)
+                if ($merged.Contains('Series')) { $all.UnionWith([string[]]@($merged['Series'])) }
+                $merged['Series'] = [string[]]@($all)
+            }
             foreach ($score in $content.Scores) {
                 $text = 'S|' + $score.Version + '|' + ([decimal]$score.Score).ToString($script:CWObservationInvariant)
                 if ($seen[$cve].Add($text)) { $merged.Scores.Add($score) }

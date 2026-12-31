@@ -103,6 +103,22 @@ Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Am
 foreach ($good in @('8.4.13.R5', '8.0.46-RDS.20261202')) { Assert-CWEqual $good (Read-Text $sample.Replace('"8.4.13"', '"' + $good + '"')).Settings.Products[2].Version ('版の形: ' + $good) }
 Assert-CWTrue ((Get-CWSettingsText $settings) -cne (Get-CWSettingsText (Read-Text $sample.Replace('8.4.13', '8.4.14')).Settings)) '版が違えば、違う設定（次の収集で判定し直す）。'
 
+# MySQL の接続部品（Connectors。7.3）: 使っているものの、名前と版。書かなければ、無いもの。
+$parts = $sample.Replace('"Version": "8.4.13"', '"Version": "8.4.13", "Connectors": [{ "Name": "connector-j", "Version": ["8.0.33", "9.7.1"] }, { "Name": "Connector/NET", "Version": "8.0.32.1" }]')
+Assert-CWEqual 0 @($settings.Products[2].Connectors).Count '接続部品は省ける。'
+$read = Read-Text $parts
+Assert-CWTrue $read.Ok ('接続部品を書ける: ' + $read.Reason)
+Assert-CWEqual 'Connector/J 8.0.33 9.7.1|Connector/NET 8.0.32.1' (@($read.Settings.Products[2].Connectors | ForEach-Object { $_.Name + ' ' + ($_.Versions -join ' ') }) -join '|') '接続部品の、決まった名前と、版の一覧。'
+Assert-CWEqual (Get-CWSettingsText $read.Settings) (Get-CWSettingsText (ConvertTo-CWSettings (ConvertFrom-CWJson -Text (Get-CWSettingsText $read.Settings)))) '記録に残した設定からも、接続部品を読み直せる。'
+Assert-CWTrue ((Get-CWSettingsText $read.Settings) -cne (Get-CWSettingsText (Read-Text $parts.Replace('9.7.1', '9.7.2')).Settings)) '接続部品の版が違えば、違う設定（次の収集で判定し直す）。'
+Assert-CWTrue ((Get-CWSettingsText $settings) -cne (Get-CWSettingsText $read.Settings)) '接続部品を加えれば、違う設定。'
+Assert-Refused $parts.Replace('connector-j', 'Connector/JDBC') @('Products[2].Connectors[0].Name', 'Connector/JDBC', 'Connector/J、Connector/Python、Connector/ODBC、Connector/C++、Connector/NET、Connector/Node.js') '知らない接続部品'
+Assert-Refused $parts.Replace('Connector/NET', 'Connector/J') @('Products[2].Connectors[1].Name', '重なっています', '[ ]') '同じ接続部品が2回'
+Assert-Refused $parts.Replace(', "Version": "8.0.32.1"', '') @('Products[2].Connectors[1]', '項目がありません: Version') '接続部品に版が無い'
+foreach ($bad in @('"9.7"', '"9.7.x"', '9.7', '""', 'null', '[]', '["9.7"]', '"8.0.46-RDS.20261202"')) { Assert-Refused $parts.Replace('"8.0.32.1"', $bad) @('Products[2].Connectors[1].Version', '9.7.1') ('接続部品の版の書き間違い: ' + $bad) }
+Assert-Refused $sample.Replace('"Version": "8.4.13"', '"Version": "8.4.13", "Connectors": []') @('Products[2].Connectors', '空です') '空の Connectors'
+Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Connectors": [{ "Name": "Connector/J", "Version": "9.7.1" }] }') @('Products[1]', 'Connectors', 'MySQL だけ') 'ほかの製品に接続部品を書いた'
+
 # 4. 同じ設定は、同じ文になる。判定の記録に残した中身は、読み直せる。
 $text = Get-CWSettingsText $settings
 Assert-CWEqual $text (Get-CWSettingsText (Read-Text $sample.Replace('"RHEL 8"', '"rhel-8"')).Settings) '書き方が違っても、同じ設定は同じ文になる。'
@@ -182,6 +198,11 @@ Assert-CWEqual (Join-Path $script:CWRepositoryRoot 'config\settings.json') $scri
 $shown = @(& $script:CWEngine -NoProfile -File (Join-Path $script:CWRepositoryRoot 'Test-Settings.ps1') -SettingsPath $samplePath) -join [Environment]::NewLine
 Assert-CWEqual 0 $LASTEXITCODE ('入口の Test-Settings.ps1 でも、見本は通る: ' + $shown)
 foreach ($target in $read.Settings.Targets) { Assert-CWTrue ($shown.Contains($target.Name)) ('入口は、監視製品の名前を出す: ' + $target.Name) }
+Assert-CWTrue ($shown.Contains('接続部品は書いていないので、知らせない')) ('入口は、接続部品を知らせないことを出す: ' + $shown)
+$partsPath = Join-Path $folder 'parts.json'
+Write-CWNewFile -Path $partsPath -Text $parts
+$shown = @(& $script:CWEngine -NoProfile -File (Join-Path $script:CWRepositoryRoot 'Test-Settings.ps1') -SettingsPath $partsPath) -join [Environment]::NewLine
+Assert-CWTrue ($shown.Contains('接続部品: Connector/J 8.0.33、9.7.1、Connector/NET 8.0.32.1')) ('入口は、接続部品の名前と版を出す: ' + $shown)
 
 Assert-CWEqual '' ((Get-CWRuleViolations -Path (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')) -join [Environment]::NewLine) '設定の部品は、ソースの規則を守る。'
 

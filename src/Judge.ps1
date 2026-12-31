@@ -89,10 +89,33 @@ function Get-CWRowRelation {
     return 'NotAffected'
 }
 
+function New-CWVersionEntries {
+    # 版の文の一覧を、判定の範囲で使う形にする。@{ Text = 版; Also = 入れ替える前の版（前からの範囲だけで使う。ほかは空） }。
+    param([AllowEmptyCollection()][string[]]$Texts = @())
+    return , [object[]]@(foreach ($text in $Texts) { [ordered]@{ Text = $text; Also = [string[]]@() } })
+}
+
 function Get-CWTargetVersions($Target) {
     # 設定に書いた版の一覧。版を書かない製品では、空。
-    if ($Target.Version) { return , [string[]]@([string]$Target.Version) }
-    return , [string[]]@()
+    if ($Target.Version) { return , (New-CWVersionEntries @([string]$Target.Version)) }
+    return , [object[]]@()
+}
+
+function Get-CWTargetConnectors($Target) {
+    # 設定に書いた、MySQL の接続部品の一覧。@{ Name; Key; Versions }。
+    return , [object[]]@(foreach ($part in $Target.Connectors) { [ordered]@{ Name = [string]$part.Name; Key = [string]$part.Key; Versions = (New-CWVersionEntries $part.Versions) } })
+}
+
+function Get-CWContinuedVersions {
+    # 設定の版を変えた回の、前から監視している範囲に入れる版（5.5）。Now = 今の設定の版。Was = 前の設定の版。
+    # 前からある版は、そのまま入れる。入れ替えた版は、外した版のどれかと同じ状態のものだけを、前から監視していたものとする。
+    # 前の版を残したまま加えた版は、入れない。
+    param([Parameter(Mandatory = $true)][string[]]$Now, [AllowEmptyCollection()][string[]]$Was = @())
+    $gone = [string[]]@($Was | Where-Object { $Now -cnotcontains $_ })
+    return , [object[]]@(foreach ($text in $Now) {
+            if ($Was -ccontains $text) { [ordered]@{ Text = $text; Also = [string[]]@() } }
+            elseif ($gone.Length -gt 0) { [ordered]@{ Text = $text; Also = $gone } }
+        })
 }
 
 function Get-CWCountedScores {
@@ -142,8 +165,8 @@ function Get-CWVerdict {
 function Get-CWScope {
     # 設定の監視製品を、判定の範囲にする。製品ごとに、見てよい取得元（See）を持つ。基本の製品は
     # その製品の取得元（Amazon Linux 2023 は、ALAS と VEX の2つ）と NVD のスコア、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
-    # 返すもの: @{ Targets = @{ Name; Key; Kind; Source; Level; ExceptKeys; Installed; Updates; See; Versions } の一覧; Kev = KEV を見るか; Urgent = すぐに知らせるスコアの下限 }。
-    # Versions は、設定に書いた版（MySQL だけ。ほかは空）。
+    # 返すもの: @{ Targets = @{ Name; Key; Kind; Source; Level; ExceptKeys; Installed; Updates; See; Versions; Connectors } の一覧; Kev = KEV を見るか; Urgent = すぐに知らせるスコアの下限 }。
+    # Versions は、設定に書いた版、Connectors は、設定に書いた接続部品（どちらも MySQL だけ。ほかは空）。
     # Lists は、サーバーの一覧（7.4。製品 -> @{ Servers; Names; Packages; Uses }）。Installed は、入っている名前の表の一覧。Updates は、
     # 更新済みの判定に使う表の一覧。どれか1つの表で「入っていない」名前の行と、更新済みの行は、無いものとする。空なら絞らない。
     param([AllowNull()]$Settings, [AllowNull()]$Lists)
@@ -160,7 +183,7 @@ function Get-CWScope {
             $installed = @()
             $updates = @()
             if (Test-CWKey $Lists ([string]$target.Name)) { $updates = @(New-CWUpdateTable $Lists[[string]$target.Name]); $installed = @(New-CWListIndex $Lists[[string]$target.Name]) }
-            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; Updates = $updates; See = $see; Versions = (Get-CWTargetVersions $target) })
+            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; Updates = $updates; See = $see; Versions = (Get-CWTargetVersions $target); Connectors = (Get-CWTargetConnectors $target) })
         }
     }
     return [ordered]@{ Targets = $targets.ToArray(); Kev = $true; Urgent = $urgent }
@@ -197,29 +220,37 @@ function Get-CWFixParts {
     return $found
 }
 
+function Get-CWRowLabel($Row) {
+    # 行を、知らせに書く名前: 名前と版（Label。MySQL の接続部品と、影響するかを確かめられないもの）、除くときの名前（Item）、
+    # 公開元の書いた名前の順に、あるもの。
+    foreach ($name in @('Label', 'Item')) { if ((Test-CWKey $Row $name) -and $Row[$name]) { return [string]$Row[$name] } }
+    return [string]$Row['Name']
+}
+
 function Get-CWProductFix {
     # 関係ありの製品の、修正版の有無（5.1）。Rows は、その製品の行。Kind は Product か Software。Versions は、
     # MySQL のときの、更新先になる RDS の版（新しい順。無ければ空）。
-    # 返すもの: @{ Fix = Fixed、Restart（どの修正版も入っていて、再起動だけが要る。7.4）、Pending、NoPlan、Unknown;
+    # 返すもの: @{ Fix = Fixed、Restart（どの修正版も入っていて、再起動だけが要る。7.4）、Pending、NoPlan、Unknown、
+    # Unsure（使っている版に影響するかを、公開元が書いていない。MySQL だけ。7.1）;
     # Fixes = 修正版ごとに @{ Item; Mark = 見分ける値（勧告の ID。無ければ修正版の名前）; Text = 修正版の名前;
     # Advisory = 勧告か $null; Restart = 再起動が要るサーバーの台数（更新が要るなら 0） }。同じパッケージの中は、新しい順;
-    # Unfixed = 修正版の無いパッケージごとに @{ Item; Fix = Pending、NoPlan、Unknown } }。
+    # Unfixed = 修正版の無いパッケージごとに @{ Item; Fix = Pending、NoPlan、Unknown、Unsure } }。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows, [Parameter(Mandatory = $true)][string]$Kind, [AllowEmptyCollection()][string[]]$Versions = @())
     $fixes = [ordered]@{}
     $rest = [ordered]@{}
-    $weights = @{ NoPlan = 1; Unknown = 2; Pending = 3 }
+    $weights = @{ NoPlan = 1; Unsure = 2; Unknown = 3; Pending = 4 }
     foreach ($row in $Rows) {
         if ([string]$row['Status'] -ceq 'NotAffected') { continue }
-        $item = [string]$row['Item']
-        if (-not $item) { $item = [string]$row['Name'] }
+        $item = Get-CWRowLabel $row
         $fix = 'Unknown'
         if (Test-CWKey $row 'Fix') { $fix = [string]$row['Fix'] }
+        elseif (Test-CWKey $row 'Unsure') { $fix = 'Unsure' }
         elseif ($item -ceq 'MySQL Server' -and $Versions.Length -gt 0) {
             if (-not $fixes.Contains($item)) { $fixes[$item] = [Collections.Generic.List[object]]::new(); foreach ($version in $Versions) { $fixes[$item].Add([ordered]@{ Item = $item; Mark = $version; Text = 'RDS の ' + $version; Advisory = $null; Restart = 0 }) } }
             continue
         }
         if ($fix -cne 'Fixed') {
-            # 同じパッケージに、違う行があれば、修正待ち、不明、予定なしの順に優先する。
+            # 同じパッケージに、違う行があれば、修正待ち、不明、確かめられない、予定なしの順に優先する。
             if (-not $rest.Contains($item) -or $weights[$fix] -gt $weights[$rest[$item]]) { $rest[$item] = $fix }
             continue
         }
@@ -254,8 +285,7 @@ function Get-CWProductFix {
         $value = 'Restart'
         foreach ($item in $fixes.Keys) { foreach ($entry in $fixes[$item]) { if ($entry.Restart -eq 0) { $value = 'Fixed' } } }
     }
-    elseif ($values.Contains('Unknown')) { $value = 'Unknown' }
-    elseif ($values.Contains('Pending')) { $value = 'Pending' }
+    else { foreach ($word in @('Pending', 'Unsure', 'Unknown')) { if ($values.Contains($word)) { $value = $word } } }
     $list = [Collections.Generic.List[object]]::new()
     foreach ($item in $fixes.Keys) { foreach ($entry in $fixes[$item]) { $list.Add($entry) } }
     return [ordered]@{ Fix = $value; Fixes = $list.ToArray(); Unfixed = $unfixed.ToArray() }
@@ -304,7 +334,8 @@ function Get-CWRecordJudgment {
     #   問題:     関係ありの製品があり、そのどれかで重大か、CISA KEV に載っているか、範囲（Level）が
     #             Important の製品で重要。製品ごとの Problem は、その製品だけで見たもの
     #   高:       問題ではないが、関係ありの製品で、重要。記録に残す
-    # MySQL の行は、設定の版（Target の Versions）に関係するものだけを見る（7.1）。
+    # MySQL の行は、設定の版（Target の Versions と Connectors）に関係するものだけを見る（7.1）。影響するかを確かめられない
+    # 行は、調査中と同じに、関係ありとする。
     # Key と Rds は、MySQL の版の比べと、修正版の有無に使う（Rds は Invoke-CWJudge と同じ）。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources, [Parameter(Mandatory = $true)]$Scope,
@@ -358,7 +389,7 @@ function Get-CWRecordJudgment {
             elseif ($own) {
                 $rows = Get-CWItems $content['Rows']
                 if ($versioned) {
-                    $picked = Select-CWMySqlRows -Rows $rows -Versions $target.Versions -Fixed $rdsFixed
+                    $picked = Select-CWMySqlRows -Rows $rows -Versions $target.Versions -Connectors $target.Connectors -Fixed $rdsFixed -Series (Get-CWItems $content['Series']) -Read ($null -ne $Rds -and $null -ne $Rds['Records'])
                     $rows = $picked.Rows
                     if ($picked.Done) { $updated++ }
                 }
@@ -401,6 +432,7 @@ function Get-CWRecordJudgment {
                 if ((Test-CWKey $row 'Level') -and $row['Level']) { $shown['Level'] = [string]$row['Level'] }
                 if (Test-CWKey $row 'Fix') { $shown['Fix'] = [string]$row['Fix'] }
                 if ($restart -gt 0) { $shown['Restart'] = $restart }
+                foreach ($name in @('Label', 'Unsure')) { if (Test-CWKey $row $name) { $shown[$name] = $row[$name] } }
                 $kept.Add($shown)
                 $used = $true
                 if ($script:CWKnownRowStatuses -cnotcontains $status) { $unknown.Add([ordered]@{ Source = $source; Product = [string]$target.Name; Row = [string]$row['Name']; Status = $status }) }
@@ -429,7 +461,7 @@ function Get-CWRecordJudgment {
             }
         }
         $statuses = [Collections.Generic.List[object]]::new()
-        foreach ($row in $kept) { $statuses.Add($row['Status']) }
+        foreach ($row in $kept) { if ($row.Contains('Unsure')) { $statuses.Add('UnderInvestigation') } else { $statuses.Add($row['Status']) } }
         $value = Get-CWRowRelation $statuses.ToArray()
         # Red Hat が、その製品の行をすべて影響なしにした（7.1 の「影響なしだけの CVE」）。
         if ($value -ceq 'None' -and $cleared) { $value = 'NotAffected' }
@@ -461,7 +493,7 @@ function Get-CWRecordJudgment {
         $verdict = [ordered]@{ Critical = $false; Important = $false; Problem = $false }
         if ($isRelated) {
             $versions = [string[]]@()
-            if ($versioned) { $versions = Get-CWMySqlFixVersions -Fixed $rdsFixed -Versions $target.Versions }
+            if ($versioned) { $versions = Get-CWMySqlFixVersions -Fixed $rdsFixed -Versions ([string[]]@($target.Versions | ForEach-Object { $_.Text; $_.Also })) }
             $fix = Get-CWProductFix -Rows $kept.ToArray() -Kind ([string]$target.Kind) -Versions $versions
             $verdict = Get-CWVerdict -Rank $rank -Top $top -Kev ([bool]$kevAdded) -Level ([string]$target.Level) -Urgent $Scope.Urgent
             $related.Add([string]$target.Name)
@@ -476,7 +508,7 @@ function Get-CWRecordJudgment {
             foreach ($row in $kept) {
                 $status = [string]$row['Status']
                 $is = 'Other'
-                if ($status -ceq 'Affected' -or $status -ceq 'NotAffected') { $is = $status }
+                if (($status -ceq 'Affected' -and -not $row.Contains('Unsure')) -or $status -ceq 'NotAffected') { $is = $status }
                 if ($is -ceq $group) { $sorted.Add($row) }
             }
         }
@@ -722,6 +754,7 @@ function Get-CWChangeReasons {
     # 記録が、Before から After にどう変わったかを示す理由（5.3）。製品との関係、影響の確定、
     # KEV への掲載。OwnOnly: 重要だけの記録。その製品だけで見て、通知の条件に当たる製品だけを見る。
     # 前は当たらず、今は当たる製品は、「加わった」とする。更新済みと分かって外れた製品は、公開元の訂正ではないので、数えない。
+    # 影響するかを確かめられなかった MySQL を、AWS が直した回は、「修正版が出た」だけで知らせる。
     param([Parameter(Mandatory = $true)]$Before, [Parameter(Mandatory = $true)]$After, [switch]$OwnOnly)
     $reasons = [Collections.Generic.List[object]]::new()
     $added = [Collections.Generic.List[string]]::new()
@@ -738,7 +771,7 @@ function Get-CWChangeReasons {
         $wasRelated = $was -ceq 'Affected' -or $was -ceq 'UnderInvestigation'
         $nowRelated = $now -ceq 'Affected' -or $now -ceq 'UnderInvestigation'
         if ($nowRelated -and -not $wasRelated) { $added.Add($name) }
-        elseif ($was -ceq 'UnderInvestigation' -and $now -ceq 'Affected') { $confirmed.Add($name) }
+        elseif ($was -ceq 'UnderInvestigation' -and $now -ceq 'Affected') { if ([string]$Before.Products[$name].Fix -cne 'Unsure' -or $After.Products[$name].Fixes.Count -eq 0) { $confirmed.Add($name) } }
         elseif ($wasRelated -and -not $nowRelated -and [int]$After.Products[$name].Updated -eq 0) { $corrected.Add($name) }
     }
     if ($added.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Target'; Products = $added.ToArray() }) }
@@ -782,15 +815,14 @@ function Get-CWNoticeOrder {
 }
 
 function Get-CWRowNames {
-    # 影響なしでない行の名前（パッケージ名など。無ければ製品名）を、行の順に、1回ずつ。大文字と小文字だけが違う名前は、
+    # 影響なしでない行の名前（パッケージ名など。Get-CWRowLabel）を、行の順に、1回ずつ。大文字と小文字だけが違う名前は、
     # 同じ名前とする。NVD の1つの CVE に、`tomcat` と `Tomcat` の両方の書き方で載ることがあるため（5.5）。
     param([AllowNull()]$Rows)
     $names = [Collections.Generic.List[string]]::new()
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($row in (Get-CWItems $Rows)) {
         if ([string]$row['Status'] -ceq 'NotAffected') { continue }
-        $shown = [string]$row['Item']
-        if (-not $shown) { $shown = [string]$row['Name'] }
+        $shown = Get-CWRowLabel $row
         if ($seen.Add($shown)) { $names.Add($shown) }
     }
     return , $names.ToArray()
@@ -923,16 +955,27 @@ function Invoke-CWJudge {
         $excepts = [Collections.Generic.List[string]]::new()
         foreach ($name in $target.ExceptKeys) { $excepts.Add([string]$name) }
         $level = [string]$target.Level
-        $versions = [string[]]$target.Versions
+        $versions = $target.Versions
+        $connectors = $target.Connectors
         $installed = @($target.Installed)
         $updates = @($target.Updates)
         if ($isOld) {
             $old = $oldTargets[[string]$target.Key]
-            # 版を変えた。前からの範囲は、前の版と新しい版の、両方に関係するもの（7.1）。
-            if ($versions.Length -gt 0 -and [string]$old.Version -cne $versions[0]) {
-                $changedVersions.Add([ordered]@{ Product = [string]$target.Name; From = [string]$old.Version; To = $versions[0] })
-                $versions = [string[]]@($versions[0], [string]$old.Version)
+            # MySQL の版を変えたか、接続部品を加えた。前からの範囲は、前の版と新しい版で、状態が同じもの（5.5、7.1）。
+            if ($versions.Length -gt 0 -and [string]$old.Version -cne $versions[0].Text) {
+                $changedVersions.Add([ordered]@{ Product = [string]$target.Name; From = [string]$old.Version; To = $versions[0].Text })
+                $versions = Get-CWContinuedVersions -Now @($versions[0].Text) -Was @([string]$old.Version)
+                $scopeChanged = $true
             }
+            $connectors = [object[]]@(foreach ($part in $target.Connectors) {
+                    $texts = [string[]]@($part.Versions | ForEach-Object { $_.Text })
+                    $was = [string[]]@(foreach ($other in $old.Connectors) { if ([string]$other.Key -ceq $part.Key) { $other.Versions } })
+                    if (@($texts | Where-Object { $was -cnotcontains $_ }).Count -eq 0) { $part; continue }
+                    $changedVersions.Add([ordered]@{ Product = [string]$target.Name; Part = $part.Name; From = ($was -join '、'); To = ($texts -join '、') })
+                    $scopeChanged = $true
+                    $continued = Get-CWContinuedVersions -Now $texts -Was $was
+                    if ($continued.Length -gt 0) { [ordered]@{ Name = $part.Name; Key = $part.Key; Versions = $continued } }
+                })
             # 広げた通知の範囲（重要）は、前から監視している範囲には入れない。
             if ($level -ceq 'Important' -and [string]$old.Level -ceq 'Critical') { $level = 'Critical'; $widenedProducts.Add([string]$target.Name) }
             $oldCover = Get-CWTargetCover -Target $target -Completed $Previous.Completed -Since $Previous.Since
@@ -972,8 +1015,8 @@ function Invoke-CWJudge {
         $ownNow = $nowCover -ccontains [string]$target.Source
         $ownBefore = $see -ccontains [string]$target.Source
         if (($ownNow -and -not $ownBefore) -or (-not $isOld -and $nowCover -ccontains 'CISAKEV')) { $startedProducts.Add([string]$target.Name) }
-        if ($see.Count -ne @($target.See).Count -or $excepts.Count -ne @($target.ExceptKeys).Count -or $level -cne [string]$target.Level -or $installed.Count -ne $target.Installed.Count -or $updates.Count -ne $target.Updates.Count -or $versions.Length -ne $target.Versions.Length) { $scopeChanged = $true }
-        $continuing.Add([ordered]@{ Name = $target.Name; Key = $target.Key; Kind = $target.Kind; Source = $target.Source; Level = $level; ExceptKeys = $excepts.ToArray(); Installed = $installed; Updates = $updates; See = $see.ToArray(); Versions = $versions })
+        if ($see.Count -ne @($target.See).Count -or $excepts.Count -ne @($target.ExceptKeys).Count -or $level -cne [string]$target.Level -or $installed.Count -ne $target.Installed.Count -or $updates.Count -ne $target.Updates.Count) { $scopeChanged = $true }
+        $continuing.Add([ordered]@{ Name = $target.Name; Key = $target.Key; Kind = $target.Kind; Source = $target.Source; Level = $level; ExceptKeys = $excepts.ToArray(); Installed = $installed; Updates = $updates; See = $see.ToArray(); Versions = $versions; Connectors = $connectors })
     }
     $kevContinues = (Test-CWKey $Completed 'CISAKEV') -and (Test-CWKey $Previous.Completed 'CISAKEV')
     if (-not $kevContinues) { $scopeChanged = $true }

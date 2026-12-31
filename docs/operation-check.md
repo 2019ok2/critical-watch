@@ -147,7 +147,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 
 この突き合わせに入らないものは、人が見ます。
 
-- **MySQL:** [Oracle の勧告のページ](https://www.oracle.com/security-alerts/) で、いちばん新しい勧告を開き、MySQL の表で、製品が MySQL Server か MySQL Connectors、影響を受ける版に設定の `Version` が入り、スコアが 7.0 以上（`Level` を `Critical` にしたら、`UrgentScore` 以上）の CVE を探します。知らせたかどうかは、`$told -contains 'CVE-2026-12345'` のように打つと、`True` か `False` で出ます。AWS のページで、その版までに直ったと書いてあるものは、知らせません。**2026年12月の勧告は、収集が読めないので、必ず人が見ます。**
+- **MySQL:** [Oracle の勧告のページ](https://www.oracle.com/security-alerts/) で、いちばん新しい勧告を開き、MySQL の表で、製品が MySQL Server で影響を受ける版に設定の `Version` が入るか、製品が MySQL Connectors で、設定の `Connectors` に書いた部品の版が入り、スコアが 7.0 以上（`Level` を `Critical` にしたら、`UrgentScore` 以上）の CVE を探します。知らせたかどうかは、`$told -contains 'CVE-2026-12345'` のように打つと、`True` か `False` で出ます。AWS のページで、その版までに直ったと書いてあるものは、知らせません。**2026年12月の勧告は、収集が読めないので、必ず人が見ます。**
 - **Red Hat の、修正がまだ出ていないもの:** Red Hat の公開の検索では、RHEL 8 のものかを一覧で見分けられません。この突き合わせで分かるのは、KEV に載ったものだけです。
 - **個別に入れたソフト:** 「監視の開始」の知らせに、書いたソフトごとの件数と、当たった製品名が載ります。0件のソフトと、知らない製品名が混じるソフトは、書いた名前を見直します。
 
