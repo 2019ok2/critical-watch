@@ -368,6 +368,8 @@ function Get-CWRecordJudgment {
         $checked = $null
         $mitigation = $null
         $updated = 0
+        # 修正版のある行の名前 -> その名前の修正版が、どれも更新済みか。VEX の行より先に読む、ALAS の行で決まる。
+        $settled = @{}
         $unused = $false
         $versioned = $target.Versions.Length -gt 0
         $rdsFixed = @()
@@ -425,9 +427,14 @@ function Get-CWRecordJudgment {
                             $state = Get-CWUpdateState -Table $table -Item ([string]$row['Item']) -Text $text
                             if ($state -eq 0) { $done = $true } elseif ($state -gt $restart) { $restart = $state }
                         }
+                        $name = [string]$row['Item']
+                        $settled[$name] = $done -and (-not $settled.ContainsKey($name) -or $settled[$name])
                         if ($done) { $updated++; continue }
                     }
+                    else { $settled[[string]$row['Item']] = $false }
                 }
+                # AWS の未修正の一覧から消えた行（Gone）は、同じパッケージの修正版が、どれも更新済みなら、同じに扱う（7.4）。
+                if ((Test-CWKey $row 'Gone') -and $row['Item'] -and $settled[[string]$row['Item']]) { $updated++; continue }
                 $shown = [ordered]@{ Source = $source; Name = [string]$row['Name']; Item = $row['Item']; Scope = $row['Scope']; Status = $status }
                 if ((Test-CWKey $row 'Level') -and $row['Level']) { $shown['Level'] = [string]$row['Level'] }
                 if (Test-CWKey $row 'Fix') { $shown['Fix'] = [string]$row['Fix'] }
