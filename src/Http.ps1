@@ -5,7 +5,8 @@
 # 応答と、応答が無いことは、理由を問わず、待ってから試し直す。すべて失敗したら、例外を投げる。
 # 応答はバイト列で受け取り、UTF-8 として読む。圧縮は gzip だけを求め、圧縮された応答は、
 # 受け取った後で、この部品が解く。Red Hat のファイル（圧縮なしで約500 MB）だけは、解かずに、
-# gzip のままのバイト列で返す（KeepGzip）。
+# gzip のままのバイト列で返す（KeepGzip）。NVD の年ごとのファイルは、gzip のファイルそのものを配っていて、応答に
+# 圧縮の印が無い。受け取ったままのバイト列で返す（Packed）。
 # .NET の HttpClient を使う。成功でない応答を例外にせずに受け取れる。追加の部品は要らない。
 
 $script:CWHttpUserAgent = 'CriticalWatch'
@@ -87,6 +88,7 @@ function Invoke-CWHttpGet {
     # Data['CWAnswered'] に、その結果の文を入れる。応答が無い失敗（通信の全体が止まっているときを
     # 含む）と見分けるため。gzip のほかの圧縮の応答と、解けない gzip も、
     # 失敗。KeepGzip のときは、gzip でない応答も失敗で、その本文は受け取らない。
+    # Packed のときも、Bytes で返す。圧縮の印のある応答は、失敗。
     # TimeoutSeconds は、1回の試行で、要求を送ってから本文を受け取り終えるまでに待つ秒数。
     # LimitSeconds は、この呼び出しの全体に使える秒数（待ち時間を含む）。尽きたら、例外を投げる。
     param(
@@ -95,6 +97,7 @@ function Invoke-CWHttpGet {
         [AllowEmptyCollection()][int[]]$WaitSeconds = @(5, 10),
         [double]$LimitSeconds = -1,
         [switch]$KeepGzip,
+        [switch]$Packed,
         [AllowNull()][AllowEmptyString()][string]$IfModifiedSince,
         [AllowNull()][AllowEmptyString()][string]$IfNoneMatch
     )
@@ -135,6 +138,7 @@ function Invoke-CWHttpGet {
             $packing = @($response.Content.Headers.ContentEncoding) -join ', '
             if ($status -lt 200 -or $status -ge 300) { $failure = 'HTTP ' + $status }
             elseif ($KeepGzip -and $packing -ne 'gzip') { $failure = 'gzip でない応答' }
+            elseif ($Packed -and $packing -ne '') { $failure = '圧縮の印のある応答（' + $packing + '）' }
             elseif ($packing -ne '' -and $packing -ne 'gzip') { $failure = '知らない圧縮（' + $packing + '）' }
             else {
                 $result = [ordered]@{
@@ -148,7 +152,7 @@ function Invoke-CWHttpGet {
                 $copy = $response.Content.CopyToAsync($body)
                 $rest = [Math]::Max(0, $timeout - ($clock.Elapsed.TotalSeconds - $started))
                 if (-not $copy.Wait([TimeSpan]::FromSeconds($rest))) { $late = $true }
-                elseif ($KeepGzip) { $result['Bytes'] = $body.ToArray(); return $result }
+                elseif ($KeepGzip -or $Packed) { $result['Bytes'] = $body.ToArray(); return $result }
                 else {
                     $bytes = $body.ToArray()
                     if ($packing -eq 'gzip') {

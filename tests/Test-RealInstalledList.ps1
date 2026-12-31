@@ -26,6 +26,7 @@ if (-not $Online) {
 $entry = Join-Path $script:CWRepositoryRoot 'New-InstalledList.ps1'
 Assert-CWTrue ([IO.File]::Exists($entry)) '一覧を作る入口（New-InstalledList.ps1）がある。'
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
+. (Join-Path $PSScriptRoot 'RealCount.ps1')
 
 # 設計書に書いてあるコマンド。人が写して使うものと、同じものを確かめるため、設計書から取り出す。
 $design = Read-CWText -Path (Join-Path $script:CWRepositoryRoot 'docs\design.md')
@@ -147,11 +148,10 @@ function Read-TestCounts([string]$Source) {
             [void]$items.Add([string]$row['Item'])
             if ($row.ContainsKey('Level') -and $row['Level']) { $rank = [Math]::Max($rank, $ranks[[string]$row['Level']]) } else { $rank = [Math]::Max($rank, $general) }
         }
-        # いちばん高いスコア。CVSS 2.0 は、新しい方式が1つも無いときだけ数える。
-        $top = 0.0
-        $old = 0.0
-        foreach ($score in $record['Scores']) { if ([string]$score['Version'] -like '2*') { $old = [Math]::Max($old, [double]$score['Score']) } else { $top = [Math]::Max($top, [double]$score['Score']) } }
-        if ($top -eq 0) { $top = $old }
+        # いちばん高いスコア。Amazon Linux 2023 では、NVD のスコアは、勧告にだけ加える（5.1）。
+        $keys = @([string]$key)
+        if ($Source -ceq 'AmazonLinux2023') { $keys = @(); if ($key -like 'ALAS*') { $keys = @([regex]::Matches([string]$record['Description'], 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value }) } }
+        $top = Get-TestTop $record['Scores'] $keys
         $exploited = $latest['CISAKEV'].ContainsKey($key) -and [bool]$latest['CISAKEV'][$key]['KevAdded']
         # 評価が Important 以上か、スコアが 7.0 以上（評価に関係なく）か、KEV。
         $problem = $rank -ge 3 -or $top -ge 7 -or $exploited
@@ -235,7 +235,10 @@ Write-CWNewFile -Path $settingsPath -Text (ConvertTo-CWJson ([ordered]@{
             Products = @([ordered]@{ Name = 'RHEL 8'; Except = @() }, [ordered]@{ Name = 'Amazon Linux 2023'; Except = @() }); Software = @()
             ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
         }))
-$result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Echo
+# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+Copy-TestNvd $data
+Read-TestNvd $data
+$result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $script:testReceive -Echo
 Assert-CWEqual 0 $result.ExitCode '実際の取得元からの収集が、成功した。'
 Assert-CWTrue ($wsl.WaitForExit(600000)) '公開コンテナーでの一覧の取得が、10分で終わる。'
 Assert-CWEqual 0 $wsl.ExitCode ('公開コンテナーで、設計書のコマンドが動いた。ログ: ' + $wslLog)

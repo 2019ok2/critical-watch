@@ -105,6 +105,28 @@ function Get-CWCountedScores {
     return , $all
 }
 
+function Get-CWNvdScore {
+    # 記録に加える、NVD のスコア（5.1、7.1）。NvdScores は、CVE -> 「9.8 3.1 NVD」の文。Content は、ALAS の勧告の観測。
+    # 勧告では、載っている CVE の値のうち、いちばん高いもの。どの CVE の値かを、Cve に持つ。無ければ $null。
+    # From は、NVD から来た値の印。スコアの変化の知らせには使わない（5.4）。
+    param([Parameter(Mandatory = $true)]$NvdScores, [Parameter(Mandatory = $true)][string]$Key, [AllowNull()]$Content)
+    $keys = @($Key)
+    $advisory = $Key.StartsWith('ALAS', [StringComparison]::Ordinal)
+    if ($advisory) { $keys = @(); if ($null -ne $Content) { $keys = Get-CWItems $Content['Cves'] } }
+    $all = [Collections.Generic.List[object]]::new()
+    foreach ($cve in $keys) {
+        $text = $null
+        if (-not $NvdScores.TryGetValue([string]$cve, [ref]$text) -or -not $text) { continue }
+        $parts = $text.Split([char[]]@(' '), 3)
+        $entry = [ordered]@{ Scorer = $parts[2]; Version = $parts[1]; Score = [decimal]::Parse($parts[0], $script:CWJudgeInvariant); From = 'NVD' }
+        if ($advisory) { $entry['Cve'] = [string]$cve }
+        $all.Add($entry)
+    }
+    $best = $null
+    foreach ($entry in (Get-CWCountedScores $all.ToArray())) { if ($null -eq $best -or $entry['Score'] -gt $best['Score']) { $best = $entry } }
+    return $best
+}
+
 function Get-CWVerdict {
     # 1つの製品で、重大か重要か、問題かを決める（5.1）。決め方を変えるときは、ここだけを変える。
     # Rank = 評価の段（CWRatingRanks。無ければ 0）。Top = いちばん高いスコア（無ければ $null）。Kev = 悪用を確認済みか。
@@ -119,7 +141,7 @@ function Get-CWVerdict {
 
 function Get-CWScope {
     # 設定の監視製品を、判定の範囲にする。製品ごとに、見てよい取得元（See）を持つ。基本の製品は
-    # その製品の取得元、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
+    # その製品の取得元と NVD のスコア、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
     # 返すもの: @{ Targets = @{ Name; Key; Kind; Source; Level; ExceptKeys; Installed; See; Versions } の一覧; Kev = KEV を見るか; Urgent = すぐに知らせるスコアの下限 }。
     # Versions は、設定に書いた版（MySQL だけ。ほかは空）。
     # Lists は、絞り込みに使うサーバーの一覧（7.4。製品 -> @{ Servers; Names }）。Installed は、入っている名前の表の一覧。
@@ -132,9 +154,11 @@ function Get-CWScope {
         foreach ($target in $Settings.Targets) {
             $own = 'NVD'
             if ([string]$target.Kind -ceq 'Product') { $own = [string]$target.Source }
+            $see = [string[]]@($own, 'CISAKEV')
+            if ([string]$target.Kind -ceq 'Product') { $see = [string[]]@($own, 'NVDScore', 'CISAKEV') }
             $installed = @()
             if (Test-CWKey $Lists ([string]$target.Name)) { $installed = @(New-CWInstalledIndex -Names ([string[]](Get-CWItems $Lists[[string]$target.Name]['Names']))) }
-            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; See = [string[]]@($own, 'CISAKEV'); Versions = (Get-CWTargetVersions $target) })
+            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; See = $see; Versions = (Get-CWTargetVersions $target) })
         }
     }
     return [ordered]@{ Targets = $targets.ToArray(); Kev = $true; Urgent = $urgent }
@@ -146,7 +170,7 @@ function Get-CWTargetCover {
     # 取れていれば。
     param([Parameter(Mandatory = $true)]$Target, [AllowNull()]$Completed, [AllowNull()]$Since)
     $cover = [Collections.Generic.List[string]]::new()
-    if ([string]$Target.Kind -ceq 'Product') { if (Test-CWKey $Completed ([string]$Target.Source)) { $cover.Add([string]$Target.Source) } }
+    if ([string]$Target.Kind -ceq 'Product') { if (Test-CWKey $Completed ([string]$Target.Source)) { $cover.Add([string]$Target.Source) }; if (Test-CWKey $Completed 'NVDScore') { $cover.Add('NVDScore') } }
     elseif (Test-CWKey $Since ([string]$Target.Key)) { $cover.Add('NVD') }
     if (Test-CWKey $Completed 'CISAKEV') { $cover.Add('CISAKEV') }
     return , $cover.ToArray()
@@ -358,7 +382,10 @@ function Get-CWRecordJudgment {
             $seen = [string]$entry['RowsChecked']
             if ($seen -and ($null -eq $checked -or [string]::CompareOrdinal($seen, $checked) -gt 0)) { $checked = $seen }
             if ($own) {
-                $scores = Get-CWCountedScores $content['Scores']
+                $values = Get-CWItems $content['Scores']
+                # NVD のスコアを加える。Amazon Linux 2023 では、勧告の記録だけに加える（5.1）。
+                if ($target.See -ccontains 'NVDScore' -and (Test-CWKey $Sources 'NVDScore') -and ($source -cne 'AmazonLinux2023' -or $Key.StartsWith('ALAS', [StringComparison]::Ordinal))) { $values += Get-CWItems $Sources['NVDScore']['Content']['Scores'] }
+                $scores = Get-CWCountedScores $values
                 if (Test-CWKey $content 'Mitigation') { $mitigation = [string]$content['Mitigation'] }
             }
         }
@@ -371,7 +398,7 @@ function Get-CWRecordJudgment {
         # スコアは、採点元と版ごとに、いちばん高いものを、高い順に。
         $best = [ordered]@{}
         foreach ($score in $scores) {
-            $name = [string]$score['Scorer'] + '|' + [string]$score['Version']
+            $name = [string]$score['Scorer'] + '|' + [string]$score['Version'] + '|' + [string]$score['From'] + '|' + [string]$score['Cve']
             $number = [decimal]$score['Score']
             if (-not $best.Contains($name) -or $number -gt $best[$name]) { $best[$name] = $number }
         }
@@ -379,11 +406,16 @@ function Get-CWRecordJudgment {
         $top = $null
         foreach ($name in $best.Keys) {
             $parts = $name.Split('|')
-            $ranked.Add([ordered]@{ Order = [string]::Format($script:CWJudgeInvariant, '{0:000.0}|{1}', (100 - $best[$name]), $name); Scorer = $parts[0]; Version = $parts[1]; Score = $best[$name] })
+            $ranked.Add([ordered]@{ Order = [string]::Format($script:CWJudgeInvariant, '{0:000.0}|{1}', (100 - $best[$name]), $name); Scorer = $parts[0]; Version = $parts[1]; Score = $best[$name]; From = $parts[2]; Cve = $parts[3] })
             if ($null -eq $top -or $best[$name] -gt $top) { $top = $best[$name] }
         }
         $scoreList = [Collections.Generic.List[object]]::new()
-        foreach ($item in (Get-CWOrdered $ranked.ToArray())) { $scoreList.Add([ordered]@{ Scorer = $item.Scorer; Version = $item.Version; Score = $item.Score }) }
+        foreach ($item in (Get-CWOrdered $ranked.ToArray())) {
+            $shown = [ordered]@{ Scorer = $item.Scorer; Version = $item.Version; Score = $item.Score }
+            if ($item.From) { $shown['From'] = $item.From }
+            if ($item.Cve) { $shown['Cve'] = $item.Cve }
+            $scoreList.Add($shown)
+        }
         $rank = 0
         if ($rating) { $rank = [int]$script:CWRatingRanks[$rating] }
         $fix = [ordered]@{ Fix = $null; Fixes = @(); Unfixed = @() }
@@ -442,6 +474,7 @@ function Get-CWRecordJudgment {
     foreach ($source in $script:CWSourceOrder) {
         if (-not (Test-CWKey $Sources $source)) { continue }
         if ($source -ceq 'CISAKEV' -and -not $kevAdded) { continue }
+        if ($source -ceq 'NVDScore') { $links['NVD'] = $null; continue }
         $links[$source] = $Sources[$source]['Content']['Url']
     }
     return [ordered]@{
@@ -487,11 +520,12 @@ function Merge-CWObservations {
     #   Red Hat:     読めない記録の無い記録の、影響なしだけの一覧にあれば、行をすべて影響なしに
     #                したものとして扱う。観測にも一覧にも無ければ、前の観測を保つ。
     #   ほかの取得元: 返されなかった記録は、前の観測を保つ。
+    #   NVD のスコア: 記録ごとに、今の値にする（NvdScores。Get-CWNvdScore）。$null なら、前の値を保つ。
     # 返すもの: @{ Records; Touched = 中身が変わったかもしれない記録のキー }。変えなかった記録は、
     # 渡されたものをそのまま返す。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs, [decimal]$Score = $script:CWImportantScore
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs, [decimal]$Score = $script:CWImportantScore, [AllowNull()]$NvdScores, [string]$NvdId = ''
     )
     $merged = [ordered]@{}
     foreach ($key in $Records.Keys) { $merged[[string]$key] = $Records[$key] }
@@ -504,7 +538,11 @@ function Merge-CWObservations {
         foreach ($read in $Inputs[$source]) {
             foreach ($key in $read.Records.Keys) {
                 if ($candidates.Contains([string]$key)) { continue }
-                if (Test-CWMayBeKept $read.Records[$key] $Score) { [void]$candidates.Add([string]$key) }
+                if (Test-CWMayBeKept $read.Records[$key] $Score) { [void]$candidates.Add([string]$key); continue }
+                if ($null -eq $NvdScores -or @('RedHat', 'OracleMySQL', 'AmazonLinux2023') -cnotcontains $source) { continue }
+                if ($source -ceq 'AmazonLinux2023' -and -not ([string]$key).StartsWith('ALAS', [StringComparison]::Ordinal)) { continue }
+                $value = Get-CWNvdScore -NvdScores $NvdScores -Key ([string]$key) -Content $read.Records[$key]
+                if ($null -ne $value -and $value['Score'] -ge $Score) { [void]$candidates.Add([string]$key) }
             }
         }
     }
@@ -568,6 +606,23 @@ function Merge-CWObservations {
             }
         }
     }
+    # 3. NVD のスコア。値が変わった記録だけを変える。
+    if ($null -ne $NvdScores) {
+        $text = { param($Value) if ($null -eq $Value) { return '' }; return ([string]::Format($script:CWJudgeInvariant, '{0:0.0}|{1}|{2}|{3}', [decimal]$Value['Score'], $Value['Version'], $Value['Scorer'], $Value['Cve'])) }
+        foreach ($key in @($merged.Keys)) {
+            $sources = $merged[$key]['Sources']
+            $content = $null
+            if (Test-CWKey $sources 'AmazonLinux2023') { $content = $sources['AmazonLinux2023']['Content'] }
+            $value = Get-CWNvdScore -NvdScores $NvdScores -Key $key -Content $content
+            $was = $null
+            $firstSeen = $NvdId
+            if (Test-CWKey $sources 'NVDScore') { $was = (Get-CWItems $sources['NVDScore']['Content']['Scores'])[0]; $firstSeen = $sources['NVDScore']['FirstSeen'] }
+            if ((& $text $was) -ceq (& $text $value)) { continue }
+            $record = & $own $key
+            if ($null -eq $value) { $record['Sources'].Remove('NVDScore'); continue }
+            $record['Sources']['NVDScore'] = [ordered]@{ Content = [ordered]@{ Scores = @($value) }; FirstSeen = $firstSeen; LastChecked = $NvdId; RowsChecked = $null }
+        }
+    }
     return [ordered]@{ Records = $merged; Touched = $touched }
 }
 
@@ -578,7 +633,8 @@ function Get-CWBaseline {
     foreach ($name in $Judgment.Related) {
         $product = $Judgment.Products[$name]
         $scores = [ordered]@{}
-        foreach ($item in $product.Scores) { $scores[[string]$item.Scorer + '|' + [string]$item.Version] = $item.Score }
+        # NVD から来た値の変化は、知らせない（5.4）。
+        foreach ($item in $product.Scores) { if ($item['From']) { continue }; $scores[[string]$item.Scorer + '|' + [string]$item.Version] = $item.Score }
         $baseline[$name] = [ordered]@{ Scores = $scores; Rating = $product.Rating; Rater = $product.Rater }
     }
     return $baseline
@@ -779,6 +835,7 @@ function Invoke-CWJudge {
     # Rds:       RDS の修正版（7.1）。@{ Records = CVE -> @{ Versions }（読めていなければ $null）; First = 初めて
     #            読めた回か }。初めて読めた回は、前から載っていた修正版を、「修正版が出た」とは知らせない。
     # Lists:     絞り込みに使うサーバーの一覧（7.4）。製品 -> @{ Servers; Names }。無い製品は、絞らない。
+    # NvdScores: CVE -> NVD のスコアの文（Read-CWNvdScoreTable の Scores）。$null なら、前の値を保つ。
     # 返すもの: State = 新しい状態。Touched = 中身が変わったかもしれない記録のキー。Events、Start、
     # Warnings = 判定の知らない状態名。Excluded = 製品 -> 除いた名前 -> 除いた行の数（判定した記録の
     # 中で）。Dropped = 設定か一覧の変更で、通知の対象でなくなった記録の数。
@@ -791,7 +848,8 @@ function Invoke-CWJudge {
         [Parameter(Mandatory = $true)][string]$RunId,
         [Collections.IDictionary]$Reviews = @{},
         [AllowNull()]$Rds,
-        [AllowNull()]$Lists
+        [AllowNull()]$Lists,
+        [AllowNull()]$NvdScores
     )
     $scopeNew = Get-CWScope $Settings $Lists
     $first = $Previous.Completed.Count -eq 0
@@ -869,13 +927,13 @@ function Invoke-CWJudge {
     foreach ($source in $script:CWSourceOrder) { if ((Test-CWKey $Completed $source) -and -not (Test-CWKey $Previous.Completed $source)) { $startedSources.Add($source) } }
     # 範囲が広がった回だけ、監視の開始を知らせる。どの取得元も最後まで取れていない間は、まだ何も
     # 監視していない（5.5）。
-    $starts = $startedProducts.Count -gt 0 -or $removedExcepts.Count -gt 0 -or $widenedProducts.Count -gt 0 -or $changedVersions.Count -gt 0 -or $grownLists.Count -gt 0 -or $null -ne $lowered -or ($startedSources -ccontains 'CISAKEV' -and $scopeNew.Targets.Count -gt 0)
+    $starts = $startedProducts.Count -gt 0 -or $removedExcepts.Count -gt 0 -or $widenedProducts.Count -gt 0 -or $changedVersions.Count -gt 0 -or $grownLists.Count -gt 0 -or $null -ne $lowered -or ($startedSources -ccontains 'CISAKEV' -and $scopeNew.Targets.Count -gt 0) -or $startedSources -ccontains 'NVDScore'
     # 設定から外した製品、加えた Except、狭めた通知の範囲、サーバーの一覧で、通知の対象でなくなった記録を数える（5.5）。
     $scopeWas = $null
     if ($null -ne $Previous.Settings -and (Get-CWSettingsText $Previous.Settings) -cne (Get-CWSettingsText $Settings)) { $scopeWas = Get-CWScope $Previous.Settings $Previous.Lists }
     if ($null -ne $Previous.Settings -and (Get-CWListText $Previous.Lists) -cne (Get-CWListText $Lists)) { $scopeWas = Get-CWScope $Previous.Settings $Previous.Lists }
 
-    $merge = Merge-CWObservations -Records $Previous.Records -Inputs $Inputs -Score ([Math]::Min($script:CWImportantScore, $scopeNew.Urgent))
+    $merge = Merge-CWObservations -Records $Previous.Records -Inputs $Inputs -Score ([Math]::Min($script:CWImportantScore, $scopeNew.Urgent)) -NvdScores $NvdScores -NvdId ([string]$Completed['NVDScore'])
     $current = $merge.Records
     $nothing = Get-CWRecordJudgment -Sources ([ordered]@{}) -Scope $scopeOld
     $records = [ordered]@{}

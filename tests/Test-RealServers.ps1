@@ -14,6 +14,7 @@
 #   (6) ファイルが無い、途中で切れている、OS が違うときは、前の一覧で続け、理由を知らせる。すべて使えると、復旧を知らせる。
 #   (7) 定期報告に、一覧の時点が出る。出来事に、一覧に無いパッケージだけのものは無い。
 #   (8) 70日前の一覧でも、古いとは知らせず、絞り込みを続け、定期報告に一覧の時点を書く。
+# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
 #   動かし方: tests\Test-RealServers.ps1 -Online -Part Narrow（2つの部分を、同時に動かせる）
 param([switch]$Online, [ValidateSet('All', 'Narrow', 'Trouble')][string]$Part = 'All', [string]$ListFolder, [string]$OldAlas)
 $ErrorActionPreference = 'Stop'
@@ -37,6 +38,8 @@ $script:kept = @{}
 $script:past = @{}
 $fetch = {
     param($Request)
+    $quiet = Get-TestNvdResponse ([string]$Request['Url'])
+    if ($null -ne $quiet) { return $quiet }
     $url = [string]$Request['Url']
     $name = $url
     foreach ($pattern in $script:names.Keys) { if ($url -clike $pattern) { $name = $script:names[$pattern] } }
@@ -51,6 +54,8 @@ function New-TestData([string]$Name) {
     $script:root = New-CWTestFolder $Name
     $script:data = Join-Path $script:root 'data'
     $script:step = 0
+    Copy-TestNvd $script:data
+    Read-TestNvd $script:data
     Write-Output ('記録の場所: ' + $script:root)
 }
 

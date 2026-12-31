@@ -63,11 +63,11 @@ Assert-Refused $sample.Replace('  "ScoreChange"', '  "UrgentScore": "9.0", "Scor
 Assert-CWTrue ($settings.ScoreChange.Notify -is [bool] -and $settings.ScoreChange.Notify) 'スコアの変化を通知する。'
 Assert-CWEqual 'Both' $settings.ScoreChange.Direction '上がる変化も下がる変化も通知する。'
 Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) '差の下限は、ちょうど 0.1。'
-Assert-CWEqual 'NVD,CISAKEV,AmazonLinux2023,OracleMySQL,RdsMySQL,RedHat' ((Get-CWUsedSources $settings) -join ',') '使う取得元は、監視製品が決める。調査を行う順に並ぶ。'
+Assert-CWEqual 'NVD,NVDScore,CISAKEV,AmazonLinux2023,OracleMySQL,RdsMySQL,RedHat' ((Get-CWUsedSources $settings) -join ',') '使う取得元は、監視製品が決める。調査を行う順に並ぶ。'
 
 # 2. 使う取得元: CISA KEV はいつも。NVD は、個別に入れたソフトがあるときだけ。
 $only = (Read-Text '{"Products":[{"Name":"RHEL 8"}],"Software":[],"ScoreChange":{"Notify":true,"Direction":"Up","MinimumDifference":10,"NotifyNewScorer":false}}').Settings
-Assert-CWEqual 'CISAKEV,RedHat' ((Get-CWUsedSources $only) -join ',') 'RHEL 8 だけなら、CISA KEV と Red Hat。'
+Assert-CWEqual 'NVDScore,CISAKEV,RedHat' ((Get-CWUsedSources $only) -join ',') 'RHEL 8 だけなら、NVD のスコア、CISA KEV と Red Hat。'
 Assert-CWTrue ($only.ScoreChange.MinimumDifference -eq 10 -and $only.ScoreChange.Direction -ceq 'Up') '範囲の端の値は認める。'
 $soft = (Read-Text '{"Products":[],"Software":[{"Name":"Apache Tomcat"}],"ScoreChange":{"Notify":false,"Direction":"Both","MinimumDifference":0.5,"NotifyNewScorer":true}}').Settings
 Assert-CWEqual 'NVD,CISAKEV' ((Get-CWUsedSources $soft) -join ',') 'ソフトだけなら、NVD と CISA KEV。'

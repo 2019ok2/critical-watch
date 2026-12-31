@@ -16,10 +16,10 @@ $script:CWBasicProducts = @(
     [ordered]@{ Name = 'Amazon Linux 2023'; Source = 'AmazonLinux2023'; Servers = $true }
     [ordered]@{ Name = 'MySQL'; Source = 'OracleMySQL'; NeedsVersion = $true; Servers = $false }
 )
-# 判定が使う取得元を、調査を行う順に並べたもの（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトがあるときだけ。
-$script:CWSourceOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')
+# 判定が使う取得元を、調査を行う順に並べたもの（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトが、NVD のスコア（NVDScore）は、基本の製品があるときだけ。
+$script:CWSourceOrder = @('NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')
 # 上の順に、重大か重要かの判定に使わない取得元（RDS の修正版。修正版の有無だけに使う）を加えたもの。調査だけが使う。Oracle の MySQL を使うときに使う。
-$script:CWInvestigationOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')
+$script:CWInvestigationOrder = @('NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')
 # 通知の範囲（5.1）: Critical は、重大と悪用の確認だけ。Important は、それに加えて、重要も。省いたときは、
 # 知らせが多いほうにする（7.3）。
 $script:CWSettingsLevels = [ordered]@{ Critical = '重大だけ'; Important = '重要まで' }
@@ -364,6 +364,7 @@ function Get-CWUsedSources {
     foreach ($source in $script:CWInvestigationOrder) {
         $use = $source -ceq 'CISAKEV'
         if ($source -ceq 'NVD') { $use = @($Settings.Software).Count -gt 0 }
+        if ($source -ceq 'NVDScore') { $use = @($Settings.Products).Count -gt 0 }
         foreach ($product in $Settings.Products) { if ($product.Source -ceq $source -or ($source -ceq 'RdsMySQL' -and $product.Source -ceq 'OracleMySQL')) { $use = $true } }
         if ($use) { $used.Add($source) }
     }

@@ -6,6 +6,8 @@
 #   (3) 監視の開始で数えるものと、その修正版の有無が、設定の版で、テストが別に数えたものと同じ。
 # 版の切り替え（-Part Version）:
 #   (7) 設定の版を変えると、新しい版で初めて関係ありになったものだけが、監視の開始の1通で届く。出来事は作らない。
+# NVD のスコア（-Part NvdLater）:
+#   (8) 初めの回に取れず、次の回に取れると、新しく当たったものと、重大になったものが、監視の開始で届く。
 # 知らせ（-Part Notice）:
 #   （修正版が後から載ったときの「修正版が出た」は、tests\Test-RealFix.ps1 が確かめる）
 #   (4) AWS のページと、Oracle の2026年11月の文書が 404 のときも、MySQL の判定は進み、RDS の修正版の
@@ -16,7 +18,7 @@
 # 読む。応答は、実際の通信の部品で受け取って控えるだけで、変えない。(4) の 404 は、その要求だけを、AWS と
 # Oracle の、存在しない URL に向けて受け取る、本物の応答。
 #   動かし方: tests\Test-RealRds.ps1 -Online（部分ごとに、同時に動かせる）
-param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version')][string]$Part = 'All')
+param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version', 'NvdLater')][string]$Part = 'All')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -30,10 +32,7 @@ if (-not $Online) {
 $script:page = $null
 $receive = {
     param($Request)
-    $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
-    if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
-    if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
-    $response = Invoke-CWHttpGet @arguments
+    $response = & $script:testReceive $Request
     if ([string]$Request['Url'] -clike '*MySQL.Concepts.VersionMgmt.md' -and [int]$response['Status'] -ne 304) { $script:page = [string]$response['Text'] }
     $response
 }
@@ -115,6 +114,8 @@ function New-TestData([string]$Name) {
     $script:root = New-CWTestFolder $Name
     $script:data = Join-Path $script:root 'data'
     $script:settingsPath = Write-TestSettings 'settings.json'
+    Copy-TestNvd $script:data
+    Read-TestNvd $script:data
     Write-Output ('記録の場所: ' + $script:root)
 }
 
@@ -235,5 +236,35 @@ if (@('All', 'Version') -ccontains $Part) {
         Write-Output ('確かめた: (7) ' + $text + '。知らせるもの ' + $was.Told.Count + ' 件から ' + $now.Told.Count + ' 件。監視の開始に ' + $added.Count + ' 件')
         $before = $version
     }
+}
+if (@('All', 'NvdLater') -ccontains $Part) {
+    # (8) 初めの回に NVD につながらず、次の回に取れる。
+    $script:root = New-CWTestFolder 'real-rds-nvd'
+    $script:data = Join-Path $script:root 'data'
+    $script:settingsPath = Write-TestSettings 'settings.json'
+    Write-Output ('記録の場所: ' + $script:root)
+    $script:testNvd = @{}
+    $script:testQuiet = $false
+    $cut = {
+        param($Request)
+        if ([string]$Request['Url'] -clike 'https://nvd.nist.gov/*') { $Request['Url'] = 'https://127.0.0.1:9/none' }
+        & $receive $Request
+    }
+    # 写す記録より前の時刻で動かす。後の時刻の失敗があると、次の回は、すべてを取り直すため。
+    $first = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $cut -Clock { [DateTimeOffset]::UtcNow.AddDays(-2) } -Echo
+    Assert-CWEqual 'Failed' ((Read-TestStep $first 'NVDScore')['Result']) '(8) NVD のスコアは、取得できず。'
+    $was = (Get-TestTold).Told
+    $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $first.JudgementId + '.json'))).Value
+    Assert-TestSame ([string[]]@($was.Keys)) @((Get-CWItems $record['Start']['Items']) | ForEach-Object { [string]$_['Key'] }) '(8) 取れない間は、Oracle の値だけで決める。'
+    Copy-TestNvd $data
+    Read-TestNvd $data
+    $second = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Echo
+    $now = (Get-TestTold).Told
+    $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $second.JudgementId + '.json'))).Value
+    $added = @($now.Keys | Where-Object { -not $was.ContainsKey($_) -or [string]$was[$_] -cne [string]$now[$_] })
+    Assert-CWTrue ($added.Count -gt 0) '(8) NVD の値で変わったものがある（確かめが、意味を持つ）。'
+    Assert-TestSame $added @((Get-CWItems $record['Start']['Items']) | ForEach-Object { [string]$_['Key'] }) '(8) 初めて取れた回に、新しく当たったものと、重大になったものを、監視の開始で知らせる。'
+    Assert-CWEqual 0 (Get-CWItems $record['Events']).Count '(8) 初めて取れただけで、出来事を作らない。'
+    Write-Output ('確かめた: (8) NVD のスコアが後から取れた。知らせるもの ' + $was.Count + ' 件から ' + $now.Count + ' 件。監視の開始に ' + $added.Count + ' 件')
 }
 Write-Output ('合格 Test-RealRds（PowerShell ' + $PSVersionTable.PSVersion + '）: 動かした部分は ' + $Part)

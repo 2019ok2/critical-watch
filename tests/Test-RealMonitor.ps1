@@ -25,11 +25,14 @@ if (-not $Online) {
 }
 . (Join-Path $PSScriptRoot 'Assert.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
+. (Join-Path $PSScriptRoot 'RealCount.ps1')
 
 $tokyo = [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time')
 $root = New-CWTestFolder 'monitor'
 $data = Join-Path $root 'records'
 $settingsPath = Join-Path $root 'settings.json'
+# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
+Copy-TestNvd $data
 # 設定は、見本（config\settings.sample.json）と同じ形。通知の範囲は、重大だけにする。
 $scoreChange = '"ScoreChange":{"Notify":true,"Direction":"Both","MinimumDifference":0.1,"NotifyNewScorer":true}'
 $products = '{"Products":[{"Name":"Amazon Linux 2023","Level":"Critical","Except":[]}],'
@@ -65,7 +68,7 @@ function Invoke-TestMonitor {
 }
 function Invoke-TestCollection {
     param([string]$SecretDirectory = '')
-    return Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Clock $clock -Zone $tokyo -SecretDirectory $SecretDirectory -Wait { param($Seconds) }
+    return Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Clock $clock -Zone $tokyo -SecretDirectory $SecretDirectory -Wait { param($Seconds) } -Fetch $script:testReceive
 }
 function Get-TestFileCount {
     param([Parameter(Mandatory = $true)][string]$Folder)
@@ -140,7 +143,7 @@ Assert-CWEqual 'Critical Watch: 復旧 収集の止まり' $toasts[$toasts.Lengt
 Set-TestTime $day '12:30:03'
 $script:calls = 0
 $broken = { $script:calls++; if ($script:calls -gt 6) { throw '時計を読めません。' }; [DateTimeOffset]::UtcNow + $script:offset }
-[void](Assert-CWThrows { Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Clock $broken -Zone $tokyo } '途中で止まる収集')
+[void](Assert-CWThrows { Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Clock $broken -Zone $tokyo -Fetch $script:testReceive } '途中で止まる収集')
 Set-TestTime $day '12:46:00'
 $toasts = Invoke-TestMonitor
 Assert-CWEqual 1 $toasts.Length '途中で止まった収集を、1つ表示する'
@@ -163,7 +166,7 @@ Set-TestTime $day '13:10:00'
 $badSettings = Join-Path $root 'settings-bad.json'
 Write-CWNewFile -Path $badSettings -Text ($products + '"Software":[],' + $scoreChange + ',}')
 Set-TestTime $day '13:30:03'
-$failed = Invoke-CWCollection -DataDirectory $data -SettingsPath $badSettings -Clock $clock -Zone $tokyo -SecretDirectory $secrets -Wait { param($Seconds) }
+$failed = Invoke-CWCollection -DataDirectory $data -SettingsPath $badSettings -Clock $clock -Zone $tokyo -SecretDirectory $secrets -Wait { param($Seconds) } -Fetch $script:testReceive
 Assert-CWTrue ($null -ne $failed.Teams -and $null -ne $failed.Teams.Failure) 'つながらない送り先には、送れない'
 $titles = [Collections.Generic.List[string]]::new()
 foreach ($toast in (Invoke-TestMonitor)) { $titles.Add([string]$toast['Title']) }
@@ -178,7 +181,7 @@ Write-Output '合格 (5) Teams への送信の失敗'
 # (6) たまった知らせ。設定の問題の発生と復旧を、3回ずつ起こしてから、監視を動かす。
 foreach ($hour in @('14', '15', '16')) {
     Set-TestTime $day ($hour + ':30:03')
-    [void](Invoke-CWCollection -DataDirectory $data -SettingsPath $badSettings -Clock $clock -Zone $tokyo)
+    [void](Invoke-CWCollection -DataDirectory $data -SettingsPath $badSettings -Clock $clock -Zone $tokyo -Fetch $script:testReceive)
     Set-TestTime $day ($hour + ':45:03')
     [void](Invoke-TestCollection)
 }
@@ -221,10 +224,7 @@ $nested = {
         $script:second = Assert-CWThrows { Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Clock $clock -Zone $tokyo } '動いている間の、2つ目の収集'
         $script:counts = @(($before -join ','), ((Get-TestFileCount 'logs'), (Get-TestFileCount 'judgements'), (Get-TestFileCount 'runs') -join ','))
     }
-    $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
-    if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
-    if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
-    Invoke-CWHttpGet @arguments
+    & $script:testReceive $Request
 }
 $six = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Clock $clock -Zone $tokyo -Fetch $nested
 Assert-CWTrue ($null -ne $script:second -and $script:second.Message.Contains('前の収集が、まだ動いています')) '2つ目の収集は、前の収集が動いていることを理由に、始まらない'

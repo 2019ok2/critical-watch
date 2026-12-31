@@ -27,7 +27,8 @@ $timeFormat = 'yyyy-MM-dd HH:mm'
 function Read-VendorNames {
     # 公開元の名前 -> @{ Words = そろえた名前; Cves = 関係する CVE; Problems = 通知の条件に当たる記録 }。
     # 影響なしの行だけの名前は、入れない。件数は、判定の部品で、設定の Except を無いものとして数える。
-    param([Parameter(Mandatory = $true)][string]$Product, [Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)]$Records, [Parameter(Mandatory = $true)]$Kev)
+    # NvdScores は、CVE -> NVD のスコアの文（無ければ $null。公開元の値だけで数える）。
+    param([Parameter(Mandatory = $true)][string]$Product, [Parameter(Mandatory = $true)][string]$Source, [Parameter(Mandatory = $true)]$Records, [Parameter(Mandatory = $true)]$Kev, [AllowNull()]$NvdScores)
     $scope = Get-CWScope @{ UrgentScore = $script:CWDefaultUrgentScore; Targets = @(@{ Name = $Product; Key = (ConvertTo-CWNameWords $Product); Kind = 'Product'; Source = $Source; Version = $null; Level = 'Important'; ExceptKeys = @() }) }
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($key in $Records.Keys) {
@@ -37,10 +38,13 @@ function Read-VendorNames {
         # 通知の条件に当たり得ない記録は、収集と同じ部品で、判定の前に外す。記録の7割ほどで、外さないと約3倍の時間がかかる。
         $problem = $false
         $exploited = Test-CWKey $Kev $key
-        if ($exploited -or (Test-CWMayBeKept $Records[$key])) {
+        $nvd = $null
+        if ($null -ne $NvdScores -and ($Source -cne 'AmazonLinux2023' -or $key -clike 'ALAS*')) { $nvd = Get-CWNvdScore -NvdScores $NvdScores -Key $key -Content $Records[$key] }
+        if ($exploited -or (Test-CWMayBeKept $Records[$key]) -or ($null -ne $nvd -and $nvd['Score'] -ge $script:CWImportantScore)) {
             $sources = [ordered]@{ $Source = [ordered]@{ Content = $Records[$key]; FirstSeen = ''; RowsChecked = '' } }
             if ($exploited) { $sources['CISAKEV'] = [ordered]@{ Content = $Kev[$key]; FirstSeen = ''; RowsChecked = '' } }
-            $problem = (Get-CWRecordJudgment -Sources $sources -Scope $scope).Problem
+            if ($null -ne $nvd) { $sources['NVDScore'] = [ordered]@{ Content = [ordered]@{ Scores = @($nvd) }; FirstSeen = ''; RowsChecked = '' } }
+            $problem = (Get-CWRecordJudgment -Sources $sources -Scope $scope -Key $key).Problem
         }
         foreach ($item in $items) {
             if (-not $found.ContainsKey($item)) { $found[$item] = [ordered]@{ Words = (ConvertTo-CWNameWords $item); Cves = [Collections.Generic.HashSet[string]]::new(); Problems = [Collections.Generic.HashSet[string]]::new() } }
@@ -129,10 +133,15 @@ foreach ($need in $needed) {
     Write-Host ($need.Label + ' の記録: ' + (ConvertFrom-CWTimeId $found.Input).ToLocalTime().ToString($timeFormat) + ' の調査')
 }
 if ($reasons.Count -gt 0) { Stop-WithReason $reasons }
+# NVD のスコア。まだ取れていなければ、公開元の値だけで数える。
+$nvdScores = $null
+$latest = Read-CWLatestSite -DataDirectory ([IO.Path]::GetFullPath($DataDirectory)) -Source 'NVDScore'
+if ($null -ne $latest) { $nvdScores = (Read-CWNvdScoreTable -DataDirectory ([IO.Path]::GetFullPath($DataDirectory)) -Id $latest['RunId']).Scores }
+if ($null -eq $nvdScores) { Write-Host 'NVD のスコアの記録: まだ無い。公開元の値だけで数える' }
 
 $tables = foreach ($system in $used) {
     $source = ($script:CWBasicProducts | Where-Object Name -CEQ $system.Product).Source
-    $vendor = Read-VendorNames -Product $system.Product -Source $source -Records $records[$source] -Kev $records['CISAKEV']
+    $vendor = Read-VendorNames -Product $system.Product -Source $source -Records $records[$source] -Kev $records['CISAKEV'] -NvdScores $nvdScores
     @{ System = $system; Table = (New-InstalledTable -Lists @($lists | Where-Object { $_.System -eq $system }) -Vendor $vendor) }
 }
 $time = [DateTime]::Now.ToString('yyyyMMdd-HHmmss')

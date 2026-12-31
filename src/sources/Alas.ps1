@@ -82,6 +82,8 @@ function ConvertFrom-CWAlasList {
             $observation.Rows = @([ordered]@{ Name = $product; Item = $package; Scope = $null; Status = 'Affected'; Fix = 'Fixed' })
             $observation.Description = $package
             if ($cves.Count -gt 0) { $observation.Description = ($package + ': ' + ($cves.ToArray() -join ', ')).TrimStart(':', ' ') }
+            # 勧告のスコアは、載っている CVE の NVD のスコアから決める（5.1）。
+            $observation.Cves = $cves.ToArray()
             $records[$id] = $observation
             # CVE の記録に入れる行: その勧告で、そのパッケージの修正版が出た。
             foreach ($cve in $cves) {

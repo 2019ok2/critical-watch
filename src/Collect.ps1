@@ -198,6 +198,62 @@ function Resolve-CWNvdInputs {
     return $result
 }
 
+function Resolve-CWNvdScoreInput {
+    # NVD のスコアで、判定が使う調査の記録を選ぶ（7.1）。前の判定より後の記録を、古い順に見る。
+    # 返すもの: Newest、Input、Completed、Unreadable（Resolve-CWNvdInputs と同じ）。Changed = 新しい値があるか。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory, [AllowNull()][AllowEmptyString()][string]$PreviousInput, [AllowNull()][AllowEmptyString()][string]$PreviousCompleted)
+    $folder = Get-CWSiteFolder $DataDirectory 'NVDScore'
+    $result = [ordered]@{ Newest = $null; Input = $null; Completed = $null; Unreadable = @(); Changed = $false }
+    if ($PreviousInput) { $result.Input = $PreviousInput }
+    if ($PreviousCompleted) { $result.Completed = $PreviousCompleted }
+    $unreadable = [Collections.Generic.List[string]]::new()
+    foreach ($id in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
+        if ($PreviousInput -and [string]::CompareOrdinal($id, $PreviousInput) -le 0) { continue }
+        $result.Input = $id
+        $record = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'NVDScore' -Id $id
+        if ($null -eq $record) { $unreadable.Add('sites\NVDScore\' + $id + '.json'); continue }
+        $result.Newest = $record
+        if ([string]$record['Result'] -ceq 'Unused') { $result.Completed = $null; continue }
+        if ([string]$record['Result'] -cne 'Complete') { continue }
+        $result.Completed = $id
+        if ([int]$record['Count'] -gt 0) { $result.Changed = $true }
+    }
+    $result.Unreadable = $unreadable.ToArray()
+    return $result
+}
+
+function Read-CWNvdScoreTable {
+    # Id の調査までの、CVE ごとの NVD のスコア。初めの回の記録に、その後の記録を順に重ねる（7.1）。
+    # 返すもの: @{ Scores = CVE -> スコアの文（無くなったものは空）。Id か初めの回の記録を読めなければ $null; Unreadable }。
+    # 途中の記録が読めないときは、飛ばす。書きかけで止まった調査なら、次の調査が、同じ範囲を取り直しているため。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)][string]$Id)
+    $result = [ordered]@{ Scores = $null; Unreadable = [Collections.Generic.List[string]]::new() }
+    $folder = Get-CWSiteFolder $DataDirectory 'NVDScore'
+    $read = {
+        param([string]$One)
+        $record = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'NVDScore' -Id $One
+        if ($null -eq $record -and [IO.File]::Exists((Join-Path $folder ($One + '.json')))) { $result.Unreadable.Add('sites\NVDScore\' + $One + '.json') }
+        return $record
+    }
+    $last = & $read $Id
+    if ($null -eq $last) { return $result }
+    $base = [string]$last['Base']
+    $scores = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($one in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
+        if ([string]::CompareOrdinal($one, $base) -lt 0 -or [string]::CompareOrdinal($one, $Id) -gt 0) { continue }
+        $record = $last
+        if ($one -cne $Id) { $record = & $read $one }
+        if ($null -eq $record -or [string]$record['Result'] -cne 'Complete' -or [string]$record['Base'] -cne $base) { continue }
+        if ($one -ceq $base) { $result.Scores = $scores }
+        if (-not $record['Table']) { continue }
+        foreach ($line in ([string]$record['Table']).Split([char]10)) {
+            $space = $line.IndexOf(' ')
+            if ($space -lt 0) { $scores[$line] = '' } else { $scores[$line.Substring(0, $space)] = $line.Substring($space + 1) }
+        }
+    }
+    return $result
+}
+
 function Get-CWEntryText {
     # 記録の中身を、「最後に確かめた回」を除いて1つの文にする。変わったかどうかを比べるため（7.2）。
     param([Parameter(Mandatory = $true)]$Entry)
@@ -508,17 +564,17 @@ function Invoke-CWCollection {
     # SettingsPath: 設定ファイルの場所。Source: 渡すと、その取得元の調査と、判定だけを行う。
     # ListDirectory: サーバーの一覧のフォルダー（7.4）。設定に Servers を書いた製品があるときだけ読む。
     # SecretDirectory: 秘密のフォルダー（4.7）。渡したときだけ、Teams に送る。
-    # Fetch: 要求（@{ Url; LimitSeconds; KeepGzip; IfModifiedSince; IfNoneMatch }）を受け取り、
+    # Fetch: 要求（@{ Url; LimitSeconds; KeepGzip; Packed; IfModifiedSince; IfNoneMatch }）を受け取り、
     # 応答を返す。Clock: 今の時刻（UTC）を返す。Wait: 秒数を受け取って待つ。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
         [string]$SettingsPath = $script:CWSettingsPath,
-        [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = '',
+        [ValidateSet('', 'NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = '',
         [string]$ListDirectory = $script:CWListDirectory,
         [string]$SecretDirectory = '',
         [scriptblock]$Fetch = {
             param($Request)
-            $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
+            $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
             if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
             if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
             Invoke-CWHttpGet @arguments
@@ -594,6 +650,7 @@ function Invoke-CWCollection {
                 $step = $null
                 if ($use -cnotcontains $name) { $step = Write-CWUnusedSite -Context $context -Source $name }
                 elseif ($name -ceq 'NVD') { $step = Invoke-CWNvdInvestigation -Context $context -Settings $settings }
+                elseif ($name -ceq 'NVDScore') { $step = Invoke-CWNvdScoreInvestigation -Context $context }
                 elseif ($name -ceq 'CISAKEV') { $step = Invoke-CWCisaKevInvestigation -Context $context }
                 elseif ($name -ceq 'AmazonLinux2023') { $step = Invoke-CWAlasInvestigation -Context $context }
                 elseif ($name -ceq 'OracleMySQL') { $step = Invoke-CWOracleMySqlInvestigation -Context $context }
@@ -629,6 +686,10 @@ function Invoke-CWCollection {
                 # 前の判定より後の NVD の記録に、観測か、読めない記録があれば、判定し直す。
                 foreach ($read in $found.Reads) { if ($read.Records.Count -gt 0 -or @($read.Unread).Count -gt 0) { $same = $false } }
             }
+            elseif ($name -ceq 'NVDScore') {
+                $found = Resolve-CWNvdScoreInput -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted
+                if ($found.Changed) { $same = $false }
+            }
             else {
                 $found = Resolve-CWListInput -DataDirectory $DataDirectory -Source $name -PreviousInput $wasInput -PreviousCompleted $wasCompleted
                 if ([string]$found.Input -cne [string]$wasInput) { $same = $false }
@@ -662,8 +723,19 @@ function Invoke-CWCollection {
         if ($null -ne $settings -and -not $same) {
             # 使う調査の記録の観測を読む。前の判定で使った記録も、もう一度使う（7.1）。
             $inputs = [ordered]@{}
+            # NVD のスコア。読めなければ $null で、前の判定で使った値を保つ（7.1）。
+            $nvdScores = $null
             foreach ($name in $use) {
                 if ($name -ceq 'RdsMySQL') { continue }
+                if ($name -ceq 'NVDScore') {
+                    if (-not $completed.Contains($name)) { continue }
+                    $table = Read-CWNvdScoreTable -DataDirectory $DataDirectory -Id $completed[$name]
+                    $nvdScores = $table.Scores
+                    foreach ($path in $table.Unreadable) { if (-not $unreadable.Contains($path)) { $unreadable.Add($path) } }
+                    if ($null -ne $nvdScores) { Write-CWProgress $context ('NVD のスコア: ' + (Format-CWCount $nvdScores.Count) + ' 件を使う') }
+                    else { $completed.Remove($name); if (Test-CWKey $previousCompleted $name) { $completed[$name] = [string]$previousCompleted[$name] } }
+                    continue
+                }
                 $found = $resolved[$name]
                 if ($name -ceq 'NVD') { if ($found.Reads.Length -gt 0) { $inputs[$name] = $found.Reads }; continue }
                 if ($found.Broken -or -not $found.Input) { continue }
@@ -689,7 +761,7 @@ function Invoke-CWCollection {
             $state.Completed = Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder
             $state.Since = Get-CWOrderedCopy $previousSince
             Write-CWProgress $context ('過去の一覧: 判定の記録 ' + (Format-CWCount $history.Count) + ' 個、残している記録 ' + (Format-CWCount $state.Records.Count) + ' 件')
-            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Since $since -RunId $judgementId -Rds $rds -Lists $listRead.Lists
+            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Since $since -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores
             $change = Get-CWStateChange -Before $state.Records -After $judged.State.Records -Touched ([string[]]@($judged.Touched))
         }
 

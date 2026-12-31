@@ -16,6 +16,7 @@
 #   (6) 前に知らせた重大の CVE に、勧告が出たとき、重大の勧告も知らせる回は、勧告の知らせにまとまる。重大の勧告を
 #       知らせない回と、KEV の CVE は、CVE の出来事として届く。もう一度収集しても、知らせない。
 # 前の応答は、その取得元が実際に返したものを、変えずに使う。前の応答を渡さない部分は、確かめない。
+# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
 #   動かし方: tests\Test-RealFix.ps1 -Online -Part Count（部分ごとに、同時に動かせる）
 param(
     [switch]$Online, [ValidateSet('All', 'Count', 'RedHat', 'Rds', 'Alas')][string]$Part = 'All',
@@ -39,6 +40,8 @@ $script:kept = @{}
 $script:past = @{}
 $fetch = {
     param($Request)
+    $quiet = Get-TestNvdResponse ([string]$Request['Url'])
+    if ($null -ne $quiet) { return $quiet }
     $url = [string]$Request['Url']
     $name = $url
     foreach ($pattern in $script:names.Keys) { if ($url -clike $pattern) { $name = $script:names[$pattern] } }
@@ -47,7 +50,7 @@ $fetch = {
         if ($Request['KeepGzip']) { return @{ Status = 200; Bytes = $bytes; LastModified = $null; ETag = $null } }
         return @{ Status = 200; Text = [Text.Encoding]::UTF8.GetString($bytes); LastModified = $null; ETag = $null }
     }
-    $arguments = @{ Url = $url; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
+    $arguments = @{ Url = $url; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
     if ($script:past.ContainsKey($name)) { $arguments['Url'] = $url + '.critical-watch-no-such-file'; return (Invoke-CWHttpGet @arguments) }
     if (-not $script:kept.ContainsKey($name)) { $script:kept[$name] = Invoke-CWHttpGet @arguments }
     # 使い回す応答は、前に受け取ったものと同じなので、「変わっていない」と答える。
@@ -65,6 +68,8 @@ function New-TestData([string]$Name, [string[]]$Products) {
                 Products = $listed.ToArray(); Software = @()
                 ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
             }))
+    Copy-TestNvd $script:data
+    Read-TestNvd $script:data
     Write-Output ('記録の場所: ' + $script:root)
 }
 

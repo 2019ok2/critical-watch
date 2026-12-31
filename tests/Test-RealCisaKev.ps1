@@ -28,7 +28,7 @@ $script:official = 'https://www.cisa.gov/sites/default/files/feeds/known_exploit
 $script:asked = [Collections.Generic.List[object]]::new()
 $fetch = {
     param($Request)
-    $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip'] }
+    $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
     if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
     if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
     $response = Invoke-CWHttpGet @arguments

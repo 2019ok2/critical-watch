@@ -23,7 +23,8 @@ $script:CWNvdLagMinutes = 5
 $script:CWNvdIntervalMinutes = 115
 
 function Read-CWNvdRange {
-    # Start から End までに変更された CVE のうち、Names に当たるもの。120日を超える範囲は分ける。
+    # Start から End までに変更された CVE を、Parse（応答の文を受け取り、ConvertFrom-CWNvdPage の形を返す）で読む。
+    # Label は、進行ログに出す名前。120日を超える範囲は分ける。
     # 範囲ごとに、まず先頭のページを取って、総件数（totalResults）を知る。1ページに収まらなければ、
     # いちばん後ろのページから前へ読み、最後に、先頭のページをもう一度取る。総件数が途中で
     # 減っても、失敗にしない。増えたら、失敗にする。加わった記録に押し出された記録を、取りこぼす
@@ -31,15 +32,15 @@ function Read-CWNvdRange {
     # 返すもの: @{ Total = 範囲にあった CVE の数（最後に読んだページの総件数）; Records; Unread }。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
-        [Parameter(Mandatory = $true)][DateTimeOffset]$End, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Names
+        [Parameter(Mandatory = $true)][DateTimeOffset]$End, [Parameter(Mandatory = $true)][scriptblock]$Parse, [string]$Label = 'NVD の調査'
     )
     $plan = [ordered]@{ Conditional = $false; Responses = @{} }
     $records = [ordered]@{}
     # 読めない記録。同じ記録が2回返っても、1件として数える（ID と理由で見分ける）。
     $unread = [ordered]@{}
     $from = $Start
-    # 前の応答を受け取り終えた時刻。
-    $received = $null
+    # 前の応答を受け取り終えた時刻。同じ収集の中の、もう1つの NVD の調査とも、間を空ける。
+    $received = $Context['NvdReceived']
     $all = 0
     while ($from -lt $End) {
         $to = $End
@@ -57,7 +58,8 @@ function Read-CWNvdRange {
             }
             $response = Get-CWSiteResponse -Context $Context -Plan $plan -Url (Get-CWNvdUrl -Start $from -End $to -StartIndex $index)
             $received = & $Context.Clock
-            $page = ConvertFrom-CWNvdPage -Text $response.Text -Names $Names
+            $Context['NvdReceived'] = $received
+            $page = & $Parse $response.Text
             if ($page.Start -ne $index) { throw ('NVD が、' + $index + ' 件目からのページとして、' + $page.Start + ' 件目からのページを返しました。') }
             $total = $page.Total
             if ($null -ne $before -and $total -gt $before) { throw ('NVD の総件数が、取っている間に、' + $before + ' 件から ' + $total + ' 件に増えました。読み飛ばした記録があるかもしれません。') }
@@ -73,11 +75,11 @@ function Read-CWNvdRange {
                 # 先頭のページだけで全部なら、終わり（ふだんの調査）。
                 if ($page.Count -ge $total) { break }
                 $upper = $total
-                Write-CWProgress $Context ('NVD の調査: ' + (Format-CWCount $total) + ' 件ある。後ろのページから、前へ読む')
+                Write-CWProgress $Context ($Label + ': ' + (Format-CWCount $total) + ' 件ある。後ろのページから、前へ読む')
             }
             else {
                 $upper = $index
-                Write-CWProgress $Context ('NVD の調査: ' + (Format-CWCount $total) + ' 件のうち、' + (Format-CWCount $index) + ' 件目から後ろを読んだ')
+                Write-CWProgress $Context ($Label + ': ' + (Format-CWCount $total) + ' 件のうち、' + (Format-CWCount $index) + ' 件目から後ろを読んだ')
             }
             if ($upper -le 0) { break }
             $index = [Math]::Max(0, $upper - $script:CWNvdPageSize)
@@ -88,6 +90,18 @@ function Read-CWNvdRange {
     $unread = @($unread.Values)
     Remove-CWUnreadRecords $records $unread
     return [ordered]@{ Total = $all; Records = $records; Unread = $unread }
+}
+
+function Test-CWNvdTooSoon {
+    # 前の調査が最後まで読めていて、まだ間が空いていないか（7.1）。空いていなければ、進行ログに書く。
+    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)]$Previous, [Parameter(Mandatory = $true)][DateTimeOffset]$Started, [Parameter(Mandatory = $true)][string]$Label)
+    if ([string]$Previous['Result'] -cne 'Complete') { return $false }
+    $last = ConvertFrom-CWTimeText ([string]$Previous['Started'])
+    $next = $last.AddMinutes($script:CWNvdIntervalMinutes)
+    # 時計が戻って、前の調査が先の時刻になっているときは、待たずに取る。
+    if ($Started -ge $next -or $Started -lt $last) { return $false }
+    Write-CWProgress $Context ($Label + ': 今回は取らない。前に取ったのは ' + (Format-CWLogTime $Context ([string]$Previous['Started'])) + '。約2時間おきに取る（次は ' + (Format-CWLogTime $Context (Format-CWTimeText $next)) + ' より後の収集）')
+    return $true
 }
 
 function Invoke-CWNvdInvestigation {
@@ -119,14 +133,7 @@ function Invoke-CWNvdInvestigation {
             }
         }
         $full = -not $usable -or $fresh.Count -gt 0
-        if (-not $full -and [string]$previous['Result'] -ceq 'Complete') {
-            $next = (ConvertFrom-CWTimeText ([string]$previous['Started'])).AddMinutes($script:CWNvdIntervalMinutes)
-            # 時計が戻って、前の調査が先の時刻になっているときは、待たずに取る。
-            if ($started -lt $next -and $started -ge (ConvertFrom-CWTimeText ([string]$previous['Started']))) {
-                Write-CWProgress $Context ('NVD の調査: 今回は取らない。前に取ったのは ' + (Format-CWLogTime $Context ([string]$previous['Started'])) + '。約2時間おきに取る（次は ' + (Format-CWLogTime $Context (Format-CWTimeText $next)) + ' より後の収集）')
-                return $null
-            }
-        }
+        if (-not $full -and (Test-CWNvdTooSoon -Context $Context -Previous $previous -Started $started -Label 'NVD の調査')) { return $null }
         $end = $started.AddMinutes(-$script:CWNvdLagMinutes)
         if ($full) {
             $start = $end.AddDays(-$script:CWNvdWindowDays)
@@ -139,7 +146,7 @@ function Invoke-CWNvdInvestigation {
         }
         $record['Start'] = Format-CWTimeText $start
         $record['End'] = Format-CWTimeText $end
-        $read = Read-CWNvdRange -Context $Context -Start $start -End $end -Names $names.ToArray()
+        $read = Read-CWNvdRange -Context $Context -Start $start -End $end -Parse { param($Text) ConvertFrom-CWNvdPage -Text $Text -Names $names.ToArray() }
         $records = Get-CWSortedRecords $read.Records
         $unread = Get-CWItems $read.Unread
         $record['Count'] = $records.Count

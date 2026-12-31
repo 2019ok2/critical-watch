@@ -6,11 +6,14 @@
 # 製品ごとの結果は、キー -> @{ Level = Critical、Important、None; Fix = Fixed、Pending、NoPlan、Unknown;
 # Packages = 修正版の出ているパッケージの名前 -> 勧告の ID（RDS では版）の一覧 }。RHEL 8 には、Rest = 修正版の無い
 # パッケージの名前 -> Pending か NoPlan も付ける。
+# NVD のスコアは、調査の記録から読む（NVD の応答の読み取りは、tests\Test-RealNvdScore.ps1 が確かめる）。
 # MySQL の版は、このファイルの testVersion（暫定の版。13章の 2026-12-31 の行）で数える。
 
 $script:testVersion = '8.4.13'
 # すぐに知らせるスコアの下限（設定の UrgentScore）。
 $script:testUrgent = 9.0
+# CVE -> @{ Version; Score }。Read-TestNvd が入れる。空なら、公開元の値だけで数える。
+$script:testNvd = @{}
 $script:ranks = @{ Low = 1; Moderate = 2; Medium = 2; High = 3; Important = 3; Critical = 4 }
 
 function Get-TestLevel([int]$Rank, [double]$Top) {
@@ -20,10 +23,64 @@ function Get-TestLevel([int]$Rank, [double]$Top) {
     return 'None'
 }
 
-function Get-TestTop($Scores) {
+function Read-TestNvd([string]$Folder) {
+    # NVD のスコアの調査の記録を、古い順に重ねて読む。
+    $script:testNvd = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $paths = @([IO.Directory]::GetFiles((Join-Path $Folder 'sites\NVDScore'), '*.json'))
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    foreach ($path in $paths) {
+        $record = (Read-CWJsonFile -Path $path).Value
+        if ([string]$record['Result'] -cne 'Complete') { continue }
+        if ($record['Whole']) { $script:testNvd.Clear() }
+        foreach ($line in ([string]$record['Table'] -split "`n")) {
+            $parts = $line -split ' ', 4
+            if ($parts.Count -eq 4) { $script:testNvd[$parts[0]] = @{ Score = [double]::Parse($parts[1], [Globalization.CultureInfo]::InvariantCulture); Version = $parts[2] } } else { [void]$script:testNvd.Remove($parts[0]) }
+        }
+    }
+    Assert-CWTrue ($script:testNvd.Count -gt 300000) ('NVD のスコアを、テストが読めた: ' + $script:testNvd.Count + ' 件')
+}
+
+function Copy-TestNvd([string]$Folder) {
+    # tests\Test-RealNvdScore.ps1 が実際に取った、NVD のスコアの調査の記録を、記録のフォルダーに写す。約300 MB を、
+    # テストのたびに取り直さないため。その後の、NVD の API への要求には、変更の無い短い期間の、本物の「0件」の応答を使う。
+    $found = @(Get-ChildItem -Path (Join-Path $script:CWTestRoot '*-real-nvd-score-*\data\sites\NVDScore\*.json') -File | Where-Object { $_.Length -gt 1MB } | Sort-Object Name -Descending)
+    Assert-CWTrue ($found.Count -gt 0) 'NVD のスコアの調査の記録がある（無ければ、tests\Test-RealNvdScore.ps1 -Online を先に動かす）。'
+    $target = Join-Path $Folder 'sites\NVDScore'
+    [void][IO.Directory]::CreateDirectory($target)
+    [IO.File]::Copy($found[0].FullName, (Join-Path $target $found[0].Name))
+    $script:testQuiet = $true
+}
+$script:testQuiet = $false
+$script:testEmpty = $null
+
+function Get-TestNvdResponse([string]$Url) {
+    # NVD の API への要求なら、変更の無い期間の、本物の応答。ほかの要求か、まだ記録を写していなければ、$null。
+    if (-not $script:testQuiet -or $Url -cnotlike 'https://services.nvd.nist.gov/*') { return $null }
+    if ($null -eq $script:testEmpty) {
+        $script:testEmpty = Invoke-CWHttpGet -Url 'https://services.nvd.nist.gov/rest/json/cves/2.0?lastModStartDate=2026-12-30T03:00:00.000Z&lastModEndDate=2026-12-30T03:00:00.001Z&startIndex=0&resultsPerPage=2000'
+        Assert-CWTrue ($script:testEmpty['Text'] -cmatch '"totalResults"\s*:\s*0\b') '変更の無い期間の、NVD の応答が、0件'
+    }
+    return $script:testEmpty
+}
+
+$script:testReceive = {
+    # 実際の通信の部品と同じ。NVD の API への要求だけは、Get-TestNvdResponse の応答を使う。
+    param($Request)
+    $quiet = Get-TestNvdResponse ([string]$Request['Url'])
+    if ($null -ne $quiet) { return $quiet }
+    $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
+    if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
+    if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
+    Invoke-CWHttpGet @arguments
+}
+
+function Get-TestTop($Scores, [string[]]$Keys = @()) {
     # いちばん高いスコア。Scores は @{ Version; Score } の一覧。CVSS 2.0 は、ほかの方式が無いときだけ使う。無ければ 0。
+    # Keys の CVE の、NVD のスコアも加える。
+    $Scores = @($Scores) + @(foreach ($key in $Keys) { if ($script:testNvd.ContainsKey($key)) { $script:testNvd[$key] } })
     $top = @{ Old = 0.0; New = -1.0 }
     foreach ($entry in $Scores) {
+        if ($null -eq $entry) { continue }
         $kind = 'New'
         if (([string]$entry['Version'])[0] -eq '2') { $kind = 'Old' }
         $top[$kind] = [Math]::Max($top[$kind], [double]$entry['Score'])
@@ -80,7 +137,7 @@ function Read-TestRedHat([byte[]]$Bytes) {
                                 # 書き方が変わって読めなくなったら、比べずに合格にしない。
                                 if (-not $package) { throw ('Red Hat のファイルの、修正版の行のパッケージを、テストが読めない: ' + $inner) }
                                 $name = $package
-                                if ($package -cmatch '^(.+)-[0-9]+:[^:]+$') { $name = $Matches[1] } elseif ($package -cmatch '^([^:]+:[^-]+)-') { $name = $Matches[1] }
+                                if ($package -cmatch '^(.+)-[0-9]+:[^:]+$') { $name = $Matches[1] } elseif ($package -cmatch '^([^:/]+:[^-/]+)-') { $name = $Matches[1] }
                                 $advisory = [regex]::Match($inner, '<Advisory\b[^>]*>\s*([^<\s]+)\s*</Advisory>').Groups[1].Value
                                 if (-not $advisory) { $advisory = $package }
                                 if (-not $packages.Contains($name)) { $packages[$name] = @() }
@@ -93,7 +150,7 @@ function Read-TestRedHat([byte[]]$Bytes) {
                         }
                     }
                     if ($rows -gt 0) {
-                        $top = Get-TestTop @(foreach ($value in $score.Matches($block)) { @{ Version = $(if ($value.Groups[1].Value) { $value.Groups[1].Value } else { '2' }); Score = [double]::Parse($value.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) } })
+                        $top = Get-TestTop @(foreach ($value in $score.Matches($block)) { @{ Version = $(if ($value.Groups[1].Value) { $value.Groups[1].Value } else { '2' }); Score = [double]::Parse($value.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) } }) @([regex]::Match($block, '<Vulnerability name="([^"]+)"').Groups[1].Value)
                         foreach ($name in $packages.Keys) { $rest8.Remove($name) }
                         $fix = 'Pending'
                         if ($packages.Count -gt 0) { $fix = 'Fixed' } elseif ($noPlan -eq $rows) { $fix = 'NoPlan' }
@@ -118,7 +175,7 @@ function Read-TestAlas([string]$Text) {
         $id = $Matches[1]
         $cells = [regex]::Matches($row, '<td[^>]*>\s*(.*?)\s*</td>', [Text.RegularExpressions.RegexOptions]::Singleline)
         $package = [regex]::Replace($cells[4].Groups[1].Value, '<[^>]+>', '').Trim()
-        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$cells[3].Groups[1].Value] 0); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) } }
+        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$cells[3].Groups[1].Value] (Get-TestTop @() @([regex]::Matches($row, 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value }))); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) } }
         foreach ($cve in [regex]::Matches($row, 'CVE-\d{4}-\d{4,}')) {
             if (-not $found.ContainsKey($cve.Value)) { $found[$cve.Value] = @{ Level = 'None'; Fix = 'Fixed'; Packages = [ordered]@{} } }
             $own = $found[$cve.Value].Packages
@@ -196,7 +253,7 @@ function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script
         }
         if (-not $server) { $packages.Clear() }
         if (-not $server -and -not $connector) { continue }
-        $top = Get-TestTop $entry['Scores']
+        $top = Get-TestTop $entry['Scores'] @([string]$key)
         $fix = 'Unknown'
         if ($packages.Count -gt 0) { $fix = 'Fixed' }
         $found[[string]$key] = @{ Level = (Get-TestLevel 0 $top); Fix = $fix; Packages = $packages; Server = $server }
@@ -250,7 +307,10 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
             $rank = [Math]::Max($rank, $own)
         }
         if ($words.Count -eq 0) { continue }
-        $top = Get-TestTop $entry['Scores']
+        # Amazon Linux 2023 の CVE の行には、NVD のスコアを加えない。勧告には、載っている CVE のものを加える（5.1）。
+        $keys = @([string]$key)
+        if ($Record['Source'] -ceq 'AmazonLinux2023') { $keys = @(); if ([string]$key -clike 'ALAS*') { $keys = @([regex]::Matches([string]$entry['Description'], 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value }) } }
+        $top = Get-TestTop $entry['Scores'] $keys
         $fix = 'NoPlan'
         foreach ($word in @('Pending', 'Fixed')) { if ($words -ccontains $word) { $fix = $word } }
         $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{} }

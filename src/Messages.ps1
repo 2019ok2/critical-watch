@@ -26,7 +26,7 @@ $script:CWFixLabels = @{ Fixed = '更新できる'; Pending = '修正待ち'; No
 $script:CWNoMitigation = [regex]::new('^(Mitigation for this issue is either not available|Mitigation is either unavailable|No mitigation is (currently )?available|Currently,? no mitigation is available|Red Hat is not aware of a (practical temporary workaround|mitigation for this flaw other than updating)|Red Hat has investigated whether a possible mitigation exists for this issue, and has not been able)', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWRowStatusLabels = @{ Affected = '影響あり'; NotAffected = '影響なし'; UnderInvestigation = '調査中' }
 $script:CWShownInvariant = [Globalization.CultureInfo]::InvariantCulture
-$script:CWSourceLabels = @{ NVD = 'NVD'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV' }
+$script:CWSourceLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV' }
 # リンクの並び（5.8）: 監視製品の取得元を先に、CISA KEV を最後に。
 $script:CWLinkOrder = @('RedHat', 'AmazonLinux2023', 'OracleMySQL', 'NVD', 'CISAKEV')
 # 理由の名前（5.3 の表）。
@@ -105,7 +105,11 @@ function Format-CWValueList {
     param([AllowNull()]$Ratings, [AllowNull()]$Scores)
     $parts = [Collections.Generic.List[string]]::new()
     if ($null -ne $Ratings) { foreach ($rater in $Ratings.Keys) { $parts.Add([string]$rater + ' の評価 ' + [string]$Ratings[$rater]) } }
-    foreach ($score in (Get-CWItems $Scores)) { $parts.Add('CVSS ' + (Format-CWScoreValue $score['Score']) + '（' + [string]$score['Scorer'] + '、v' + [string]$score['Version'] + '）') }
+    foreach ($score in (Get-CWItems $Scores)) {
+        $cve = ''
+        if ($score['Cve']) { $cve = '、' + [string]$score['Cve'] }
+        $parts.Add('CVSS ' + (Format-CWScoreValue $score['Score']) + '（' + [string]$score['Scorer'] + '、v' + [string]$score['Version'] + $cve + '）')
+    }
     if ($parts.Count -eq 0) { return '評価もスコアも無い' }
     return ($parts.ToArray() -join '・')
 }
@@ -892,6 +896,11 @@ function New-CWProblemMessage {
             { $_ -ceq 'SourceUnread' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } { $body.Add((New-CWCardLine -Text '読めた版は、MySQL の修正版の有無に使った。重大か重要かは、Oracle の勧告で決めている。AWS のページで確かめる')); break }
             { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } {
                 $body.Add((New-CWCardLine -Text 'この間、RDS で直った版は、新しくならない。MySQL の判定は、Oracle の勧告で続けている'))
+                $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
+                break
+            }
+            { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'NVDScore' } {
+                $body.Add((New-CWCardLine -Text 'この間、NVD のスコアは、前に取れた値を使う。まだ1度も取れていなければ、公開元の評価とスコアだけで決める'))
                 $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
                 break
             }

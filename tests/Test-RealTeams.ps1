@@ -23,6 +23,7 @@ if (-not $Online) {
 }
 . (Join-Path $PSScriptRoot 'Assert.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
+. (Join-Path $PSScriptRoot 'RealCount.ps1')
 
 $root = New-CWTestFolder 'real-teams'
 Write-Output ('記録の場所: ' + $root)
@@ -86,8 +87,10 @@ Assert-NoUrl -Data $deadSecrets -Words @('invalid', 'NOTAREALSIGNATURE') -Messag
 Write-Output '確かめた: 秘密の保存と復号'
 
 # (1) 送り先に、つながらない。
+# NVD のスコアは、tests\Test-RealNvdScore.ps1 が取った調査の記録を使う（tests\RealCount.ps1）。
 $data = Join-Path $root 'data'
-$first = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo
+Copy-TestNvd $data
+$first = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive
 $saved = Get-TestMessages $data
 Assert-CWTrue ($saved.Length -gt 0) '実際の取得元から、送るメッセージができた。'
 $run = Read-TestRun $first
@@ -103,7 +106,7 @@ foreach ($attempt in $attempts) {
     Assert-CWTrue ([bool]$attempt['Text']) '失敗の理由が残っている。'
 }
 Assert-CWEqual 0 (Get-TestReceipts $data).Length '受理記録は無い。'
-$second = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo
+$second = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive
 $run = Read-TestRun $second
 Assert-CWEqual 2 $second.ExitCode '次の収集も送れず、終了コードは 2。'
 Assert-CWEqual $saved[0] $run['Teams']['Failure']['Message'] '次の収集も、いちばん古い未送信のメッセージから送ろうとした。'
@@ -112,7 +115,7 @@ $reason = [string]$attempts[0]['Text']
 Write-Output ('確かめた: (1) つながらない送り先。理由の文: ' + $reason)
 
 # 秘密のフォルダーを渡さなければ、送らない（ほかのテストが、本物の送り先に送らないため）。
-$silent = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings
+$silent = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -Fetch $script:testReceive
 Assert-CWEqual 0 $silent.ExitCode '送らない収集の終了コードは、送信の失敗に影響されない。'
 Assert-CWTrue ($null -eq (Read-TestRun $silent)['Teams']) '秘密のフォルダーを渡さなければ、送らない。'
 
@@ -134,15 +137,16 @@ $liveSecrets = Join-Path $root 'secrets-live'
 # 残る（5.7）。別のフォルダーの新しい秘密では、それより前の判定は、送る対象にならない。
 [void](Save-CWSecret -Folder $deadSecrets -Kind 'TeamsWebhook' -Value $real.Value)
 $watch = [Diagnostics.Stopwatch]::StartNew()
-$third = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo
+$third = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive
 $saved = Get-TestMessages $data
 Assert-CWEqual ($saved -join '|') ((Get-TestReceipts $data) -join '|') 'すべてのメッセージが、古い順に1回ずつ受け取られた。'
 Assert-CWEqual 0 $third.ExitCode 'すべて送れた収集の終了コードは 0。'
 Write-Output ('確かめた: (2) 本物の送り先に ' + $saved.Length + ' 通。収集の全体で ' + [int]$watch.Elapsed.TotalSeconds + ' 秒')
-$fourth = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo
+$fourth = Invoke-CWCollection -DataDirectory $data -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive
 Assert-CWEqual 0 (Read-TestRun $fourth)['Teams']['Sent'] '受け取られたメッセージは、もう一度送らない。'
 $other = Join-Path $root 'data-live'
-$late = Invoke-CWCollection -DataDirectory $other -SettingsPath $alSettings -SecretDirectory $liveSecrets -Echo
+Copy-TestNvd $other
+$late = Invoke-CWCollection -DataDirectory $other -SettingsPath $alSettings -SecretDirectory $liveSecrets -Echo -Fetch $script:testReceive
 Assert-CWEqual 0 $late.ExitCode '別のデータのフォルダーでも、最初の収集のメッセージが受け取られた。'
 
 # (3) いちばん新しい受理記録が、書きかけで残った。
@@ -156,11 +160,11 @@ foreach ($entry in (Get-ChildItem -LiteralPath $data -File -Recurse)) {
 }
 $again = [string](Read-CWJsonFile -Path $newest.FullName).Value['Message']
 $count = (Get-TestReceipts $broken).Length
-[void](Invoke-CWCollection -DataDirectory $broken -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo)
+[void](Invoke-CWCollection -DataDirectory $broken -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive)
 $after = Get-TestReceipts $broken
 Assert-CWEqual $again $after[$count] '書きかけの受理記録のメッセージが、最初に、もう一度送られた。'
 Assert-CWEqual ((Get-TestMessages $broken) -join '|') ($after -join '|') '送り直したのは、そのメッセージだけ。読めないファイルの知らせも、続けて送られた。'
-$last = Invoke-CWCollection -DataDirectory $broken -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo
+$last = Invoke-CWCollection -DataDirectory $broken -SettingsPath $alSettings -SecretDirectory $deadSecrets -Echo -Fetch $script:testReceive
 Assert-CWEqual 0 (Read-TestRun $last)['Teams']['Sent'] 'その次の収集では、送り直しが終わっている。'
 Write-Output '確かめた: (3) 書きかけの受理記録からの送り直し'
 
@@ -180,7 +184,8 @@ else { Write-Output '注意: URL に署名（sig）が無いので、(4) は確�
 
 # (5) 上限に近い大きさのカード。
 $rhel = Join-Path $root 'data-rhel'
-$big = Invoke-CWCollection -DataDirectory $rhel -SettingsPath (New-TestSettings -Name 'rhel8.json' -Product 'RHEL 8') -SecretDirectory $liveSecrets -Echo
+Copy-TestNvd $rhel
+$big = Invoke-CWCollection -DataDirectory $rhel -SettingsPath (New-TestSettings -Name 'rhel8.json' -Product 'RHEL 8') -SecretDirectory $liveSecrets -Echo -Fetch $script:testReceive
 $size = 0
 foreach ($message in (Get-CWItems (Read-CWJsonFile -Path (Join-Path $rhel ('judgements\' + $big.JudgementId + '.json'))).Value['Messages'])) { $size = [Math]::Max($size, [Text.Encoding]::UTF8.GetByteCount([string]$message['Text'])) }
 Assert-CWEqual ((Get-TestMessages $rhel) -join '|') ((Get-TestReceipts $rhel) -join '|') 'RHEL 8 の監視の開始が受け取られた。'

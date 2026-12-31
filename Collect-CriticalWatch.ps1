@@ -13,7 +13,7 @@ param(
     # サーバーの一覧のフォルダー。設定に Servers を書いた製品があるときだけ読む（7.4）。
     [string]$ListDirectory = (Join-Path $PSScriptRoot 'output\サーバーの一覧'),
     # 渡すと、その取得元の調査と、判定だけを行う（8章）。
-    [ValidateSet('', 'NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = ''
+    [ValidateSet('', 'NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0

@@ -8,14 +8,14 @@
 #   Partial  一部を読めず            Failed  取得できず          Unused  使わない
 # 通信、時計、待ち時間は、Context で受け取る。テストは、実際の取得元からの応答を控え、時計だけを進めて動かす（11章）。
 # Context: @{ DataDirectory; Collection = 収集の実行ID; Fetch; Clock; Wait; Zone; Echo; Log; LastId }。
-#   Fetch は、要求 @{ Url; LimitSeconds; KeepGzip; IfModifiedSince; IfNoneMatch } を受け取り、
+#   Fetch は、要求 @{ Url; LimitSeconds; KeepGzip; Packed; IfModifiedSince; IfNoneMatch } を受け取り、
 #   応答 @{ Status; Text か Bytes; LastModified; ETag } を返す（src/Http.ps1 の Invoke-CWHttpGet と同じ）。
 #   LastId は、この収集の中で最後に作った実行ID。新しい実行ID は、必ずそれより後にする（7.2）。
 # src/Store.ps1、src/Judge.ps1（辞書と一覧の読み方）、src/Messages.ps1（時刻の出し方）が要る。
 
 $script:CWSiteResults = @('Complete', 'Same', 'Partial', 'Failed', 'Unused')
 # 進行ログに出す、調査の名前（8章）。
-$script:CWSiteLabels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
+$script:CWSiteLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
 $script:CWTimeTextFormat = 'yyyy-MM-ddTHH:mm:ss.fffZ'
 $script:CWInvestigateInvariant = [Globalization.CultureInfo]::InvariantCulture
 
@@ -126,9 +126,9 @@ function Get-CWSiteResponse {
     # 返すもの: 応答（Status が 304 なら、変わっていない）。Entry に、調査の記録に書く値を持つ。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)]$Plan, [Parameter(Mandatory = $true)][string]$Url,
-        [double]$LimitSeconds = -1, [switch]$KeepGzip, [switch]$Unconditional
+        [double]$LimitSeconds = -1, [switch]$KeepGzip, [switch]$Packed, [switch]$Unconditional
     )
-    $request = @{ Url = $Url; LimitSeconds = $LimitSeconds; KeepGzip = [bool]$KeepGzip; IfModifiedSince = $null; IfNoneMatch = $null }
+    $request = @{ Url = $Url; LimitSeconds = $LimitSeconds; KeepGzip = [bool]$KeepGzip; Packed = [bool]$Packed; IfModifiedSince = $null; IfNoneMatch = $null }
     if ($Plan.Conditional -and -not $Unconditional -and $Plan.Responses.ContainsKey($Url)) {
         $before = $Plan.Responses[$Url]
         if ($before['LastModified']) { $request.IfModifiedSince = [string]$before['LastModified'] }

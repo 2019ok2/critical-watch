@@ -61,10 +61,11 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 
 - 偽の取得元と、手で作った応答を使うテストは、2026-12-31 に外しました（`docs/design.md` 13章）。残っているオフラインのテストは、設定、名前の比べ方、保存、書き方の規則です。
 - 想定するソフトに、nginx、PostgreSQL、Zabbix は使いません。
-- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
+- 実際の取得元へつなぐテストは、`-Online` を付けたときだけ動く形にします。今あるのは、`tests\Test-RealNvd.ps1`、`tests\Test-RealNvdScore.ps1`、`tests\Test-RealOracle.ps1`、`tests\Test-RealRds.ps1`、`tests\Test-RealCisaKev.ps1`、`tests\Test-RealLevel.ps1`、`tests\Test-RealTeams.ps1`、`tests\Test-RealInstalledList.ps1`、`tests\Test-RealMonitor.ps1` です。
 
 ```
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
+powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealRds.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online
@@ -77,6 +78,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 ```
 
 `tests\Test-RealNvd.ps1` は、実際の NVD から、過去120日の変更分を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであることを確かめます。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。`-Days 1` を付けると、短い範囲で、テストそのものの動きを試せます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
+
+`tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。
 
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。約3分かかります。
 
@@ -141,6 +144,13 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 - 120日は、1回の要求で受ける範囲の上限。120日分は、約12万件、約60ページ。
 - 同じミリ秒に、2,000件を超える更新が集まっていることがある。更新日時で細かく分けて取るときは、その時刻の前後で区切り、その時刻だけを、ページに分けて取る。
 - NVD の一括ファイル（2.0 の形式）は、最終更新が5日前のままのことがあった。新しさが要る用途には、使えない。
+
+NVD の年ごとのファイルについて分かったことは、次のとおりです（15章の実験 AO）。
+
+- 応答に圧縮の印（`Content-Encoding`）が無く、gzip のファイルそのものが来る。
+- 作られた時刻（`timestamp`）は、米国東部時間で、オフセットが無い。変更の無い年のファイルは、作り直されず、時刻が古いまま。
+- 新しい年の番号の CVE は、前の年の11月の終わりから公開されるが、その年のファイルは、年が明けるまで無い（404）。
+- すべての CVE の値を読むには、JSON として読まずに、少しずつ読む。広げると約3.2 GB ある。
 
 Oracle について測って分かったことは、次のとおりです（15章の実験 Y）。
 
