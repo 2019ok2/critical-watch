@@ -2,14 +2,15 @@
 # いちばん高いスコア1つだけを読む。どちらも、同じ書き方の JSON。
 # すべての CVE を読むので、JSON として読まずに、正規表現で読む。書き方が変わって読み落としたことに気づけるように、採点の数を、
 # 応答にある採点の項目（cvssData）の数と比べる。
-# src/sources/Nvd.ps1（記録の分け方）、src/Observations.ps1（スコアの確かめ）が要る。
+# src/sources/Nvd.ps1（記録の分け方）、src/Observations.ps1（スコアの確かめ）、src/Cvss4.ps1（CVSS 4.0 の基本値）が要る。
 
 $script:CWNvdFeedUrl = 'https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-'
 $script:CWNvdFeedFirstYear = 2002
-$script:CWNvdScoreMetric = [regex]::new('"source"\s*:\s*"([^"]*)",\s*"type"\s*:\s*"[^"]*",\s*"cvssData"\s*:\s*\{\s*"version"\s*:\s*"([0-9.]+)"[^{}]*?"baseScore"\s*:\s*([0-9.]+)', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+# 1つの採点: 採点者、CVSS の版、ベクトル（値を変えるほかの指標が書かれた、CVSS 4.0 のものだけ。ほかは空）、スコア。
+$script:CWNvdScoreMetric = [regex]::new('"source"\s*:\s*"([^"]*)",\s*"type"\s*:\s*"[^"]*",\s*"cvssData"\s*:\s*\{\s*"version"\s*:\s*"([0-9.]+)"[^{}]*?"vectorString"\s*:\s*"((?:CVSS:4\.0/[^"]*' + $script:CWCvss4Other.ToString() + '[^"]*)?)[^{}]*?"baseScore"\s*:\s*([0-9.]+)', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreField = [regex]::new('"cvssData"\s*:', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreRejected = [regex]::new('"vulnStatus"\s*:\s*"Rejected"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
-# 採点の並び（採点者、CVSS の版、スコア）-> スコアの文。並びだけで決まる値なので、使い回す。同じ並びが、何千もの CVE に現れるため。
+# 採点の並び（採点者、CVSS の版、ベクトル、スコア）-> スコアの文。並びだけで決まる値なので、使い回す。同じ並びが、何千もの CVE に現れるため。
 $script:CWNvdScoreLines = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 # 採点者の名前。NVD は、メールアドレスか、組織の番号（UUID）で書く。番号のうち、数の多い2つに、名前を付ける。
 $script:CWNvdScoreNames = @{ 'nvd@nist.gov' = 'NVD'; '134c704f-9b21-4f2e-91b3-4a467353bcc0' = 'CISA'; '416baaa9-dc9f-4396-8d5f-8c081fb06d67' = 'kernel.org' }
@@ -27,7 +28,8 @@ function Get-CWNvdTopScore {
     $best = $null
     foreach ($metric in $Metrics) {
         $version = $metric.Groups[2].Value
-        $score = ConvertTo-CWScore $metric.Groups[3].Value ('NVD の ' + $Key)
+        $score = ConvertTo-CWScore $metric.Groups[4].Value ('NVD の ' + $Key)
+        if ($metric.Groups[3].Length -gt 0) { $score = Get-CWCvss4Score -Vector $metric.Groups[3].Value -Score $score -Where ('NVD の ' + $Key) }
         $new = $version[0] -ne '2'
         $byNvd = $metric.Groups[1].Value -ceq 'nvd@nist.gov'
         if ($null -ne $best) {
@@ -52,7 +54,7 @@ function Read-CWNvdScores {
         $line = ''
         if ($values.Count -gt 0 -and -not $script:CWNvdScoreRejected.IsMatch($Bodies[$i])) {
             $list = ''
-            foreach ($value in $values) { $list += $value.Groups[1].Value + '|' + $value.Groups[2].Value + '|' + $value.Groups[3].Value + '|' }
+            foreach ($value in $values) { $list += $value.Groups[1].Value + '|' + $value.Groups[2].Value + '|' + $value.Groups[3].Value + '|' + $value.Groups[4].Value + '|' }
             if (-not $script:CWNvdScoreLines.TryGetValue($list, [ref]$line)) {
                 $line = Get-CWNvdTopScore -Metrics $values -Key $Ids[$i]
                 $script:CWNvdScoreLines[$list] = $line

@@ -99,6 +99,13 @@ function Get-CWShortText {
 
 function Format-CWScoreValue($Score) { return ([decimal]$Score).ToString('0.0', $script:CWShownInvariant) }
 
+function Format-CWScorer($Scorer, $Version) {
+    # スコアの後に書く「Red Hat、v3.1」。CVSS 4.0 は、NVD のページの値と違うことがあるので、基本値だと書く（7.1）。
+    $text = [string]$Scorer + '、v' + [string]$Version
+    if ([string]$Version -ceq '4.0') { $text += ' の基本値' }
+    return $text
+}
+
 function Format-CWValueList {
     # 評価とスコアを「Red Hat の評価 Critical・CVSS 9.8（Red Hat、v3.1）」の形にする。
     # Ratings: 評価元 -> 評価。Scores: @{ Scorer; Version; Score } の一覧。
@@ -108,7 +115,7 @@ function Format-CWValueList {
     foreach ($score in (Get-CWItems $Scores)) {
         $cve = ''
         if ($score['Cve']) { $cve = '、' + [string]$score['Cve'] }
-        $parts.Add('CVSS ' + (Format-CWScoreValue $score['Score']) + '（' + [string]$score['Scorer'] + '、v' + [string]$score['Version'] + $cve + '）')
+        $parts.Add('CVSS ' + (Format-CWScoreValue $score['Score']) + '（' + (Format-CWScorer $score['Scorer'] $score['Version']) + $cve + '）')
     }
     if ($parts.Count -eq 0) { return '評価もスコアも無い' }
     return ($parts.ToArray() -join '・')
@@ -138,14 +145,14 @@ function Format-CWValueChange {
     $is = Get-CWBestScores $After['Scores']
     foreach ($name in $is.Keys) {
         $split = $name.Split('|')
-        $tail = '（' + $split[0] + '、v' + $split[1] + '）'
+        $tail = '（' + (Format-CWScorer $split[0] $split[1]) + '）'
         if (-not $was.Contains($name)) { $parts.Add('CVSS なし → ' + (Format-CWScoreValue $is[$name]) + $tail) }
         elseif ($was[$name] -ne $is[$name]) { $parts.Add('CVSS ' + (Format-CWScoreValue $was[$name]) + ' → ' + (Format-CWScoreValue $is[$name]) + $tail) }
     }
     foreach ($name in $was.Keys) {
         if ($is.Contains($name)) { continue }
         $split = $name.Split('|')
-        $parts.Add('CVSS ' + (Format-CWScoreValue $was[$name]) + ' → なし（' + $split[0] + '、v' + $split[1] + '）')
+        $parts.Add('CVSS ' + (Format-CWScoreValue $was[$name]) + ' → なし（' + (Format-CWScorer $split[0] $split[1]) + '）')
     }
     $isRatings = $After['Ratings']
     if ($null -ne $isRatings) {
@@ -347,7 +354,7 @@ function Format-CWReasonLine {
                 else {
                     if ($null -ne $change['Before']) { $before = Format-CWScoreValue $change['Before'] }
                     if ($null -ne $change['After']) { $after = Format-CWScoreValue $change['After'] }
-                    $parts.Add('CVSS ' + $before + ' → ' + $after + '（' + [string]$change['Scorer'] + '、v' + [string]$change['Version'] + '）')
+                    $parts.Add('CVSS ' + $before + ' → ' + $after + '（' + (Format-CWScorer $change['Scorer'] $change['Version']) + '）')
                 }
             }
             return $label + ': ' + ($parts.ToArray() -join '、')

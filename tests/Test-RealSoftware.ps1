@@ -29,8 +29,10 @@ if (-not $Online) {
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
 . (Join-Path $PSScriptRoot 'RealCount.ps1')
 
-# 版を書くソフト: 設定に書く名前、版と、NVD の検索に使う CPE。約1年前の版と、サポートの終わった版。Later は、同じ系列の、後の版の CPE。
-# Others は、公開元が書く、ほかの名前。
+# 版を書くソフト: 設定に書く名前、版と、NVD の検索に使う CPE。約1年前の版と、サポートの終わった版と、2019年の Java（8u202）。Later は、
+# 同じ系列の、後の版の CPE。Others は、公開元が書く、ほかの名前。Java は、NVD の CPE では、oracle の JDK、JRE、OpenJDK。
+$java = @('Oracle JDK', 'Oracle JRE', 'Oracle OpenJDK')
+$javaLater = @(212, 221, 231, 241, 251, 261, 271, 281, 291, 301, 311, 321, 331, 333, 341, 345, 351, 361, 371, 381, 391, 401)
 $versioned = @(
     @{ Name = 'Apache Tomcat'; Version = '9.0.113'; Cpe = 'a:apache:tomcat:9.0.113:*:*:*:*:*:*:*' }
     @{ Name = 'Apache Tomcat'; Version = '10.1.50'; Cpe = 'a:apache:tomcat:10.1.50:*:*:*:*:*:*:*' }
@@ -44,8 +46,9 @@ $versioned = @(
     @{ Name = 'Python'; Version = '3.12.12'; Cpe = 'a:python:python:3.12.12:*:*:*:*:*:*:*' }
     @{ Name = 'Netty'; Version = '4.1.130'; Cpe = 'a:netty:netty:4.1.130:*:*:*:*:*:*:*' }
     @{ Name = 'LemonLDAP::NG'; Version = '2.0.6'; Cpe = 'a:lemonldap-ng:lemonldap\:\:ng:2.0.6:*:*:*:*:*:*:*' }
-    @{ Name = 'Java SE'; Version = '17.0.17'; Cpe = 'a:oracle:jdk:17.0.17:*:*:*:*:*:*:*'; Later = @('a:oracle:jdk:17.0.18:*:*:*:*:*:*:*', 'a:oracle:jdk:17.0.19:*:*:*:*:*:*:*', 'a:oracle:jdk:17.0.20.1:*:*:*:*:*:*:*') }
-    @{ Name = 'Java SE'; Version = '8u471'; Cpe = 'a:oracle:jdk:1.8.0:update471:*:*:-:*:*:*'; Later = @('a:oracle:jdk:1.8.0:update481:*:*:-:*:*:*', 'a:oracle:jdk:1.8.0:update491:*:*:-:*:*:*', 'a:oracle:jdk:1.8.0:update503:*:*:-:*:*:*') }
+    @{ Name = 'Java SE'; Version = '17.0.17'; Cpe = 'a:oracle:jdk:17.0.17:*:*:*:*:*:*:*'; Others = $java; Later = @('a:oracle:jdk:17.0.18:*:*:*:*:*:*:*', 'a:oracle:jdk:17.0.19:*:*:*:*:*:*:*', 'a:oracle:jdk:17.0.20.1:*:*:*:*:*:*:*') }
+    @{ Name = 'Java SE'; Version = '8u202'; Cpe = 'a:oracle:jdk:1.8.0:update202:*:*:*:*:*:*'; Others = $java; Later = @(foreach ($number in $javaLater) { 'a:oracle:jdk:1.8.0:update' + $number + ':*:*:*:*:*:*' }) }
+    @{ Name = 'Java SE'; Version = '8u471'; Cpe = 'a:oracle:jdk:1.8.0:update471:*:*:-:*:*:*'; Others = $java; Later = @('a:oracle:jdk:1.8.0:update481:*:*:-:*:*:*', 'a:oracle:jdk:1.8.0:update491:*:*:-:*:*:*', 'a:oracle:jdk:1.8.0:update503:*:*:-:*:*:*') }
     @{ Name = 'Node.js'; Version = '22.21.1'; Cpe = 'a:nodejs:node.js:22.21.1:*:*:*:-:*:*:*'; Others = @('nodejs node') }
     @{ Name = 'Dovecot'; Version = '2.4.1'; Cpe = 'a:dovecot:dovecot:2.4.1:*:*:*:*:*:*:*'; Others = @('OX Dovecot CE') }
     @{ Name = 'MongoDB Server'; Version = '8.0.17'; Cpe = 'a:mongodb:mongodb:8.0.17:*:*:*:-:*:*:*'; Others = @('MongoDB') }
@@ -134,7 +137,7 @@ function Test-TestName([string]$Text, [string[]]$Names) {
 
 function Test-TestSame([string]$Vendor, [string]$Product, [string[]]$Names) {
     # 製品（開発元の名前を付けても、付けなくてもよい）が、どれかの名前のソフトそのものか。後に「Server」や番号だけが続くものも、同じ。
-    foreach ($name in $Names) { foreach ($text in @($Product, ($Vendor + ' ' + $Product))) { if ((Get-TestWords $text) -cmatch ('^' + (Get-TestWords $name) + '[0-9]*(?: (?:server|core|oss|community|edition|data center|[0-9]+))*$')) { return $true } } }
+    foreach ($name in $Names) { foreach ($text in @($Product, ($Vendor + ' ' + $Product))) { if ((Get-TestWords $text) -cmatch ('^' + (Get-TestWords $name) + '[0-9]*(?: (?:server|core|oss|open source|community|edition|data center|[0-9]+))*$')) { return $true } } }
     return $false
 }
 
@@ -197,6 +200,16 @@ function Test-TestInside($Version, $Bounds, [bool]$Wide = $true) {
         if (-not $ok) { return $false }
     }
     return $true
+}
+
+function ConvertTo-TestJava([string]$Version, [string]$Update) {
+    # NVD の CPE の、Java の版の文。8、8.0、1.8、1.8.0 は、どれも 1.8.0。更新の番号は、次の欄（update221、update_221、update7_b32）か、版の後ろ（5.0_update13）。
+    $match = [regex]::Match($Version, '^(?:1\.)?([1-8])(?:\.0)*(_.+)?$')
+    if (-not $match.Success) { return $Version }
+    $text = '1.' + $match.Groups[1].Value + '.0'
+    $number = [regex]::Match(($Update.Trim('*', '-') + $match.Groups[2].Value), '^_?(?:update_?)?([0-9]+)')
+    if ($number.Success) { $text += '_' + $number.Groups[1].Value }
+    return $text
 }
 
 function Split-TestCpe([string]$Cpe) {
@@ -269,8 +282,18 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
                 $cpe = Split-TestCpe ([string]$match['criteria'])
                 if (-not $match['vulnerable'] -or -not (Test-TestName ($cpe[3] + ' ' + $cpe[4]) $Names)) { continue }
                 $bounds = [Collections.Generic.List[object]]::new()
-                foreach ($field in @(@('versionStartIncluding', '>='), @('versionStartExcluding', '>'), @('versionEndIncluding', '<='), @('versionEndExcluding', '<'))) { if ($match[$field[0]]) { $bounds.Add(@($field[1], [string]$match[$field[0]])) } }
-                if ($bounds.Count -eq 0 -and $cpe[5] -cne '*') { $text = $cpe[5]; if (@('*', '-') -cnotcontains $cpe[6]) { $text += $cpe[6] }; $bounds.Add(@('=', $text)) }
+                $isJava = @('jdk', 'jre', 'openjdk', 'java_se') -ccontains $cpe[4]
+                foreach ($field in @(@('versionStartIncluding', '>='), @('versionStartExcluding', '>'), @('versionEndIncluding', '<='), @('versionEndExcluding', '<'))) {
+                    if (-not $match[$field[0]]) { continue }
+                    $text = [string]$match[$field[0]]
+                    if ($isJava) { $update = ''; if ($field[1] -cmatch '<') { $update = $cpe[6] }; $text = ConvertTo-TestJava $text $update }
+                    $bounds.Add(@($field[1], $text))
+                }
+                if ($bounds.Count -eq 0 -and $cpe[5] -cne '*') {
+                    $text = $cpe[5]
+                    if ($isJava) { $text = ConvertTo-TestJava $cpe[5] $cpe[6] } elseif (@('*', '-') -cnotcontains $cpe[6]) { $text += $cpe[6] }
+                    $bounds.Add(@('=', $text))
+                }
                 $inside = Test-TestInside $own $bounds
                 if ($null -eq $inside) { $said.Open++ } elseif ($inside) { $said.In++ } elseif ($bounds.Count -eq 1 -and $bounds[0][0] -ceq '=' -and (Test-TestOlder $own $bounds[0][1])) { $said.Older++ } else { $said.Out++ }
             }
@@ -280,8 +303,8 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
 }
 
 function Get-TestTopOf($Cve) {
-    # 記録の原文の、いちばん高いスコア。
-    return Get-TestTop @(foreach ($field in @($Cve['metrics'].Keys)) { if ($field -clike 'cvssMetric*') { foreach ($metric in $Cve['metrics'][$field]) { @{ Version = [string]$metric['cvssData']['version']; Score = [double]$metric['cvssData']['baseScore'] } } } })
+    # 記録の原文の、いちばん高いスコア。CVSS 4.0 は、基本値（tests\RealCount.ps1 の Get-TestBase）。
+    return Get-TestTop @(foreach ($field in @($Cve['metrics'].Keys)) { if ($field -clike 'cvssMetric*') { foreach ($metric in $Cve['metrics'][$field]) { @{ Version = [string]$metric['cvssData']['version']; Score = [Math]::Max([double]$metric['cvssData']['baseScore'], (Get-TestBase $metric['cvssData'])) } } } })
 }
 
 function Test-TestWanted($Cve) {
@@ -339,6 +362,7 @@ function Read-TestBodies($Site, [string]$Folder) {
         [void](Read-CWNvdRecords -Reader $reader -Each {
                 param([string[]]$Ids, [string[]]$Bodies)
                 for ($at = 0; $at -lt $Ids.Length; $at++) {
+                    if ($Bodies[$at].IndexOf('"CVSS:4.0/', [StringComparison]::Ordinal) -ge 0) { Add-TestBases $Bodies[$at] }
                     if ($script:siteRecords.ContainsKey($Ids[$at]) -or $script:otherWords.IsMatch($Bodies[$at]) -or ($Bodies[$at].IndexOf('"n/a"', [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $script:plainWords.IsMatch($Bodies[$at]))) { $script:raw[$Ids[$at]] = $Bodies[$at] }
                     elseif ($script:raw.ContainsKey($Ids[$at])) { [void]$script:raw.Remove($Ids[$at]) }
                 }
@@ -469,16 +493,22 @@ function Assert-TestVersion($Entry, $Told, [string[]]$Skip) {
     foreach ($cve in $searches) {
         if (-not (Test-TestWanted $cve)) { continue }
         [void]$answer.Add([string]$cve['id'])
-        # 収集の後に変わった CVE は、比べられない。
-        if (-not $in.Contains([string]$cve['id']) -and $Skip -cnotcontains [string]$cve['id'] -and [string]$cve['lastModified'] -ceq [string]$script:cves[[string]$cve['id']]['lastModified']) { $wrong.Add([string]$cve['id']) }
+        # 収集の後に変わった CVE は、比べられない。原文の一覧に無いものは、名前に当たらず、集めなかったもの。
+        $id = [string]$cve['id']
+        if (-not $in.Contains($id) -and $Skip -cnotcontains $id -and (-not $script:cves.ContainsKey($id) -or [string]$cve['lastModified'] -ceq [string]$script:cves[$id]['lastModified'])) { $wrong.Add($id) }
     }
     Assert-TestNone $wrong ('(1) NVD の検索が「残っている」と答えたものを、すべて知らせる（' + $label + '）。知らせなかったもの')
     $more = 0
     foreach ($id in $in) { if (-not $answer.Contains($id)) { $more++; $said = Get-TestSaid $script:cves[$id] $names $Entry.Version; if ($said.In + $said.Older -eq 0) { $wrong.Add($id) } } }
     Assert-TestNone $wrong ('(2) 検索の答えに無いものは、どれも、原文に、この版に影響があると書いてある（' + $label + '）。書いていないもの')
     $clear = 0
+    $parts = @(foreach ($name in $names) { , (Get-TestWords $name).Split(' ') })
     foreach ($id in $script:cves.Keys) {
         if ($in.Contains($id)) { continue }
+        # 名前の語が、原文のどこにも無いものは、読まない。古い Java の CVE は、1件に数百の行がある。
+        $near = $false
+        foreach ($words in $parts) { $near = $true; foreach ($word in $words) { if ($script:raw[$id].IndexOf($word, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $near = $false; break } }; if ($near) { break } }
+        if (-not $near) { continue }
         $cve = $script:cves[$id]
         if ($unsure.Contains($id)) { if (-not (Test-TestRecent $cve)) { $wrong.Add($id + '（古いのに知らせた）') }; continue }
         if ($bare.ContainsKey($id) -or -not (Test-TestWanted $cve)) { continue }

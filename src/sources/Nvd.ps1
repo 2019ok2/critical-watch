@@ -3,7 +3,7 @@
 # 観測にするのは、個別に入れたソフトの名前（設定の Software）に当たった CVE だけ。名前は、
 # 届け出た組織が書いた製品（affected）と、NVD が脆弱とした CPE の、開発元と製品の部分に当てる。
 # どちらも無い記録は、説明文に当てる（7.1 の「個別に入れたソフト」）。
-# src/Store.ps1（JSON）、src/Observations.ps1、src/Names.ps1 が要る。
+# src/Store.ps1（JSON）、src/Observations.ps1、src/Names.ps1、src/Cvss4.ps1 が要る。
 
 $script:CWNvdUrl = 'https://services.nvd.nist.gov/rest/json/cves/2.0'
 $script:CWNvdPageSize = 2000
@@ -282,7 +282,9 @@ function ConvertFrom-CWNvdCve {
                 if (-not $version) { throw ('NVD が返した ' + $key + ' に、版の無い CVSS のスコアがあります。') }
                 $scorer = $source
                 if ($script:CWNvdScorerNames.ContainsKey($source)) { $scorer = $script:CWNvdScorerNames[$source] }
-                $scores.Add([ordered]@{ Scorer = $scorer; Version = $version; Score = (ConvertTo-CWScore $data['baseScore'] ($where + ': ' + $field + ' baseScore')) })
+                $score = ConvertTo-CWScore $data['baseScore'] ($where + ': ' + $field + ' baseScore')
+                if ($field -ceq 'cvssMetricV40') { $score = Get-CWCvss4Score -Vector (Get-CWJsonValue $data 'vectorString' Text ($where + ': ' + $field + ' cvssData')) -Score $score -Where $where }
+                $scores.Add([ordered]@{ Scorer = $scorer; Version = $version; Score = $score })
             }
         }
         $observation.Scores = $scores.ToArray()

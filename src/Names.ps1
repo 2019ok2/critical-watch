@@ -13,14 +13,19 @@ $script:CWCpePrefix = 'cpe:2.3:'
 $script:CWCpeSeparator = [regex]::new('(?<=(?:^|[^\\])(?:\\\\)*):', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # 設定の名前の、終わりの語。除いた名前でも当てる（MongoDB Server は MongoDB でも、BIND 9 は BIND でも）。除くと、広い語（CWNameBroad）
 # だけが残る名前（SQL Server）では、除かない。
-$script:CWNameTail = [regex]::new('(?: (?:server|core|oss|community|edition|enterprise|data center|[0-9]+))+$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:CWNameTail = [regex]::new('(?: (?:server|core|oss|open source|community|edition|enterprise|data center|[0-9]+))+$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNameBroad = @('sql', 'windows', 'web', 'http', 'application', 'database', 'directory', 'mail', 'ftp', 'dns', 'proxy', 'media', 'file', 'print')
+# Java の名前。NVD の CPE は、oracle の JDK、JRE、OpenJDK と書く。Oracle は、2020年の夏ごろまで、製品名を「Java」とだけ書いていた。開発元を
+# 付けない「jdk」は、GraalVM for JDK にも当たる。Sun の名前（sun の jdk）は、1.7.0 までの版だけに使われている。
+$script:CWJavaNames = @('java se', 'oracle jdk', 'oracle jre', 'oracle openjdk')
 # 設定の名前（そろえたもの）-> 一緒に当てる、公開元が書くほかの名前（7.1 の表）。
 $script:CWOtherNames = @{
     'node js' = @('nodejs node'); 'nodejs' = @('nodejs node', 'node js')
     'python' = @('cpython'); 'cpython' = @('python')
     'docker' = @('docker engine', 'moby'); 'docker engine' = @('docker', 'moby'); 'docker ce' = @('docker', 'docker engine', 'moby'); 'moby' = @('docker', 'docker engine')
-    'java' = @('java se'); 'openjdk' = @('java se'); 'jdk' = @('java se'); 'oracle jdk' = @('java se'); 'corretto' = @('java se'); 'amazon corretto' = @('java se'); 'temurin' = @('java se'); 'eclipse temurin' = @('java se')
+    'java' = $script:CWJavaNames; 'java se' = $script:CWJavaNames; 'oracle java' = $script:CWJavaNames; 'oracle java se' = $script:CWJavaNames
+    'jdk' = $script:CWJavaNames; 'oracle jdk' = $script:CWJavaNames; 'jre' = $script:CWJavaNames; 'oracle jre' = $script:CWJavaNames; 'openjdk' = $script:CWJavaNames
+    'corretto' = $script:CWJavaNames; 'amazon corretto' = $script:CWJavaNames; 'temurin' = $script:CWJavaNames; 'eclipse temurin' = $script:CWJavaNames
     'erlang' = @('erlang otp'); 'dovecot' = @('ox dovecot ce'); 'roundcube' = @('roundcube webmail'); 'xwiki' = @('xwiki platform')
     'varnish' = @('varnish cache', 'vinyl cache'); 'varnish cache' = @('varnish', 'vinyl cache')
     'openssl' = @('openssl library'); 'gitea' = @('gitea open source git server'); 'laravel' = @('laravel framework')
@@ -28,6 +33,7 @@ $script:CWOtherNames = @{
     'splunk' = @('splunk enterprise'); 'magento' = @('magento open source', 'adobe commerce'); 'wazuh' = @('wazuh manager'); 'joomla' = @('joomla cms'); 'typo3' = @('typo3 cms')
     'nexus repository' = @('nexus repository manager'); 'nexus repository manager' = @('nexus repository')
     'curl' = @('libcurl'); 'libcurl' = @('curl'); 'bind9' = @('bind')
+    'expat' = @('libexpat'); 'jboss eap' = @('jboss enterprise application platform')
     'httpd' = @('apache http server'); 'apache httpd' = @('apache http server'); 'apache2' = @('apache http server')
 }
 # 製品の記載が無い記録を、説明文で当てたときの行の名前（7.1）。

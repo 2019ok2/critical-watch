@@ -6,10 +6,15 @@
 #   英字1つか2つと番号（1.1.1w、2.3.0p15、2.4.7-p3。無いものより新しい）。英字の後の、正式版より前の印（0.9.5a-beta1）
 #   「-」と番号（7.1.2-13。無いものより新しい）。数が3つ以上のものだけ。「8-11」や「2019-2021」は、範囲のことが多い
 # 範囲の境目だけは、ほかの字（12.3.1+security-01）が付いていてもよい。数が違えば、字を読まなくても、順は決まる。
-# Java の 8u441-perf と 8u511b33-perf（組み立ての番号と、性能を上げた版の印）は、8u441 と 8u511 と読む。
+# Java の 8u441-perf、8u511b33-perf、1.8.0_472-b08（組み立ての番号と、性能を上げた版の印）は、8u441、8u511、8u472 と読む。
 
-$script:CWSoftwareVersionPattern = [regex]::new('^v?(?:(?<java>[1-8])u(?<update>[0-9]{1,3})(?:b[0-9]{1,3})?(?:-perf)?|1\.(?<java>[1-8])\.0(?:_|[_-]update_?)(?<update>[0-9]{1,3})|(?<numbers>[0-9]{1,18}(?:\.[0-9]{1,18})*))(?:[._+-]?(?:final|ga|release)|[._-]?(?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr|[abm](?=[0-9]))[._-]?(?<number>[0-9]{0,9})|(?<=\.[0-9]+\.[0-9]+)-(?<number>[0-9]{1,9})|(?:-(?=p[0-9]))?(?<letters>[a-z]{1,2})(?:(?<number>[0-9]{1,9})|[._-](?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr)[._-]?(?<number>[0-9]{0,9}))?)?$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+$script:CWSoftwareVersionPattern = [regex]::new('^v?(?:(?<java>[1-8])u(?<update>[0-9]{1,3})(?:b[0-9]{1,3})?(?:-perf)?|1\.(?<java>[1-8])\.0(?:_|[_-]update_?)(?<update>[0-9]{1,3})(?:[_-]?b[0-9]{1,3})?|(?<numbers>[0-9]{1,18}(?:\.[0-9]{1,18})*))(?:[._+-]?(?:final|ga|release)|[._-]?(?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr|[abm](?=[0-9]))[._-]?(?<number>[0-9]{0,9})|(?<=\.[0-9]+\.[0-9]+)-(?<number>[0-9]{1,9})|(?:-(?=p[0-9]))?(?<letters>[a-z]{1,2})(?:(?<number>[0-9]{1,9})|[._-](?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr)[._-]?(?<number>[0-9]{0,9}))?)?$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWSoftwareStages = @{ dev = 0; snapshot = 0; preview = 0; pre = 0; alpha = 1; a = 1; beta = 2; b = 2; milestone = 3; m = 3; rc = 4; cr = 4 }
+# Java の CPE の製品名と、その版の読み方。NVD は、8u202 を、1.8.0 の update202、8.0 の update_202、8 の update202 など、いろいろな形で書く。
+# 始めを 1.8.0 にそろえ、更新の番号を続けて、1.8.0.202 と読む（1.4.2_37 は、1.4.2.37）。
+$script:CWJavaCpeProducts = @('jdk', 'jre', 'openjdk', 'java_se')
+$script:CWJavaCpeNumbers = [regex]::new('(?<=^|[<>=]\s*)(?:1\.)?([1-8])(?:\.0)*(?![0-9.u])', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:CWJavaCpeUpdate = [regex]::new('(?<=[0-9])[_-](?:update_?)?([0-9]{1,3})(?:[_-]?b[0-9]{1,3})?$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # 範囲の境目の、ほかの字の付いた版。「6.0.0-6.0.35」（範囲）、「9.0.x」（系列）、「2.53.0.windows.3」（Windows 専用の版）は、当てない。
 $script:CWSoftwareEdgePattern = [regex]::new('^v?([0-9]{1,18}(?:\.[0-9]{1,18})+)(?:[._+~-]?(?!x(?:[^a-z]|$)|windows)[a-z][a-z0-9._+~-]*|[_-][0-9]+[a-z]*|\+[a-z0-9][a-z0-9._+~-]*)$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 # 1つの文に書いた範囲（4.0.0-4.4.9、13.0.1 to 13.0.2）。どちらの版も、数が2つ以上のもの。
@@ -18,7 +23,7 @@ $script:CWSoftwareSpanPattern = [regex]::new('^v?([0-9]{1,18}(?:\.[0-9]{1,18})+)
 $script:CWSoftwareSeriesPattern = [regex]::new('^v?([0-9]{1,18}(?:\.[0-9]{1,18})*)(?:\.[*x])+$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWSoftwareAllPattern = [regex]::new('^(?:\*|all|all versions)$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 # そのソフトそのものの製品名で、設定の名前の後に続いてよいもの（MongoDB Server、BIND 9、Drupal core、Confluence Data Center）。無くてもよい。
-$script:CWSoftwareOwnTail = [regex]::new('^(?: (?:server|core|oss|community|edition|data center|[0-9]+))*$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:CWSoftwareOwnTail = [regex]::new('^(?: (?:server|core|oss|open source|community|edition|data center|[0-9]+))*$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWSoftwareConditionPattern = [regex]::new('^\s*(>=|<=|>|<|=)\s*(\S+)\s*$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # 版の文 -> 比べるための文。版の文だけで決まる値なので、使い回す。同じ版は、多くの記録に何度も現れる。
 $script:CWSoftwareVersionKeys = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
@@ -255,14 +260,18 @@ function Get-CWSoftwareRowState {
         # NVD の CPE: 範囲があれば、範囲。無ければ、CPE にある版。「*」は、すべての版。「-」は、版が分からない。
         $parts = @(foreach ($part in (Split-CWCpe $name)) { $part.Replace('\', '') })
         $state = @{ State = 'In'; Named = $false; Older = $false }
-        if ($Row['Scope'] -or $parts[5] -cne '*') {
+        $scope = [string]$Row['Scope']
+        if ($scope -or $parts[5] -cne '*') {
             $stated = ''
-            if ($Row['Scope']) { $range = ConvertTo-CWSoftwareConditions ([string]$Row['Scope']) }
-            else {
-                $stated = $parts[5]
-                if (@('*', '-') -cnotcontains $parts[6]) { $stated += '-' + $parts[6] }
-                $range = ConvertTo-CWSoftwareRange @{ version = $stated; status = 'affected' }
+            if (-not $scope) { $stated = $parts[5]; if (@('*', '-') -cnotcontains $parts[6]) { $stated += '-' + $parts[6] } }
+            if ($script:CWJavaCpeProducts -ccontains $parts[4]) {
+                # Java の範囲は、終わりの版の更新の番号が、CPE の次の欄にある（1.6.0 の update19 まで）。
+                if ($scope -and $parts[6].StartsWith('update', [StringComparison]::Ordinal)) { $scope += '-' + $parts[6] }
+                $scope = $script:CWJavaCpeUpdate.Replace($script:CWJavaCpeNumbers.Replace($scope, '1.$1.0'), '.$1')
+                $stated = $script:CWJavaCpeUpdate.Replace($script:CWJavaCpeNumbers.Replace($stated, '1.$1.0'), '.$1')
             }
+            if ($scope) { $range = ConvertTo-CWSoftwareConditions $scope }
+            else { $range = ConvertTo-CWSoftwareRange @{ version = $stated; status = 'affected' } }
             if ($null -eq $range) { $state.State = 'Unsure' }
             elseif (-not (Test-CWSoftwareRange $range $key)) { if (Test-CWSoftwareOlder $Text $stated) { $state.Older = $true } else { $state.State = 'Out' } }
         }

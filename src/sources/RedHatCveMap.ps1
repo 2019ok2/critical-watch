@@ -21,7 +21,7 @@
 # （Unread）にして、ほかの CVE を読み進める。
 # XML の要素の値は、メソッド（get_InnerText など）で読む。PowerShell は、子の要素や属性と同じ
 # 名前のプロパティを、その子や属性の値に置き換えるため（Vulnerability の name など）。
-# src/Observations.ps1 が要る。
+# src/Observations.ps1、src/Cvss4.ps1 が要る。
 
 $script:CWRedHatCveMapUrl = 'https://security.access.redhat.com/data/meta/v1/cvemap.xml'
 # RHEL 8 の行の名前の始まり。
@@ -124,8 +124,9 @@ function ConvertTo-CWRedHatCveMapObservation {
         $scored = $true
         $value = Get-CWRedHatCveMapText $block $field.Score
         if ($null -eq $value) { throw ($Where + ': ' + $field.Element + ' に ' + $field.Score + ' がありません。') }
-        $version = Get-CWCvssVersion -Vector (Get-CWRedHatCveMapText $block $field.Vector) -Default $field.Version
-        $scores.Add([ordered]@{ Scorer = 'Red Hat'; Version = $version; Score = (ConvertTo-CWScore $value ($Where + ': ' + $field.Score)) })
+        $vector = [string](Get-CWRedHatCveMapText $block $field.Vector)
+        $score = Get-CWCvss4Score -Vector $vector -Score (ConvertTo-CWScore $value ($Where + ': ' + $field.Score)) -Where $Where
+        $scores.Add([ordered]@{ Scorer = 'Red Hat'; Version = (Get-CWCvssVersion -Vector $vector -Default $field.Version); Score = $score })
     }
     if ($scored) { $observation.Scores = $scores.ToArray() } else { $observation.Scores = $null }
     $observation.Rows = $Rows.ToArray()

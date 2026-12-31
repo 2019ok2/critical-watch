@@ -45,8 +45,9 @@ Assert-CWEqual 'bind 9|bind' (Get-TestPhrases 'BIND 9') '終わりの番号を�
 Assert-CWEqual 'apache tomcat 9 0|apache tomcat' (Get-TestPhrases 'Apache Tomcat 9.0') '名前に版を付けて書いても、除いた名前で当たる。'
 Assert-CWEqual 'sql server 2019' (Get-TestPhrases 'SQL Server 2019') '除くと、広い語だけが残る名前では、除かない。'
 Assert-CWEqual 'node js|nodejs node' (Get-TestPhrases 'Node.js') '公開元が書く、ほかの名前でも当てる。'
-Assert-CWEqual 'java 17|java|java se' (Get-TestPhrases 'Java 17') '終わりの語を除いた名前の、ほかの名前でも当てる。'
+Assert-CWEqual 'java 17|java|java se|oracle jdk|oracle jre|oracle openjdk' (Get-TestPhrases 'Java 17') '終わりの語を除いた名前の、ほかの名前でも当てる。'
 Assert-CWEqual 'confluence data center|confluence' (Get-TestPhrases 'Confluence Data Center') '終わりの Data Center を除いた名前でも当てる。'
+Assert-CWEqual 'redis open source|redis' (Get-TestPhrases 'Redis Open Source') '終わりの Open Source を除いた名前でも当てる。'
 Assert-CWEqual '' (Get-TestPhrases '') '空の名前には、当てる名前が無い。'
 foreach ($name in $script:CWOtherNames.Keys) {
     foreach ($text in (@($name) + @($script:CWOtherNames[$name]))) { Assert-CWEqual (ConvertTo-CWNameWords $text) $text ('表の名前は、そろえた形で書いてある: ' + $text) }

@@ -10,6 +10,7 @@ $script:CWSourceFolder = $PSScriptRoot
 . (Join-Path $script:CWSourceFolder 'RpmVersion.ps1')
 . (Join-Path $script:CWSourceFolder 'InstalledList.ps1')
 . (Join-Path $script:CWSourceFolder 'Messages.ps1')
+. (Join-Path $script:CWSourceFolder 'Cvss4.ps1')
 . (Join-Path $script:CWSourceFolder 'Observations.ps1')
 foreach ($file in (Get-ChildItem -LiteralPath (Join-Path $script:CWSourceFolder 'sources') -Filter '*.ps1' -File | Sort-Object Name)) { . $file.FullName }
 . (Join-Path $script:CWSourceFolder 'Http.ps1')

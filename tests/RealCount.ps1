@@ -103,6 +103,33 @@ function Get-TestTop($Scores, [string[]]$Keys = @()) {
     return $top['Old']
 }
 
+# CVSS 4.0 の、基本の指標の並び -> NVD が付けた値。悪用の状況などが書かれていない採点から集める。収集は、基本値を計算式で求めるので、
+# 別の数え方になる。
+$script:testBases = [Collections.Generic.Dictionary[string, double]]::new([StringComparer]::Ordinal)
+$script:testVector = [regex]::new('"vectorString"\s*:\s*"CVSS:4\.0/((?:[A-Z]{2}:[A-Z]/){10}SA:[A-Z])([^"]*)"[^{}]*?"baseScore"\s*:\s*([0-9.]+)', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:testThreat = [regex]::new('/(?:E|CR|IR|AR|M[A-Z]+):[^X]', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+
+function Add-TestBases([string]$Text) {
+    # NVD の応答の原文から、悪用の状況などが書かれていない、CVSS 4.0 の採点を集める。
+    foreach ($found in $script:testVector.Matches($Text)) {
+        if (-not $script:testThreat.IsMatch($found.Groups[2].Value)) { $script:testBases[$found.Groups[1].Value] = [double]::Parse($found.Groups[3].Value, [Globalization.CultureInfo]::InvariantCulture) }
+    }
+}
+
+function Get-TestBase($Data) {
+    # 1つの採点（cvssData）の、判定に使う値。悪用の状況などが書かれた CVSS 4.0 では、NVD が同じ基本の指標に付けた値との、高いほう。
+    # 同じ指標の採点が見つからなければ、-1（比べられない）。
+    $score = [double]$Data['baseScore']
+    if ([string]$Data['version'] -cne '4.0') { return $score }
+    $text = [string]$Data['vectorString']
+    $vector = [regex]::Match($text, '^CVSS:4\.0/((?:[A-Z]{2}:[A-Z]/){10}SA:[A-Z])(.*)$')
+    Assert-CWTrue $vector.Success ('CVSS 4.0 のベクトルを、テストが読めた: ' + $text)
+    if (-not $script:testThreat.IsMatch($vector.Groups[2].Value)) { return $score }
+    $base = 0.0
+    if (-not $script:testBases.TryGetValue($vector.Groups[1].Value, [ref]$base)) { return -1.0 }
+    return [Math]::Max($score, $base)
+}
+
 function Read-TestRedHat([byte[]]$Bytes) {
     # Red Hat のファイルを、文字のまま CVE ごとに切り、正規表現で読む。収集は、XML として読む。
     # 返すもの: RHEL 8 に影響なしでない行のある CVE の、製品ごとの結果。延長サポートの行（8.8 など）は、数えない（5.1）。
