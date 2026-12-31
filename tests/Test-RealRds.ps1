@@ -3,8 +3,11 @@
 # ページ（-Part Page）:
 #   (1) AWS のページから、収集のコードで読んだ版ごとの CVE が、テストが別の方法で数えたものと同じ。
 #   (2) 続けての収集と、翌日の収集は、「変わっていない」で終わる。
-#   (3) 監視の開始の1件1行に、載っている CVE だけ、版が付く。
+#   (3) 監視の開始で数えるものと、その修正版の有無が、設定の版で、テストが別に数えたものと同じ。
+# 版の切り替え（-Part Version）:
+#   (7) 設定の版を変えると、新しい版で初めて関係ありになったものだけが、監視の開始の1通で届く。出来事は作らない。
 # 知らせ（-Part Notice）:
+#   （修正版が後から載ったときの「修正版が出た」は、tests\Test-RealFix.ps1 が確かめる）
 #   (4) AWS のページと、Oracle の2026年11月の文書が 404 のときも、MySQL の判定は進み、RDS の修正版の
 #       失敗が知らされる。
 #   (5) どちらも取れるようになると、11月の CVE が出来事として届き、知らせに版が載る。失敗は復旧する。
@@ -12,8 +15,8 @@
 # テストの数え方は、ページを <a name> の目印で切り、CVE の ID を正規表現で拾う。収集は、見出しと行の形で
 # 読む。応答は、実際の通信の部品で受け取って控えるだけで、変えない。(4) の 404 は、その要求だけを、AWS と
 # Oracle の、存在しない URL に向けて受け取る、本物の応答。
-#   動かし方: tests\Test-RealRds.ps1 -Online（2つの部分は、同時に動かせる）
-param([switch]$Online, [ValidateSet('All', 'Page', 'Notice')][string]$Part = 'All')
+#   動かし方: tests\Test-RealRds.ps1 -Online（部分ごとに、同時に動かせる）
+param([switch]$Online, [ValidateSet('All', 'Page', 'Notice', 'Version')][string]$Part = 'All')
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -22,6 +25,7 @@ if (-not $Online) {
 }
 . (Join-Path $PSScriptRoot 'Assert.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
+. (Join-Path $PSScriptRoot 'RealCount.ps1')
 
 $script:page = $null
 $receive = {
@@ -69,7 +73,7 @@ function Join-TestVersions($Versions) {
     return ($list.ToArray() -join '、')
 }
 
-function Read-TestSite($Result, [string]$Kind) {
+function Read-TestStep($Result, [string]$Kind) {
     $id = $null
     foreach ($entry in $Result.Steps) { if ([string]$entry.Kind -ceq $Kind) { $id = [string]$entry.RunId } }
     Assert-CWTrue ([bool]$id) ('収集が、' + $Kind + ' の調査を行った。')
@@ -91,27 +95,33 @@ function Read-TestMessages($Result) {
     return $messages
 }
 
-function Read-TestVersionsLine([string]$Line) {
-    # 知らせの行に書かれた版を、比べられる形にする。
-    $versions = [regex]::Matches($Line, '[0-9]+\.[0-9]+\.[0-9]+(?:\.R[0-9]+|-RDS\.[0-9]+)')
-    return (Join-TestVersions ($versions | ForEach-Object { $_.Value }))
+function Get-TestTold([string]$Version = $script:testVersion) {
+    # 今の調査の記録と AWS のページから、その版で知らせるもの。
+    $found = Read-TestMySql (Read-TestSite $data 'OracleMySQL') (Read-TestRdsPage $script:page) $Version
+    $kev = [Collections.Generic.HashSet[string]]::new([string[]]@((Read-TestSite $data 'CISAKEV')['Records'].Keys), [StringComparer]::Ordinal)
+    return @{ Products = $found; Told = (Get-TestExpected -Products ([ordered]@{ 'MySQL' = $found }) -Kev $kev -Wide @('MySQL')) }
+}
+
+function Write-TestSettings([string]$Name, [string]$Version = $script:testVersion) {
+    $path = Join-Path $script:root $Name
+    Write-CWNewFile -Path $path -Text (ConvertTo-CWJson ([ordered]@{
+                Products = @([ordered]@{ Name = 'MySQL'; Version = $Version }); Software = @()
+                ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
+            }))
+    return $path
 }
 
 function New-TestData([string]$Name) {
     $script:root = New-CWTestFolder $Name
     $script:data = Join-Path $script:root 'data'
-    $script:settingsPath = Join-Path $script:root 'settings.json'
-    Write-CWNewFile -Path $script:settingsPath -Text (ConvertTo-CWJson ([ordered]@{
-                Products = @([ordered]@{ Name = 'MySQL' }); Software = @()
-                ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
-            }))
+    $script:settingsPath = Write-TestSettings 'settings.json'
     Write-Output ('記録の場所: ' + $script:root)
 }
 
-if ($Part -cne 'Notice') {
+if (@('All', 'Page') -ccontains $Part) {
     New-TestData 'real-rds-page'
     $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'RdsMySQL' -Fetch $receive -Echo
-    $site = Read-TestSite $result 'RdsMySQL'
+    $site = Read-TestStep $result 'RdsMySQL'
     Assert-CWEqual 'Complete' $site['Result'] '(1) 最後まで読めた。'
     $own = Read-TestPage $script:page
     $all = [Collections.Generic.HashSet[string]]::new()
@@ -127,47 +137,45 @@ if ($Part -cne 'Notice') {
     }
     Write-Output ('確かめた: (1) CVE ' + $own.Count + ' 種類、版との組 ' + $pairs + ' 個が、すべて同じ')
 
-    $again = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'RdsMySQL' -Fetch $receive -Echo) 'RdsMySQL'
+    $again = Read-TestStep (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'RdsMySQL' -Fetch $receive -Echo) 'RdsMySQL'
     Assert-CWEqual 'Same' $again['Result'] '(2) 続けての収集は、「変わっていない」で終わる。'
     $script:page = $null
-    $tomorrow = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'RdsMySQL' -Fetch $receive -Clock { [DateTimeOffset]::UtcNow.AddDays(1) } -Echo) 'RdsMySQL'
+    $tomorrow = Read-TestStep (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'RdsMySQL' -Fetch $receive -Clock { [DateTimeOffset]::UtcNow.AddDays(1) } -Echo) 'RdsMySQL'
     Assert-CWTrue ([bool]$script:page) '(2) 翌日の最初の収集は、本文を受け取り直す。'
     Assert-CWEqual 'Same' $tomorrow['Result'] '(2) 受け取り直しても、内容は同じ。'
     Write-Output '確かめた: (2) 続けての収集と、翌日の収集'
 
     $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Clock { [DateTimeOffset]::UtcNow.AddDays(1) } -Echo
     Assert-CWTrue $result.Start '(3) MySQL の監視が始まった。'
-    $shown = 0
-    $marked = 0
-    $messages = Read-TestMessages $result
-    foreach ($id in $messages.Keys) {
-        if (-not $id.EndsWith('_start')) { continue }
-        foreach ($line in $messages[$id]) {
-            if ($line -cnotmatch '^(CVE-[0-9]+-[0-9]+)  ') { continue }
-            $cve = $Matches[1]
-            $shown++
-            $wanted = ''
-            if ($own.ContainsKey($cve)) { $wanted = Join-TestVersions $own[$cve]; $marked++ }
-            Assert-CWEqual $wanted (Read-TestVersionsLine $line) ('(3) 監視の開始の行の版: ' + $line)
-        }
-    }
-    Assert-CWTrue ($marked -gt 0 -and $marked -lt $shown) '(3) 版の付く行と、付かない行の両方がある。'
-    Write-Output ('確かめた: (3) 監視の開始に載った ' + $shown + ' 件のうち、版が付いたのは ' + $marked + ' 件')
+    [void](Read-TestMessages $result)
     $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
-    $count = (Get-CWItems $record['Start']['Items']).Count
-    Write-Output ('監視の開始の件数: ' + $count)
+    $expected = Get-TestTold
+    Assert-TestSame @($expected.Told.Keys) @($record['Start']['Items'] | ForEach-Object { [string]$_['Key'] }) '(3) 監視の開始で数えるもの。'
+    $usable = 0
+    $levels = @{ Critical = 0; Important = 0 }
+    foreach ($item in $record['Start']['Items']) {
+        $cve = [string]$item['Key']
+        $level = 'Critical'
+        if ($expected.Told[$cve] -ceq 'Important') { $level = 'Important' }
+        Assert-CWEqual $level $item['Level'] ('(3) 重さ: ' + $cve)
+        $levels[$level]++
+        Assert-CWEqual $expected.Products[$cve].Fix $item['Products']['MySQL']['Fix'] ('(3) 修正版の有無: ' + $cve)
+        if ($expected.Products[$cve].Fix -ceq 'Fixed') { $usable++ }
+    }
+    Assert-CWTrue ($usable -gt 0) '(3) 更新できるものがある（確かめが、意味を持つ）。'
+    Write-Output ('確かめた: (3) MySQL ' + $script:testVersion + ' に関係する ' + $expected.Products.Count + ' 件のうち、知らせるのは ' + $expected.Told.Count + ' 件（すぐに ' + $levels.Critical + ' 件、定期報告に ' + $levels.Important + ' 件）。更新できるもの ' + $usable + ' 件')
     # AWS のページにだけあって、Oracle の記録に無い CVE。知らせないので、数だけを出す（14章）。
-    $oracle = (Read-TestSite $result 'OracleMySQL')['Records']
+    $oracle = (Read-TestStep $result 'OracleMySQL')['Records']
     $only = [Collections.Generic.List[string]]::new()
     foreach ($cve in $own.Keys) { if (-not (Test-CWKey $oracle $cve)) { $only.Add($cve) } }
     Write-Output ('AWS のページにだけある CVE: ' + $only.Count + ' 件 ' + ($only.ToArray() -join '、'))
 }
 
-if ($Part -cne 'Page') {
+if (@('All', 'Notice') -ccontains $Part) {
     New-TestData 'real-rds-notice'
     $first = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $refuse -Echo
     Assert-CWEqual 2 $script:refused '(4) 404 に向けた要求は、2つ。'
-    $failed = Read-TestSite $first 'RdsMySQL'
+    $failed = Read-TestStep $first 'RdsMySQL'
     Assert-CWEqual 'Failed' $failed['Result'] '(4) AWS のページは、取得できず。'
     Assert-CWTrue (([string]$failed['Failure']).Contains('HTTP 404')) '(4) 理由は、本物の HTTP 404。'
     Assert-CWTrue $first.Start '(4) AWS のページを取れなくても、MySQL の監視が始まる。'
@@ -179,50 +187,53 @@ if ($Part -cne 'Page') {
     Write-Output '確かめた: (4) AWS のページが 404 でも、MySQL の判定は進む'
 
     $second = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Echo
-    $own = Read-TestPage $script:page
     Assert-CWTrue ($second.Events -gt 0) '(5) 11月の文書の CVE が、出来事になる。'
-    $lined = [Collections.Generic.List[string]]::new()
     $listed = 0
     $resolved = $false
     $messages = Read-TestMessages $second
-    foreach ($id in $messages.Keys) {
-        $cve = $null
-        foreach ($line in $messages[$id]) {
-            if ($line -ceq '復旧  取得元の失敗: RDS の修正版') { $resolved = $true }
-            # 重大の知らせの見出しは「理由  CVE」、重要のまとめの1件は「CVE  理由」。
-            if ($line -cmatch '^(?:[^A-Z]*  )?(CVE-[0-9]+-[0-9]+)(?:  .*)?$' -or $line -cmatch '  (CVE-[0-9]+-[0-9]+)$') { $cve = $Matches[1] }
-            if (-not $line.StartsWith('RDS で直った版')) { continue }
-            $lined.Add([string]$cve)
-            Assert-CWTrue ([bool]$cve) ('(5) RDS の行の前に、CVE の見出しがある: ' + $line)
-            if ($own.ContainsKey($cve)) {
-                $listed++
-                Assert-CWEqual (Join-TestVersions $own[$cve]) (Read-TestVersionsLine $line) ('(5) ' + $cve + ' の直った版: ' + $line)
-            }
-            else { Assert-CWTrue ($line.Contains('まだ無い')) ('(5) ' + $cve + ' は、一覧に無い: ' + $line) }
-            Write-Output ('  ' + $cve + '  ' + $line)
-        }
-    }
-    # 行があるはずの出来事: AWS のページに載っているか、Oracle の記録に MySQL Server の行がある CVE。
-    $oracle = (Read-TestSite $second 'OracleMySQL')['Records']
-    $expected = [Collections.Generic.List[string]]::new()
-    $without = [Collections.Generic.List[string]]::new()
+    foreach ($id in $messages.Keys) { if ($messages[$id] -ccontains '復旧  取得元の失敗: RDS の修正版') { $resolved = $true } }
+    $expected = Get-TestTold
     foreach ($event in (Get-CWItems (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $second.JudgementId + '.json'))).Value['Events'])) {
         $cve = [string]$event['Key']
-        $server = $false
-        foreach ($row in $oracle[$cve]['Rows']) { if ([string]$row['Item'] -ceq 'MySQL Server') { $server = $true } }
-        if ($own.ContainsKey($cve) -or $server) { $expected.Add($cve) } else { $without.Add($cve) }
+        $own = $expected.Products[$cve]
+        Assert-CWEqual $own.Fix $event['Now']['Products']['MySQL']['Fix'] ('(5) 修正版の有無: ' + $cve)
+        # 初めて読めた回なので、直った版があっても、「修正版が出た」とは知らせない（7.1）。
+        foreach ($reason in $event['Reasons']) { Assert-CWTrue ([string]$reason['Name'] -cne 'Fix') ('(5) 初めて読めた回は、修正版が出たとは知らせない: ' + $cve) }
+        $line = Get-CWRdsLine -Product $event['Now']['Products']['MySQL'] -Rds @{ Records = @{}; Failed = $false; Version = $script:testVersion }
+        Assert-CWEqual ($own.Server -and $own.Fix -cne 'Fixed') ($null -ne $line) ('(5) 更新先の版が無い本体の CVE にだけ、理由の行がある: ' + $cve)
+        if ($own.Fix -ceq 'Fixed') { $listed++ }
+        $text = Format-CWFixLine -Name 'MySQL' -Product $event['Now']['Products']['MySQL']
+        foreach ($version in $own.Packages['MySQL Server']) { Assert-CWTrue ($text.Contains($version)) ('(5) 更新先の版がある: ' + $text) }
+        if ([string]$event['Level'] -ceq 'Critical') { Assert-CWTrue ($messages[[string]$event['Id']] -ccontains $text) ('(5) すぐに知らせる知らせに、更新できるかの行がある: ' + $cve) }
+        else { Assert-CWTrue (-not $messages.Contains([string]$event['Id'])) ('(5) 重要は、すぐには送らない: ' + $cve) }
+        Write-Output ('  ' + $cve + '  ' + $event.Level + '  ' + $text + $(if ($line) { '  ' + $line }))
     }
-    $expected.Sort([StringComparer]::Ordinal)
-    $lined.Sort([StringComparer]::Ordinal)
-    Assert-CWEqual ($expected.ToArray() -join '、') ($lined.ToArray() -join '、') '(5) RDS の行は、書くはずの出来事のすべてに、1つずつある。'
-    Write-Output ('RDS の行を書かない出来事（MySQL Server の行が無い）: ' + ($without.ToArray() -join '、'))
-    Assert-CWTrue ($listed -gt 0) '(5) 版の載った知らせがある。'
+    Assert-CWTrue ($listed -gt 0) '(5) 更新できる出来事がある（確かめが、意味を持つ）。'
     Assert-CWTrue $resolved '(5) RDS の修正版の失敗の、復旧を知らせる。'
     Write-Output ('確かめた: (5) 出来事 ' + $second.Events + ' 件のうち、版の載ったもの ' + $listed + ' 件')
 
     $third = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Echo
     Assert-CWTrue (-not $third.Judged) '(6) 続けて収集すると、判定し直さない。'
-    Assert-CWEqual 'Same' ((Read-TestSite $third 'RdsMySQL')['Result']) '(6) AWS のページは、変わっていない。'
+    Assert-CWEqual 'Same' ((Read-TestStep $third 'RdsMySQL')['Result']) '(6) AWS のページは、変わっていない。'
     Write-Output '確かめた: (6) 続けての収集'
+}
+if (@('All', 'Version') -ccontains $Part) {
+    New-TestData 'real-rds-version'
+    [void](Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $receive -Echo)
+    $before = $script:testVersion
+    foreach ($version in @('8.0.44', '8.4.13', '8.4.13.R5')) {
+        $was = Get-TestTold $before
+        $now = Get-TestTold $version
+        $added = @($now.Told.Keys | Where-Object { -not $was.Products.ContainsKey($_) })
+        $result = Invoke-CWCollection -DataDirectory $data -SettingsPath (Write-TestSettings ('to-' + $version + '.json') $version) -Fetch $receive -Echo
+        $record = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
+        Assert-CWTrue ($null -ne $record['Start']) ('(7) 版を変えると、監視の開始を知らせる: ' + $version)
+        Assert-TestSame $added @((Get-CWItems $record['Start']['Items']) | ForEach-Object { [string]$_['Key'] }) ('(7) 新しい版で、初めて関係ありになったもの: ' + $version)
+        Assert-CWEqual 0 (Get-CWItems $record['Events']).Count ('(7) 版を変えただけで、出来事を作らない: ' + $version)
+        $text = 'MySQL の版を、' + $before + ' から ' + $version + ' に変えた'
+        Assert-CWTrue (([string]@($record['Messages'] | Where-Object { $_['Kind'] -ceq 'Start' })[0]['Text']).Contains($text)) ('(7) 見出しに「' + $text + '」がある。')
+        Write-Output ('確かめた: (7) ' + $text + '。知らせるもの ' + $was.Told.Count + ' 件から ' + $now.Told.Count + ' 件。監視の開始に ' + $added.Count + ' 件')
+        $before = $version
+    }
 }
 Write-Output ('合格 Test-RealRds（PowerShell ' + $PSVersionTable.PSVersion + '）: 動かした部分は ' + $Part)

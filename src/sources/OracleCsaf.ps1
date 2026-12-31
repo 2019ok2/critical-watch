@@ -1,5 +1,5 @@
-﻿# Oracle の文書（docs/design.md 7.1）: Oracle の勧告の文書（CSAF 2.0）から、MySQL の系統の
-# 製品についての記載だけを読む。
+﻿# Oracle の文書（docs/design.md 7.1）: Oracle の勧告の文書（CSAF 2.0）から、MySQL の系統の製品のうち、
+# サーバー本体と接続部品についての記載だけを読む。下で「MySQL の系統の製品」と書くのは、この2つ。
 # 取得する URL: RSS（src/sources/OracleRss.ps1）に載っている https://www.oracle.com/…csaf.json
 # 同じ CVE が複数の文書に載るので、その回に取ったすべての文書の記載を合わせる。
 # CSAF の文書の読み方（製品の一覧と状態の語）も、ここに置く。使うのが、Oracle の文書だけのため。
@@ -109,6 +109,8 @@ function Get-CWCsafVulnerabilities {
 
 # MySQL の系統を示す、product_family の名前。
 $script:CWOracleMySqlFamily = '^(Oracle )?MySQL\b'
+# 読む製品。スコアは製品ごとに違うので、対象にしない製品（MySQL Workbench など）のスコアが混じらないように、ここで選ぶ。
+$script:CWOracleMySqlItems = @('MySQL Server', 'MySQL Connectors')
 $script:CWOracleAdvisoryPattern = '^https://www\.oracle\.com/security-alerts/[A-Za-z0-9._-]+\.html$'
 
 function ConvertTo-CWOracleTime {
@@ -152,9 +154,10 @@ function ConvertFrom-CWOracleCsaf {
         foreach ($product in $products[$productId]) {
             foreach ($branch in $product.Path) {
                 if ($branch.Category -cne 'product_family' -or -not [regex]::IsMatch($branch.Name, $script:CWOracleMySqlFamily, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) { continue }
-                if (-not $mysql.ContainsKey($productId)) { $mysql[$productId] = [ordered]@{} }
                 $item = [string]$product.Name
                 foreach ($step in $product.Path) { if ($step.Category -ceq 'product_name') { $item = [string]$step.Name } }
+                if ($script:CWOracleMySqlItems -cnotcontains $item) { continue }
+                if (-not $mysql.ContainsKey($productId)) { $mysql[$productId] = [ordered]@{} }
                 if (-not $mysql[$productId].Contains([string]$product.Name)) { $mysql[$productId][[string]$product.Name] = $item }
             }
         }

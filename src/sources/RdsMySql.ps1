@@ -1,7 +1,7 @@
 ﻿# RDS の修正版（docs/design.md 7.1 の「RDS の修正版」）: AWS の RDS のユーザーガイドの、RDS for MySQL の
 # 版のページ（Markdown）から、版ごとの「直した CVE」を読む。
 # 取得する URL: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md
-# スコアと評価は無いので、判定には使わない。知らせに「RDS で直った版」を添えるためだけに使う（5.8）。
+# スコアと評価は無いので、重大か重要かの判定には使わない。設定の版と比べて、MySQL の修正版の有無（5.1）を決めるのに使う（src/MySqlVersion.ps1）。
 # src/Observations.ps1（読めない記録の形）が要る。
 
 $script:CWRdsUrl = 'https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md'

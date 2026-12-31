@@ -10,6 +10,8 @@
 # 送り直す前に待つ秒数と、1回の応答を待つ秒数（5.7）。
 $script:CWTeamsWaitSeconds = @(5, 10)
 $script:CWTeamsTimeoutSeconds = 30
+# 続けて送るときに空ける秒数。Workflows のカードの投稿は、300秒に25回まで（5.7）。
+$script:CWTeamsGapSeconds = 13
 # 失敗の文を記録する長さ（5.8 のエラーの文と同じ）。
 $script:CWTeamsErrorLength = 200
 # URL のパスと値のうち、この長さ以上のものは、番号か署名とみなす（workflows などの語は、これより短い）。
@@ -127,6 +129,7 @@ function Send-CWUnsentMessages {
     $sent = 0
     $failure = $null
     foreach ($message in $unsent.Messages) {
+        if ($sent -gt 0) { & $Context.Wait $script:CWTeamsGapSeconds }
         $result = Send-CWTeamsText -Url $Secret.Value -Text $message.Text -Wait $Context.Wait -Clock $Context.Clock
         if (-not $result.Ok) {
             $last = $result.Attempts[$result.Attempts.Length - 1]

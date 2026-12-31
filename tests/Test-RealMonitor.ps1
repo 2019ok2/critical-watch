@@ -193,15 +193,16 @@ Write-Output '合格 (6) たまった知らせ'
 Set-TestTime $day.AddDays(1) '10:00:03'
 $four = Invoke-TestCollection
 $record = Read-TestJudgement $four.JudgementId
-$last = $record['Messages'][$record['Messages'].Length - 1]
-Assert-CWEqual ('report_' + $day.AddDays(1).ToString('yyyyMMdd', $script:CWInvariant)) $last['Id'] '日付が変わった最初の収集は、最後に定期報告を送る'
+$last = @($record['Messages'] | Where-Object { [string]$_['Kind'] -ceq 'Report' })[0]
+Assert-CWEqual ('report_' + $day.AddDays(1).ToString('yyyyMMdd', $script:CWInvariant)) $last['Id'] '日付が変わった最初の収集は、定期報告を作る'
+Assert-CWEqual 'Report' $record['Messages'][$record['Messages'].Length - 1]['Kind'] '定期報告は、最後に送る'
 # 最初の収集を除いた、すべての収集の記録の数。
 $runs = (Get-TestFileCount 'runs') - 1
 Assert-CWTrue (([string]$last['Text']).Contains('収集 ' + $runs + '回')) ('定期報告の収集の回数は、記録のファイルの数（' + $runs + '）と同じ')
-# 期間の中の出来事を、判定の記録から、別に数える。
+# 期間の中の、すぐに知らせた出来事を、判定の記録から、別に数える。
 $events = 0
-foreach ($path in [IO.Directory]::GetFiles((Join-Path $data 'judgements'))) { $events += @((Read-CWJsonFile -Path $path).Value['Events']).Count }
-Assert-CWTrue (([string]$last['Text']).Contains('出来事: ' + $events + '件')) ('定期報告の出来事の件数は、判定の記録の数（' + $events + '）と同じ')
+foreach ($path in [IO.Directory]::GetFiles((Join-Path $data 'judgements'))) { $events += @((Read-CWJsonFile -Path $path).Value['Events'] | Where-Object { [string]$_['Level'] -ceq 'Critical' }).Count }
+Assert-CWTrue (([string]$last['Text']).Contains('すぐに知らせたもの: ' + $events + '件')) ('定期報告の出来事の件数は、判定の記録の数（' + $events + '）と同じ')
 Assert-CWTrue (([string]$last['Text']).Contains('通知の範囲: 重大だけ（Amazon Linux 2023）')) '定期報告に、範囲を狭めている製品が載る'
 Set-TestTime $day.AddDays(1) '10:30:03'
 $five = Invoke-TestCollection

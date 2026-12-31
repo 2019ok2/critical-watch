@@ -25,9 +25,11 @@ foreach ($target in $read.Settings.Targets) {
     $kind = '個別に入れたソフト'
     if ($target.Kind -ceq 'Product') { $kind = '基本の製品' }
     $line = $kind + ': ' + $target.Name + '（通知の範囲: ' + $script:CWSettingsLevels[$target.Level] + '）'
+    if ($target.Version) { $line += '（版: ' + $target.Version + '）' }
     if (@($target.Except).Count -gt 0) { $line += '（除く名前: ' + (@($target.Except) -join '、') + '）' }
     Write-Host $line
 }
+Write-Host ('すぐに知らせるスコアの下限: ' + $read.Settings.UrgentScore.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))
 $labels = @{ NVD = 'NVD'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
 Write-Host ('使う取得元: ' + ((Get-CWUsedSources $read.Settings | ForEach-Object { $labels[$_] }) -join '、'))
 exit 0

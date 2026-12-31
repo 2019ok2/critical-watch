@@ -2,6 +2,7 @@
 # 取得する URL: https://alas.aws.amazon.com/alas2023.html
 # 深刻度は勧告に付いていて、CVE ごとの評価ではない。そのため、勧告の記録（深刻度を持つ）と、
 # CVE の記録（Amazon Linux との関係の行だけを持つ）を作る。
+# 勧告は、修正版が出たときに公開される。どの行も、修正版の有無（Fix）は Fixed（5.1）。
 # src/Observations.ps1 が要る。
 
 $script:CWAlasUrl = 'https://alas.aws.amazon.com/alas2023.html'
@@ -78,7 +79,7 @@ function ConvertFrom-CWAlasList {
             $observation.Url = $url
             $observation.Ratings = @([ordered]@{ Rater = 'Amazon Linux'; Level = $level })
             # 除くときの名前は、勧告のパッケージの欄（7.1）。
-            $observation.Rows = @([ordered]@{ Name = $product; Item = $package; Scope = $null; Status = 'Affected' })
+            $observation.Rows = @([ordered]@{ Name = $product; Item = $package; Scope = $null; Status = 'Affected'; Fix = 'Fixed' })
             $observation.Description = $package
             if ($cves.Count -gt 0) { $observation.Description = ($package + ': ' + ($cves.ToArray() -join ', ')).TrimStart(':', ' ') }
             $records[$id] = $observation
@@ -89,7 +90,7 @@ function ConvertFrom-CWAlasList {
                     # 一覧は新しい勧告が上なので、最初に見た勧告がいちばん新しい。
                     $cveUrls[$cve] = $url
                 }
-                $cveRows[$cve].Add([ordered]@{ Name = $product; Item = $package; Scope = $id; Status = 'Affected' })
+                $cveRows[$cve].Add([ordered]@{ Name = $product; Item = $package; Scope = $id; Status = 'Affected'; Fix = 'Fixed' })
             }
         }
         catch { $unread.Add((New-CWUnread $key $_.Exception.Message)) }

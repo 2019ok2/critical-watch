@@ -27,10 +27,12 @@ function Read-CWLatestShown {
 }
 
 function Get-CWJudgementToasts {
-    # 判定の記録1つから、表示する知らせ。出来事と監視の開始をまとめた1つと、運用の問題の発生と復旧ごとに1つ。
+    # 判定の記録1つから、表示する知らせ。すぐに知らせる出来事と監視の開始をまとめた1つと、運用の問題の発生と復旧ごとに1つ。
     param([Parameter(Mandatory = $true)]$Record, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
     $list = [Collections.Generic.List[object]]::new()
-    $events = [object[]](Get-CWItems $Record['Events'])
+    $urgent = [Collections.Generic.List[object]]::new()
+    foreach ($event in (Get-CWItems $Record['Events'])) { if ([string]$event['Level'] -ceq 'Critical') { $urgent.Add($event) } }
+    $events = $urgent.ToArray()
     $toast = New-CWRunToast -Events $events -Start $Record['Start']
     if ($null -ne $toast) {
         $kev = 0

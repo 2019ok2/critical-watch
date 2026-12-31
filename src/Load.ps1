@@ -3,6 +3,7 @@
 $script:CWSourceFolder = $PSScriptRoot
 . (Join-Path $script:CWSourceFolder 'Store.ps1')
 . (Join-Path $script:CWSourceFolder 'Names.ps1')
+. (Join-Path $script:CWSourceFolder 'MySqlVersion.ps1')
 . (Join-Path $script:CWSourceFolder 'Settings.ps1')
 . (Join-Path $script:CWSourceFolder 'Judge.ps1')
 . (Join-Path $script:CWSourceFolder 'Messages.ps1')

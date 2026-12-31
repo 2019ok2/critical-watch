@@ -3,7 +3,8 @@
 # 取得する URL: https://security.access.redhat.com/data/meta/v1/cvemap.xml
 # 応答は、gzip で圧縮されたまま受け取り、解きながら読む。解くと約 500 MB あり、1つの文字列には
 # しないため。読むのは、監視製品（7.3 の基本の製品のうち、Red Hat を使う RHEL 8）の行がある CVE
-# だけ。RHEL 8 の行は、行の名前が「Red Hat Enterprise Linux 8」で始まる行。行の名前は、製品名
+# だけ。RHEL 8 の行は、行の名前が「Red Hat Enterprise Linux 8」で始まる行。ただし、延長サポートの行
+# （8.8 など、小さい版の番号が続くもの）は、ほかの製品の行として読まない（5.1）。行の名前は、製品名
 # （ProductName）。製品名が無いか空の行は、行の CPE を名前にする（2026-12-12 のファイルに、
 # 製品名が空の行が4つあった）。CPE を名前にした行は、CPE が RHEL 8 のものなら、RHEL 8 の行。
 # 製品名が欠けただけの RHEL 8 の行を、読み落とさないため。
@@ -12,6 +13,8 @@
 #   監視製品の行が無い                           -> 書かない
 # Red Hat が行に評価（impact）を付けていれば、行の Level に入れる。判定は、その行の製品について
 # の評価として使う（5.1）。付いていない行には、Level を作らない。
+# 影響なしでない行には、修正版の有無（Fix。Fixed、Pending、NoPlan）を入れる（7.1 の「修正版の有無と回避策」）。
+# 観測には、回避策（Mitigation）の文があれば加える。
 # 行の Item は、設定の Except と比べる名前（パッケージ名。版は入れない。7.1 の「除くときの名前」）。
 # ファイルの外側（gzip、XML、いちばん外の cvemap、CVE の項目が1つも無い）が想定と違えば、例外を
 # 投げる。途中まで読めた分は返さない。CVE の項目が想定と違えば、その CVE を読めない記録
@@ -21,7 +24,7 @@
 # src/Observations.ps1 が要る。
 
 $script:CWRedHatCveMapUrl = 'https://security.access.redhat.com/data/meta/v1/cvemap.xml'
-# RHEL 8 の行の名前の始まり。BaseOS、AppStream、延長サポートなどの区分が、後ろに続く。
+# RHEL 8 の行の名前の始まり。
 $script:CWRedHatCveMapProduct = 'Red Hat Enterprise Linux 8'
 # 製品名が無く、CPE を名前にした行が、RHEL 8 の行かを決める形。enterprise_linux:8 と、延長サポート
 # などの rhel_eus:8.8 の形。
@@ -37,6 +40,12 @@ $script:CWRedHatCveMapFixStates = @{
     'Affected' = 'Affected'; 'Will not fix' = 'Affected'; 'Fix deferred' = 'Affected'; 'Out of support scope' = 'Affected'
     'Under investigation' = 'UnderInvestigation'; 'New' = 'UnderInvestigation'; 'Not affected' = 'NotAffected'
 }
+# 直す予定なしと、サポート対象外の FixState。知らない語を含むほかの語は、修正待ちにする（5.1）。
+$script:CWRedHatCveMapNoPlan = @('Will not fix', 'Out of support scope')
+# 延長サポートの行の名前。製品名では「Red Hat Enterprise Linux 8.8 Extended Update Support」の形。CPE を
+# 名前にした行では、enterprise_linux:8 でないもの（rhel_eus:8.8 など）と、小さい版の番号が続くもの。その契約の
+# 無いサーバーには当てはまらないので、修正版も、評価も、判定に使わない（5.1）。
+$script:CWRedHatCveMapExtended = [regex]::new('^Red Hat Enterprise Linux 8\.|^cpe:/[ao]:redhat:(?!enterprise_linux:8(:|$))', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 # 関係の語そのものを言う FixState。これ以外は、行の範囲に原文を添える。
 $script:CWRedHatCveMapPlainFixStates = @('Affected', 'Under investigation', 'Not affected')
 # Red Hat の評価の語（ThreatSeverity と、行の impact）。これ以外の語は、読めない記録にする。
@@ -120,6 +129,8 @@ function ConvertTo-CWRedHatCveMapObservation {
     }
     if ($scored) { $observation.Scores = $scores.ToArray() } else { $observation.Scores = $null }
     $observation.Rows = $Rows.ToArray()
+    $mitigation = Get-CWRedHatCveMapText $Element 'Mitigation'
+    if ($null -ne $mitigation) { $observation['Mitigation'] = $mitigation }
     return $observation
 }
 
@@ -189,7 +200,7 @@ function ConvertFrom-CWRedHatCveMap {
                     }
                     $isTarget = $false
                     if (-not $targets.TryGetValue($product, [ref]$isTarget)) {
-                        $isTarget = $product.StartsWith($script:CWRedHatCveMapProduct, [StringComparison]::OrdinalIgnoreCase) -or $script:CWRedHatCveMapCpe.IsMatch($product)
+                        $isTarget = ($product.StartsWith($script:CWRedHatCveMapProduct, [StringComparison]::OrdinalIgnoreCase) -or $script:CWRedHatCveMapCpe.IsMatch($product)) -and -not $script:CWRedHatCveMapExtended.IsMatch($product)
                         $targets[$product] = $isTarget
                     }
                     # ほかの製品の行の中身は、読まない。
@@ -199,6 +210,7 @@ function ConvertFrom-CWRedHatCveMap {
                     if ($kind -ceq 'AffectedRelease') {
                         # 修正版の行: Red Hat が、その製品の修正版を出した。
                         $status = 'Affected'
+                        $fix = 'Fixed'
                         foreach ($field in @('Package', 'Advisory')) {
                             $node = $row[$field]
                             if ($null -eq $node) { continue }
@@ -217,6 +229,8 @@ function ConvertFrom-CWRedHatCveMap {
                         $status = $state
                         $known = $script:CWRedHatCveMapFixStates.ContainsKey($state)
                         if ($known) { $status = $script:CWRedHatCveMapFixStates[$state] }
+                        $fix = 'Pending'
+                        if ($script:CWRedHatCveMapNoPlan -contains $state) { $fix = 'NoPlan' }
                         $node = $row['PackageName']
                         if ($null -ne $node) {
                             $text = $node.get_InnerText().Trim()
@@ -239,6 +253,7 @@ function ConvertFrom-CWRedHatCveMap {
                     if (-not $seen.Add($product + '|' + [string]$scope + '|' + $status)) { continue }
                     $entry = [ordered]@{ Name = $product; Item = $item; Scope = $scope; Status = $status }
                     if ($null -ne $level) { $entry.Level = $level }
+                    if ($status -cne 'NotAffected') { $entry.Fix = $fix }
                     $rows.Add($entry)
                     if ($status -cne 'NotAffected') { $concerned = $true }
                 }

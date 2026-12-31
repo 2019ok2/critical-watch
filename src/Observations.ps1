@@ -11,7 +11,8 @@
 # 行は @{ Name; Item; Scope; Status }。Name は取得元が書いた製品名、Item は設定の Except と
 # 比べる名前（パッケージ名など。7.1 の「除くときの名前」）、Scope は版やパッケージの範囲、Status は
 # Affected、UnderInvestigation、NotAffected か、取得元が書いた知らない語。Red Hat の行は、行に
-# 付いた評価を Level に持つことがある。
+# 付いた評価を Level に持つことがある。Red Hat と ALAS の行は、修正版の有無を Fix（Fixed、Pending、NoPlan）に
+# 持つ。無ければ、不明（5.1）。Red Hat の観測は、回避策の文を Mitigation に持つことがある。
 # src/Store.ps1（JSON）が要る。
 
 $script:CWObservationInvariant = [Globalization.CultureInfo]::InvariantCulture

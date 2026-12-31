@@ -1,0 +1,326 @@
+﻿# 実際の取得元でのテスト（Test-RealLevel.ps1、Test-RealFix.ps1）が共通に使う、テストの側の数え方。
+# docs/design.md 5.1 の決まりを、収集と判定のコードを使わずに書いたもの。同じコードで2回数えても、
+# 確かめにならないため。RHEL 8 は Red Hat のファイルの、Amazon Linux 2023 は ALAS の、KEV は CISA の、
+# RDS は AWS のページの応答そのものから数える。MySQL の重さだけは、調査の記録から数える（Oracle の
+# 応答の読み取りは、tests\Test-RealOracle.ps1 が確かめる）。
+# 製品ごとの結果は、キー -> @{ Level = Critical、Important、None; Fix = Fixed、Pending、NoPlan、Unknown;
+# Packages = 修正版の出ているパッケージの名前 -> 勧告の ID（RDS では版）の一覧 }。RHEL 8 には、Rest = 修正版の無い
+# パッケージの名前 -> Pending か NoPlan も付ける。
+# MySQL の版は、このファイルの testVersion（暫定の版。13章の 2026-12-31 の行）で数える。
+
+$script:testVersion = '8.4.13'
+# すぐに知らせるスコアの下限（設定の UrgentScore）。
+$script:testUrgent = 9.0
+$script:ranks = @{ Low = 1; Moderate = 2; Medium = 2; High = 3; Important = 3; Critical = 4 }
+
+function Get-TestLevel([int]$Rank, [double]$Top) {
+    # 5.1 の決まり。Rank は評価の段（付いていなければ 0）、Top はいちばん高いスコア（無ければ 0）。
+    if ($Top -ge $script:testUrgent -or $Rank -eq 4) { return 'Critical' }
+    if ($Rank -eq 3 -or $Top -ge 7) { return 'Important' }
+    return 'None'
+}
+
+function Get-TestTop($Scores) {
+    # いちばん高いスコア。Scores は @{ Version; Score } の一覧。CVSS 2.0 は、ほかの方式が無いときだけ使う。無ければ 0。
+    $top = @{ Old = 0.0; New = -1.0 }
+    foreach ($entry in $Scores) {
+        $kind = 'New'
+        if (([string]$entry['Version'])[0] -eq '2') { $kind = 'Old' }
+        $top[$kind] = [Math]::Max($top[$kind], [double]$entry['Score'])
+    }
+    if ($top['New'] -ge 0) { return $top['New'] }
+    return $top['Old']
+}
+
+function Read-TestRedHat([byte[]]$Bytes) {
+    # Red Hat のファイルを、文字のまま CVE ごとに切り、正規表現で読む。収集は、XML として読む。
+    # 返すもの: RHEL 8 に影響なしでない行のある CVE の、製品ごとの結果。延長サポートの行（8.8 など）は、数えない（5.1）。
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $options = [Text.RegularExpressions.RegexOptions]'Singleline, CultureInvariant'
+    $named = [regex]::new('<(AffectedRelease|PackageState)\b([^>]*)>\s*<ProductName>\s*Red Hat Enterprise Linux 8([^<]*)</ProductName>(.*?)</\1>', $options)
+    $nameless = [regex]::new('<(AffectedRelease|PackageState)\b([^>]*cpe="cpe:/[ao]:redhat:(?:enterprise_linux|rhel_[a-z0-9_]+):8[.:"][^>]*)>\s*(?:<ProductName\s*/>|<ProductName>\s*</ProductName>)()(.*?)</\1>', $options)
+    $score = [regex]::new('<CVSS([34]?)BaseScore>\s*([0-9.]+)\s*<', $options)
+    $severity = [regex]::new('<ThreatSeverity>\s*([A-Za-z]+)\s*<', $options)
+    $gzip = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new($Bytes, $false), [IO.Compression.CompressionMode]::Decompress)
+    $reader = [IO.StreamReader]::new($gzip, [Text.Encoding]::UTF8)
+    try {
+        $buffer = [char[]]::new(8388608)
+        $rest = ''
+        while (($read = $reader.ReadBlock($buffer, 0, $buffer.Length)) -gt 0) {
+            $text = $rest + [string]::new($buffer, 0, $read)
+            $from = 0
+            while ($true) {
+                $end = $text.IndexOf('</Vulnerability>', $from, [StringComparison]::Ordinal)
+                if ($end -lt 0) { break }
+                $length = $end - $from
+                $rhel = $text.IndexOf('Red Hat Enterprise Linux 8', $from, $length, [StringComparison]::Ordinal) -ge 0
+                if ($rhel -or $text.IndexOf('<ProductName></ProductName>', $from, $length, [StringComparison]::Ordinal) -ge 0 -or $text.IndexOf('<ProductName/>', $from, $length, [StringComparison]::Ordinal) -ge 0) {
+                    $block = $text.Substring($from, $length)
+                    $general = 0
+                    $word = $severity.Match($block)
+                    if ($word.Success) { $general = $script:ranks[$word.Groups[1].Value] }
+                    $rank = 0
+                    $rows = 0
+                    $noPlan = 0
+                    $packages = [ordered]@{}
+                    $rest8 = [ordered]@{}
+                    foreach ($pattern in @($named, $nameless)) {
+                        foreach ($row in $pattern.Matches($block)) {
+                            if ($row.Groups[3].Value -cmatch '^\.[0-9]' -or ($pattern -eq $nameless -and $row.Groups[2].Value -cmatch 'redhat:rhel_|enterprise_linux:8\.[0-9]')) { continue }
+                            $inner = $row.Groups[4].Value
+                            if ($row.Groups[1].Value -ceq 'PackageState') {
+                                if ($inner -cmatch '<FixState>\s*Not affected\s*</FixState>') { continue }
+                                $state = 'Pending'
+                                if ($inner -cmatch '<FixState>\s*(Will not fix|Out of support scope)\s*</FixState>') { $noPlan++; $state = 'NoPlan' }
+                                $name = [regex]::Replace([regex]::Match($inner, '<PackageName\b[^>]*>\s*([^<\s]+)\s*</PackageName>').Groups[1].Value, '^([^:/]+:[^:/]+)/.*$', '$1')
+                                if (-not $rest8.Contains($name) -or $state -ceq 'Pending') { $rest8[$name] = $state }
+                            }
+                            else {
+                                $package = [regex]::Match($inner, '<Package\b[^>]*>\s*([^<\s]+)\s*</Package>').Groups[1].Value
+                                # 書き方が変わって読めなくなったら、比べずに合格にしない。
+                                if (-not $package) { throw ('Red Hat のファイルの、修正版の行のパッケージを、テストが読めない: ' + $inner) }
+                                $name = $package
+                                if ($package -cmatch '^(.+)-[0-9]+:[^:]+$') { $name = $Matches[1] } elseif ($package -cmatch '^([^:]+:[^-]+)-') { $name = $Matches[1] }
+                                $advisory = [regex]::Match($inner, '<Advisory\b[^>]*>\s*([^<\s]+)\s*</Advisory>').Groups[1].Value
+                                if (-not $advisory) { $advisory = $package }
+                                if (-not $packages.Contains($name)) { $packages[$name] = @() }
+                                if ($packages[$name] -cnotcontains $advisory) { $packages[$name] += $advisory }
+                            }
+                            $rows++
+                            $own = $general
+                            if ($row.Groups[2].Value -cmatch '\bimpact="([a-z]+)"') { $own = $script:ranks[$Matches[1]] }
+                            if ($own -gt $rank) { $rank = $own }
+                        }
+                    }
+                    if ($rows -gt 0) {
+                        $top = Get-TestTop @(foreach ($value in $score.Matches($block)) { @{ Version = $(if ($value.Groups[1].Value) { $value.Groups[1].Value } else { '2' }); Score = [double]::Parse($value.Groups[2].Value, [Globalization.CultureInfo]::InvariantCulture) } })
+                        foreach ($name in $packages.Keys) { $rest8.Remove($name) }
+                        $fix = 'Pending'
+                        if ($packages.Count -gt 0) { $fix = 'Fixed' } elseif ($noPlan -eq $rows) { $fix = 'NoPlan' }
+                        $found[[regex]::Match($block, '<Vulnerability name="([^"]+)"').Groups[1].Value] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = $packages; Rest = $rest8; Top = $top; Rank = $rank; OldOnly = ($score.Matches($block).Count -gt 0 -and $block -cnotmatch '<CVSS[34]BaseScore>') }
+                    }
+                }
+                $from = $end + 16
+            }
+            $rest = $text.Substring($from)
+        }
+    }
+    finally { $reader.Dispose() }
+    return $found
+}
+
+function Read-TestAlas([string]$Text) {
+    # ALAS の一覧の、勧告の行ごとに、深刻度、パッケージ、CVE を読む。勧告は深刻度で、CVE は関係だけで
+    # 決める。どちらも、勧告があるので「更新できる」。CVE の Packages は、パッケージ -> 勧告の ID の一覧。
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($row in [regex]::Split($Text, "<tr id='")) {
+        if ($row -cnotmatch "^(ALAS2023[A-Z0-9]*-\d{4}-\d+)'") { continue }
+        $id = $Matches[1]
+        $cells = [regex]::Matches($row, '<td[^>]*>\s*(.*?)\s*</td>', [Text.RegularExpressions.RegexOptions]::Singleline)
+        $package = [regex]::Replace($cells[4].Groups[1].Value, '<[^>]+>', '').Trim()
+        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$cells[3].Groups[1].Value] 0); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) } }
+        foreach ($cve in [regex]::Matches($row, 'CVE-\d{4}-\d{4,}')) {
+            if (-not $found.ContainsKey($cve.Value)) { $found[$cve.Value] = @{ Level = 'None'; Fix = 'Fixed'; Packages = [ordered]@{} } }
+            $own = $found[$cve.Value].Packages
+            if (-not $own.Contains($package)) { $own[$package] = @() }
+            if ($own[$package] -cnotcontains $id) { $own[$package] += $id }
+        }
+    }
+    return $found
+}
+
+function Read-TestKev([string]$Text) {
+    $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($item in ($Text | ConvertFrom-Json).vulnerabilities) { [void]$keys.Add([string]$item.cveID) }
+    return , $keys
+}
+
+function Read-TestSite([string]$Folder, [string]$Source) {
+    # 取得元の、観測のある、いちばん新しい調査の記録。
+    $paths = @([IO.Directory]::GetFiles((Join-Path $Folder ('sites\' + $Source)), '*.json'))
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    for ($i = $paths.Count - 1; $i -ge 0; $i--) {
+        $record = (Read-CWJsonFile -Path $paths[$i]).Value
+        if (Test-CWKey $record 'Records') { return $record }
+    }
+    throw ('調査の記録が無い: ' + $Source)
+}
+
+function Read-TestRdsPage([string]$Text) {
+    # AWS のページの、CVE -> 直った版の一覧。版は、目印の名前から取る。延長サポートの節の目印には、
+    # extended-support-releases-version- があり、数えない（5.1）。
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($part in ($Text -split '(?=<a name=")')) {
+        if ($part -cnotmatch '^<a name="[^"]*Supported\.Minor\.([0-9][0-9A-Za-z.]*)"') { continue }
+        $version = $Matches[1]
+        foreach ($hit in [regex]::Matches($part, 'detail/(CVE-[0-9]+-[0-9]+)\)')) {
+            if (-not $found.ContainsKey($hit.Groups[1].Value)) { $found[$hit.Groups[1].Value] = @() }
+            $found[$hit.Groups[1].Value] += $version
+        }
+    }
+    return , $found
+}
+
+function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script:testVersion) {
+    # MySQL の、製品ごとの結果（7.1 の「MySQL の版の比べ方」）。Fixed は、Read-TestRdsPage の結果。
+    # Version は、ふつうの版か、R の付く版。
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $base = [version]($Version -replace '\.R\d+$', '')
+    $patch = 0
+    if ($Version -cmatch '\.R(\d+)$') { $patch = [int]$Matches[1] }
+    $series = [string]$base.Major + '.' + $base.Minor + '.'
+    foreach ($key in $Record['Records'].Keys) {
+        $entry = $Record['Records'][$key]
+        $server = $false
+        $connector = $false
+        $ranges = @($entry['Rows'] | Where-Object { $_['Item'] -ceq 'MySQL Server' } | ForEach-Object { @{ Text = ([string]$_['Name'] -csplit ' Version ')[-1]; Status = [string]$_['Status'] } })
+        $own = @($ranges | Where-Object { ($_.Text + '.').StartsWith($series) }).Count -gt 0
+        foreach ($range in $ranges) {
+            if ($range.Status -ceq 'NotAffected') { continue }
+            if ($range.Text -cmatch '^([\d.]+)-([\d.]+)$') { $in = $base -ge [version]$Matches[1] -and $base -le [version]$Matches[2] }
+            elseif ($range.Text -cmatch '^([\d.]+) and prior$') { $in = $base -le [version]$Matches[1] -and (-not $own -or $range.Text.StartsWith($series)) }
+            elseif ($range.Text -cmatch '^[\d.]+$') { $in = ([string]$base + '.').StartsWith($range.Text + '.') }
+            else { throw ('MySQL の範囲の書き方を、テストが知らない: ' + $range.Text) }
+            if ($in) { $server = $true }
+        }
+        foreach ($row in $entry['Rows']) { if ($row['Item'] -ceq 'MySQL Connectors' -and $row['Status'] -cne 'NotAffected') { $connector = $true } }
+        $packages = [ordered]@{}
+        if ($null -ne $Fixed -and $Fixed.ContainsKey([string]$key)) {
+            foreach ($fix in $Fixed[[string]$key]) {
+                $other = [version]($fix -replace '\.R\d+$', '')
+                $number = 0
+                if ($fix -cmatch '\.R(\d+)$') { $number = [int]$Matches[1] }
+                if ($other -eq $base -and $number -le $patch) { $server = $false }
+                elseif ($fix.StartsWith($series) -and $other -ge $base) { $packages['MySQL Server'] = @($packages['MySQL Server'] | Where-Object { $_ }) + $fix }
+            }
+        }
+        if (-not $server) { $packages.Clear() }
+        if (-not $server -and -not $connector) { continue }
+        $top = Get-TestTop $entry['Scores']
+        $fix = 'Unknown'
+        if ($packages.Count -gt 0) { $fix = 'Fixed' }
+        $found[[string]$key] = @{ Level = (Get-TestLevel 0 $top); Fix = $fix; Packages = $packages; Server = $server }
+    }
+    return , $found
+}
+
+function New-TestProduct([string]$Name) {
+    # 設定に書く、基本の製品の1つ。
+    $entry = [ordered]@{ Name = $Name }
+    if ($Name -ceq 'MySQL') { $entry['Version'] = $script:testVersion }
+    return $entry
+}
+
+function Read-TestRecords($Record) {
+    # 調査の記録から数えた、影響なしでない行のある記録の、製品ごとの結果。修正版の有無は、行の Fix から
+    # 決める。
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($key in $Record['Records'].Keys) {
+        $entry = $Record['Records'][$key]
+        $general = 0
+        foreach ($rating in $entry['Ratings']) { $general = [Math]::Max($general, $script:ranks[[string]$rating['Level']]) }
+        $rank = 0
+        $words = [Collections.Generic.List[string]]::new()
+        foreach ($row in $entry['Rows']) {
+            if ($row['Status'] -ceq 'NotAffected') { continue }
+            $words.Add([string]$row['Fix'])
+            $own = $general
+            if ($row.ContainsKey('Level') -and $row['Level']) { $own = $script:ranks[[string]$row['Level']] }
+            $rank = [Math]::Max($rank, $own)
+        }
+        if ($words.Count -eq 0) { continue }
+        $top = Get-TestTop $entry['Scores']
+        $fix = 'NoPlan'
+        foreach ($word in @('Pending', 'Fixed')) { if ($words -ccontains $word) { $fix = $word } }
+        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{} }
+    }
+    return $found
+}
+
+function Get-TestExpected {
+    # 5.1 の届け方。Products は、製品 -> 製品ごとの結果。Wide は、範囲が「重要まで」の製品の名前。
+    # 返すもの: 知らせる記録 -> Kev、Critical、Important のどれか。Important は、定期報告に載るもの。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Products, [Parameter(Mandatory = $true)]$Kev, [AllowEmptyCollection()][string[]]$Wide = @())
+    $told = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    foreach ($name in $Products.Keys) {
+        foreach ($key in $Products[$name].Keys) {
+            $entry = $Products[$name][$key]
+            if ($Kev.Contains($key)) { $told[$key] = 'Kev' }
+            elseif ($entry.Level -ceq 'Critical') { $told[$key] = 'Critical' }
+            elseif ($entry.Level -ceq 'Important' -and $Wide -ccontains $name -and -not $told.ContainsKey($key)) { $told[$key] = 'Important' }
+        }
+    }
+    return $told
+}
+
+function Test-TestProblem($Entry, $Kev, [string]$Key, [bool]$Wide) {
+    return ($Kev.Contains($Key) -or $Entry.Level -ceq 'Critical' -or ($Wide -and $Entry.Level -ceq 'Important'))
+}
+
+function Read-TestLines($Messages) {
+    # メッセージ（分かれていれば、そのすべて）の、本文の行。
+    $lines = [Collections.Generic.List[string]]::new()
+    foreach ($message in $Messages) { foreach ($block in (ConvertFrom-CWJson -Text ([string]$message['Text']))['attachments'][0]['content']['body']) { if ($block.ContainsKey('inlines')) { $lines.Add([string]$block['inlines'][0]['text']) } } }
+    return , $lines.ToArray()
+}
+
+function Read-TestPackages([string[]]$Lines) {
+    # パッケージごとの行。返すもの: 「製品|パッケージ|更新できるか|CVE か勧告」の一覧。行に書いた件数が、並んだ数と同じことも確かめる。
+    $found = [Collections.Generic.List[string]]::new()
+    $counts = [ordered]@{}
+    foreach ($line in $Lines) {
+        if ($line -cnotmatch '^(.+)（(RHEL 8|Amazon Linux 2023|MySQL)）  (更新できる|修正待ち|予定なし|修正版の有無は不明)(?:・(\d+)件|（続き）)(.*)$') { continue }
+        $head = $Matches[2] + '|' + $Matches[1] + '|' + $Matches[3]
+        $product = $Matches[2]
+        $packages = $Matches[1].Split([char]'、')
+        $fix = $Matches[3]
+        $wanted = $Matches[4]
+        $keys = [regex]::Matches($Matches[5], '(?:CVE-\d{4}-\d{4,}|ALAS2023[A-Z0-9]*-\d{4}-\d+)')
+        if ($wanted) { $counts[$head] = @([int]$wanted, 0) }
+        $counts[$head][1] += $keys.Count
+        foreach ($package in $packages) { foreach ($key in $keys) { $found.Add($product + '|' + $package + '|' + $fix + '|' + $key.Value) } }
+    }
+    foreach ($head in $counts.Keys) { Assert-CWEqual $counts[$head][0] $counts[$head][1] ('行の件数と、並んだ数が同じ: ' + $head) }
+    return , $found.ToArray()
+}
+
+function Get-TestPackages([Collections.IDictionary]$Products, [string]$Name, [string[]]$Keys) {
+    # 数えた結果からの、「製品|パッケージ|更新できるか|CVE か勧告」の一覧（RHEL 8 と Amazon Linux 2023）。
+    $labels = @{ Pending = '修正待ち'; NoPlan = '予定なし' }
+    $found = [Collections.Generic.List[string]]::new()
+    foreach ($key in $Keys) {
+        if (-not $Products[$Name].ContainsKey($key)) { continue }
+        $entry = $Products[$Name][$key]
+        foreach ($package in $entry.Packages.Keys) { $found.Add($Name + '|' + $package + '|更新できる|' + $key) }
+        if ($entry.ContainsKey('Rest')) { foreach ($package in $entry.Rest.Keys) { $found.Add($Name + '|' + $package + '|' + $labels[$entry.Rest[$package]] + '|' + $key) } }
+    }
+    return , $found.ToArray()
+}
+
+function Read-TestReportKeys([string[]]$Lines) {
+    # 定期報告の、重要なもの。@{ New = 新しく増えた件数; Standing = 今も当たる件数; Keys = 本文に載った記録（1回ずつ） }。
+    $result = @{ New = -1; Standing = -1; Keys = @() }
+    $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in $Lines) {
+        if ($line -cmatch '^新しく増えた重要なもの: (\d+)件.*合わせて (\d+)件$') { $result.New = [int]$Matches[1]; $result.Standing = [int]$Matches[2] }
+        elseif ($line -cmatch '^((?:CVE|ALAS)[A-Z0-9-]+)  ') { Assert-CWTrue $keys.Add($Matches[1]) ('同じものを、2回載せない: ' + $Matches[1]) }
+    }
+    foreach ($entry in (Read-TestPackages $Lines)) { [void]$keys.Add($entry.Split('|')[3]) }
+    $result.Keys = [string[]]@($keys)
+    return $result
+}
+
+function Assert-TestSame([string[]]$Expected, [string[]]$Actual, [string]$Message) {
+    $left = [Collections.Generic.HashSet[string]]::new([string[]]@($Expected), [StringComparer]::Ordinal)
+    $right = [Collections.Generic.HashSet[string]]::new([string[]]@($Actual), [StringComparer]::Ordinal)
+    $missing = @($left | Where-Object { -not $right.Contains($_) })
+    $extra = @($right | Where-Object { -not $left.Contains($_) })
+    Assert-CWTrue ($missing.Count -eq 0 -and $extra.Count -eq 0) ($Message + ' 足りないもの ' + $missing.Count + ' 件: ' + (($missing | Select-Object -First 10) -join '、') + '。余分なもの ' + $extra.Count + ' 件: ' + (($extra | Select-Object -First 10) -join '、'))
+}
+
+function Get-TestCountText($Told, [string[]]$Keys) {
+    # 「40件（KEV 12件、重大 8件、重要 20件）」。
+    $count = @{ Kev = 0; Critical = 0; Important = 0 }
+    foreach ($key in $Keys) { $count[$Told[$key]]++ }
+    return ([string]$Keys.Count + '件（KEV ' + $count['Kev'] + '件、重大 ' + $count['Critical'] + '件、重要 ' + $count['Important'] + '件）')
+}

@@ -7,6 +7,7 @@ Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot 'SourceRules.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Store.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Names.ps1')
+. (Join-Path $script:CWRepositoryRoot 'src\MySqlVersion.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Settings.ps1')
 
 $sample = @'
@@ -14,7 +15,7 @@ $sample = @'
   "Products": [
     { "Name": "RHEL 8", "Except": ["webkit2gtk3", "firefox", "thunderbird"] },
     { "Name": "Amazon Linux 2023" },
-    { "Name": "MySQL", "Except": ["MySQL Cluster", "MySQL Workbench"] }
+    { "Name": "MySQL", "Version": "8.4.13" }
   ],
   "Software": [
     { "Name": "nginx", "Except": ["nginx-ui"] },
@@ -53,9 +54,12 @@ Assert-CWEqual 'nginx|Zabbix' (@($settings.Software | ForEach-Object { $_.Name }
 Assert-CWEqual 'RHEL 8|Amazon Linux 2023|MySQL|nginx|Zabbix' (@($settings.Targets | ForEach-Object { $_.Name }) -join '|') '監視製品は、その両方。'
 Assert-CWEqual 'Product|Product|Product|Software|Software' (@($settings.Targets | ForEach-Object { $_.Kind }) -join '|') '監視製品の種類。'
 Assert-CWEqual 'webkit2gtk3|firefox|thunderbird' ($settings.Products[0].Except -join '|') '除く名前は、書かれたまま持つ。'
-Assert-CWEqual 'mysql cluster|mysql workbench' ($settings.Products[2].ExceptKeys -join '|') '除く名前の、そろえた形。'
 Assert-CWEqual 0 $settings.Products[1].Except.Length 'Except は省ける。'
 Assert-CWEqual 'nginx ui' ($settings.Software[0].ExceptKeys -join '|') 'ソフトの除く名前。'
+Assert-CWTrue ($settings.UrgentScore -is [decimal] -and $settings.UrgentScore -eq 9) 'すぐに知らせるスコアの下限を省くと、9.0。'
+foreach ($good in @('0', '7.5', '10')) { Assert-CWEqual $good (Read-Text $sample.Replace('  "ScoreChange"', '  "UrgentScore": ' + $good + ', "ScoreChange"')).Settings.UrgentScore.ToString([Globalization.CultureInfo]::InvariantCulture) '書いた下限を使う。' }
+foreach ($bad in @('-0.1', '10.1', '8.95')) { Assert-Refused $sample.Replace('  "ScoreChange"', '  "UrgentScore": ' + $bad + ', "ScoreChange"') @('UrgentScore', '0 から 10 までの 0.1 刻み') ('下限が ' + $bad) }
+Assert-Refused $sample.Replace('  "ScoreChange"', '  "UrgentScore": "9.0", "ScoreChange"') @('UrgentScore', '数ではありません') '文字列の下限'
 Assert-CWTrue ($settings.ScoreChange.Notify -is [bool] -and $settings.ScoreChange.Notify) 'スコアの変化を通知する。'
 Assert-CWEqual 'Both' $settings.ScoreChange.Direction '上がる変化も下がる変化も通知する。'
 Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $settings.ScoreChange.MinimumDifference -eq 0.1) '差の下限は、ちょうど 0.1。'
@@ -90,6 +94,14 @@ foreach ($name in @('RHEL-8', 'rhel 8', ' RHEL  8 ')) {
 }
 Assert-Refused $sample.Replace('"RHEL 8"', '"RHEL8"') @('Products[0].Name', 'RHEL8', 'RHEL 8、Amazon Linux 2023、MySQL') '空白の無い RHEL8'
 Assert-Refused $sample.Replace('"RHEL 8"', '"RHEL 9"') @('Products[0].Name', 'RHEL 9') '基本の製品に無い RHEL 9'
+
+# MySQL の版（7.3）: 必ず書く。ほかの製品には書けない。
+Assert-CWEqual '||8.4.13||' (@($settings.Targets | ForEach-Object { $_.Version }) -join '|') '版を持つのは、MySQL だけ。'
+Assert-Refused $sample.Replace(', "Version": "8.4.13"', '') @('Products[2]', 'Version', '8.4.13') 'MySQL に版が無い'
+foreach ($bad in @('"8.4"', '"8.4.x"', '"8.4.13.5"', '8.4', '""', 'null')) { Assert-Refused $sample.Replace('"8.4.13"', $bad) @('Products[2].Version', '版の形ではありません') ('版の書き間違い: ' + $bad) }
+Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Version": "8.4.13" }') @('Products[1]', 'Version', 'MySQL だけ') 'ほかの製品に版を書いた'
+foreach ($good in @('8.4.13.R5', '8.0.46-RDS.20261202')) { Assert-CWEqual $good (Read-Text $sample.Replace('"8.4.13"', '"' + $good + '"')).Settings.Products[2].Version ('版の形: ' + $good) }
+Assert-CWTrue ((Get-CWSettingsText $settings) -cne (Get-CWSettingsText (Read-Text $sample.Replace('8.4.13', '8.4.14')).Settings)) '版が違えば、違う設定（次の収集で判定し直す）。'
 
 # 4. 同じ設定は、同じ文になる。判定の記録に残した中身は、読み直せる。
 $text = Get-CWSettingsText $settings

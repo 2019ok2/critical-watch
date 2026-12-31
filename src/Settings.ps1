@@ -1,28 +1,30 @@
 ﻿# 設定（docs/design.md 7.3）: 何を監視し、どう通知するか。1つのファイル（config\settings.json）に、
 # 人が書く。このシステムは、読むだけで、書かない。
-# 人が書くのは、名前と、通知の範囲（Level）だけ。使う取得元と、製品名への当て方は、プログラムが持つ
+# 人が書くのは、名前、通知の範囲（Level）、MySQL の版（Version）、すぐに知らせるスコアの下限（UrgentScore）と、スコアの変化の通知だけ。使う取得元と、製品名への当て方は、プログラムが持つ
 # （下の表と、src/Names.ps1）。
 # ファイルは、全体が通ったときだけ使う。1か所でも通らなければ、そのファイルは使わない。
 # 通る項目だけを使うことも、既定の値に切り替えることもしない。通らなかったときは、場所と理由を
 # 返す。前に通った設定で続けるかどうかは、呼び出し側（収集）が決める（8章）。
 # JSON は、この部品が自分で読む。2つの PowerShell は、書き間違い（同じ項目が2回ある、余分な
 # 「,」、コメントなど）の受け方が違い、黙って通すものがあるため。場所は、行の番号で示す。
-# src/Store.ps1（ファイルの読み取り）と src/Names.ps1 が要る。
+# src/Store.ps1（ファイルの読み取り）、src/Names.ps1、src/MySqlVersion.ps1（版の形）が要る。
 
 $script:CWSettingsPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\settings.json'
-# 基本の製品（7.3 の表）: 設定に書ける名前と、その製品の行を持つ取得元。
+# 基本の製品（7.3 の表）: 設定に書ける名前と、その製品の行を持つ取得元。NeedsVersion: 版を必ず書く製品。
 $script:CWBasicProducts = @(
     [ordered]@{ Name = 'RHEL 8'; Source = 'RedHat' }
     [ordered]@{ Name = 'Amazon Linux 2023'; Source = 'AmazonLinux2023' }
-    [ordered]@{ Name = 'MySQL'; Source = 'OracleMySQL' }
+    [ordered]@{ Name = 'MySQL'; Source = 'OracleMySQL'; NeedsVersion = $true }
 )
 # 判定が使う取得元を、調査を行う順に並べたもの（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトがあるときだけ。
 $script:CWSourceOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RedHat')
-# 上の順に、判定に使わない取得元（RDS の修正版）を加えたもの。調査だけが使う。Oracle の MySQL を使うときに使う。
+# 上の順に、重大か重要かの判定に使わない取得元（RDS の修正版。修正版の有無だけに使う）を加えたもの。調査だけが使う。Oracle の MySQL を使うときに使う。
 $script:CWInvestigationOrder = @('NVD', 'CISAKEV', 'AmazonLinux2023', 'OracleMySQL', 'RdsMySQL', 'RedHat')
 # 通知の範囲（5.1）: Critical は、重大と悪用の確認だけ。Important は、それに加えて、重要も。省いたときは、
 # 知らせが多いほうにする（7.3）。
 $script:CWSettingsLevels = [ordered]@{ Critical = '重大だけ'; Important = '重要まで' }
+# すぐに知らせるスコアの下限を、省いたときの値（5.1）。
+$script:CWDefaultUrgentScore = [decimal]9.0
 $script:CWSettingsInvariant = [Globalization.CultureInfo]::InvariantCulture
 $script:CWSettingsNumber = [regex]::new('\G-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 
@@ -231,22 +233,47 @@ function ConvertTo-CWSettingsLevel {
     return $level
 }
 
+function ConvertTo-CWSettingsStep {
+    # From から To までの、0.1 刻みの数。読み方によって、数の型が違う。decimal にすれば 0.1 がずれない。
+    param([AllowNull()]$Value, [Parameter(Mandatory = $true)][decimal]$From, [Parameter(Mandatory = $true)][decimal]$To, [Parameter(Mandatory = $true)][string]$Where)
+    if (-not ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal])) { throw ($Where + ' が、数ではありません。') }
+    $number = [decimal]$Value
+    if ($number -lt $From -or $number -gt $To -or $number * 10 -ne [decimal]::Truncate($number * 10)) { throw ($Where + ' が、' + $From.ToString($script:CWSettingsInvariant) + ' から ' + $To.ToString($script:CWSettingsInvariant) + ' までの 0.1 刻みの数ではありません。') }
+    return $number
+}
+
+function ConvertTo-CWSettingsVersion {
+    # 使っている版。Basic は、上の表の製品。版を書かない製品では $null。
+    param([Parameter(Mandatory = $true)][Collections.IDictionary]$Item, [Parameter(Mandatory = $true)]$Basic, [Parameter(Mandatory = $true)][string]$Where)
+    $written = @($Item.Keys) -ccontains 'Version'
+    if (-not $Basic['NeedsVersion']) {
+        if ($written) { throw ($Where + ' に、Version は書けません（書けるのは MySQL だけ）。') }
+        return $null
+    }
+    if (-not $written) { throw ($Where + ' に、項目がありません: Version（使っている RDS for MySQL の版。例: "8.4.13"）') }
+    $version = $Item['Version']
+    if ($version -isnot [string] -or $null -eq (ConvertTo-CWMySqlVersion $version)) { throw ($Where + '.Version が、版の形ではありません: ' + [string]$version + '（"8.4.13"、"8.4.13.R5"、"8.0.46-RDS.20261202" のように書く）') }
+    return $version
+}
+
 function ConvertTo-CWSettings {
     # 読んだ設定（ConvertFrom-CWSettingsJson の結果か、判定の記録に残した設定の中身）を確かめ、
     # 使う形にして返す。最初に見つけた問題で、項目の場所と理由を示して例外を投げる。
     # 返すもの: Products（基本の製品）、Software（個別に入れたソフト）、Targets（その両方。監視
-    # 製品）、ScoreChange。監視製品は @{ Name; Key = そろえた名前; Kind = Product か Software;
-    # Source = 基本の製品の取得元; Level = 通知の範囲; Except = 書かれた除く名前; ExceptKeys = そろえた
+    # 製品）、UrgentScore（すぐに知らせるスコアの下限）、ScoreChange。監視製品は @{ Name; Key = そろえた名前; Kind = Product か Software;
+    # Source = 基本の製品の取得元; Version = 使っている版（MySQL だけ。ほかは $null）; Level = 通知の範囲; Except = 書かれた除く名前; ExceptKeys = そろえた
     # 除く名前 }。
     param([AllowNull()]$Value)
-    Assert-CWSettingsObject $Value @('Products', 'Software', 'ScoreChange') -Where '設定'
+    Assert-CWSettingsObject $Value @('Products', 'Software', 'ScoreChange') -Optional @('UrgentScore') -Where '設定'
+    $urgent = $script:CWDefaultUrgentScore
+    if (@($Value.Keys) -ccontains 'UrgentScore') { $urgent = ConvertTo-CWSettingsStep $Value['UrgentScore'] 0 10 'UrgentScore' }
     $taken = [Collections.Generic.List[string]]::new()
     $products = [Collections.Generic.List[object]]::new()
     $allowed = ($script:CWBasicProducts | ForEach-Object { $_.Name }) -join '、'
     $list = ConvertTo-CWSettingsList $Value['Products'] 'Products'
     for ($i = 0; $i -lt $list.Length; $i++) {
         $where = 'Products[' + $i + ']'
-        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except') -Where $where
+        Assert-CWSettingsObject $list[$i] @('Name') -Optional @('Level', 'Except', 'Version') -Where $where
         $name = ConvertTo-CWSettingsName $list[$i]['Name'] ($where + '.Name')
         $key = ConvertTo-CWNameWords $name
         $basic = $null
@@ -255,7 +282,7 @@ function ConvertTo-CWSettings {
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
+        $products.Add([pscustomobject]@{ Name = $basic.Name; Key = $key; Kind = 'Product'; Source = $basic.Source; Version = (ConvertTo-CWSettingsVersion $list[$i] $basic $where); Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
     }
     $software = [Collections.Generic.List[object]]::new()
     $list = ConvertTo-CWSettingsList $Value['Software'] 'Software'
@@ -267,23 +294,20 @@ function ConvertTo-CWSettings {
         if ($taken.Contains($key)) { throw ($where + '.Name が、重なっています: ' + $name) }
         $taken.Add($key)
         $except = ConvertTo-CWSettingsExcept $list[$i] $where
-        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
+        $software.Add([pscustomobject]@{ Name = $name; Key = $key; Kind = 'Software'; Source = $null; Version = $null; Level = (ConvertTo-CWSettingsLevel $list[$i] $where); Except = $except.Names; ExceptKeys = $except.Keys })
     }
     if ($products.Count + $software.Count -eq 0) { throw 'Products と Software が、どちらも空です。監視するものを、1つ以上書きます。' }
     $change = $Value['ScoreChange']
     Assert-CWSettingsObject $change @('Notify', 'Direction', 'MinimumDifference', 'NotifyNewScorer') -Where 'ScoreChange'
     $notify = ConvertTo-CWSettingsFlag $change['Notify'] 'ScoreChange.Notify'
     if ($change['Direction'] -isnot [string] -or @('Both', 'Up') -cnotcontains $change['Direction']) { throw 'ScoreChange.Direction が、Both か Up ではありません。' }
-    # 読み方によって、数の型が違う。decimal にすれば 0.1 がずれない。
-    $difference = $change['MinimumDifference']
-    if (-not ($difference -is [int] -or $difference -is [long] -or $difference -is [double] -or $difference -is [decimal])) { throw 'ScoreChange.MinimumDifference が、数ではありません。' }
-    $difference = [decimal]$difference
-    if ($difference -lt 0.1 -or $difference -gt 10 -or $difference * 10 -ne [decimal]::Truncate($difference * 10)) { throw 'ScoreChange.MinimumDifference が、0.1 から 10 までの 0.1 刻みの数ではありません。' }
+    $difference = ConvertTo-CWSettingsStep $change['MinimumDifference'] 0.1 10 'ScoreChange.MinimumDifference'
     $newScorer = ConvertTo-CWSettingsFlag $change['NotifyNewScorer'] 'ScoreChange.NotifyNewScorer'
     return [pscustomobject]@{
         Products    = $products.ToArray()
         Software    = $software.ToArray()
         Targets     = ($products.ToArray() + $software.ToArray())
+        UrgentScore = $urgent
         ScoreChange = [pscustomobject]@{ Notify = $notify; Direction = [string]$change['Direction']; MinimumDifference = $difference; NotifyNewScorer = $newScorer }
     }
 }
@@ -294,9 +318,14 @@ function ConvertTo-CWSettingsData {
     $data = [ordered]@{ Products = @(); Software = @() }
     foreach ($part in @('Products', 'Software')) {
         $items = [Collections.Generic.List[object]]::new()
-        foreach ($item in $Settings.$part) { $items.Add([ordered]@{ Name = $item.Name; Level = $item.Level; Except = @($item.Except) }) }
+        foreach ($item in $Settings.$part) {
+            $entry = [ordered]@{ Name = $item.Name; Level = $item.Level; Except = @($item.Except) }
+            if ($item.Version) { $entry['Version'] = $item.Version }
+            $items.Add($entry)
+        }
         $data[$part] = $items.ToArray()
     }
+    $data['UrgentScore'] = $Settings.UrgentScore
     $change = $Settings.ScoreChange
     $data['ScoreChange'] = [ordered]@{ Notify = $change.Notify; Direction = $change.Direction; MinimumDifference = $change.MinimumDifference; NotifyNewScorer = $change.NotifyNewScorer }
     return $data

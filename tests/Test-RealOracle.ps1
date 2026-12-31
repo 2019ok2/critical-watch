@@ -45,7 +45,7 @@ $fetch = {
 }
 
 function Read-TestDocument {
-    # 文書の文から、MySQL の系統の製品に記載のある CVE と、そのいちばん高いスコア（無ければ -1）を、
+    # 文書の文から、MySQL Server と MySQL Connectors に記載のある CVE と、そのいちばん高いスコア（無ければ -1）を、
     # 収集のコードを通さずに読む。文書として読めなければ $null。
     param([Parameter(Mandatory = $true)][string]$Text)
     $reader = New-Object Web.Script.Serialization.JavaScriptSerializer
@@ -54,16 +54,17 @@ function Read-TestDocument {
     $top = $null
     try { $top = $reader.DeserializeObject($Text) } catch [ArgumentException] { return $null }
     if ($top -isnot [Collections.IDictionary] -or -not $top.ContainsKey('document') -or -not $top.ContainsKey('product_tree')) { return $null }
-    # 製品の枝をたどり、MySQL の系統の枝の下にある製品の ID を集める。
+    # 製品の枝をたどり、MySQL の系統の枝の下の、2つの製品の ID を集める。
     $ids = [Collections.Generic.HashSet[string]]::new()
     $stack = [Collections.Generic.Stack[object]]::new()
-    foreach ($branch in $top['product_tree']['branches']) { $stack.Push(@($branch, $false)) }
+    foreach ($branch in $top['product_tree']['branches']) { $stack.Push(@($branch, $false, $false)) }
     while ($stack.Count -gt 0) {
         $pair = $stack.Pop()
         $branch = $pair[0]
         $inside = $pair[1] -or ($branch['category'] -eq 'product_family' -and $branch['name'] -match '^(Oracle )?MySQL')
-        if ($inside -and $branch.ContainsKey('product')) { [void]$ids.Add([string]$branch['product']['product_id']) }
-        if ($branch.ContainsKey('branches')) { foreach ($next in $branch['branches']) { $stack.Push(@($next, $inside)) } }
+        $chosen = $pair[2] -or ($inside -and $branch['category'] -eq 'product_name' -and @('MySQL Server', 'MySQL Connectors') -contains $branch['name'])
+        if ($chosen -and $branch.ContainsKey('product')) { [void]$ids.Add([string]$branch['product']['product_id']) }
+        if ($branch.ContainsKey('branches')) { foreach ($next in $branch['branches']) { $stack.Push(@($next, $inside, $chosen)) } }
     }
     $found = @{}
     if (-not $top.ContainsKey('vulnerabilities')) { return $found }
@@ -116,7 +117,7 @@ $root = New-CWTestFolder 'real-oracle'
 $data = Join-Path $root 'data'
 $settingsPath = Join-Path $root 'settings.json'
 Write-CWNewFile -Path $settingsPath -Text (ConvertTo-CWJson ([ordered]@{
-            Products = @([ordered]@{ Name = 'MySQL'; Except = @() }); Software = @()
+            Products = @([ordered]@{ Name = 'MySQL'; Version = '8.4.13'; Except = @() }); Software = @()
             ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
         }))
 Write-Output ('実際の Oracle から、収集のコードで取る（記録の場所: ' + $root + '）')
