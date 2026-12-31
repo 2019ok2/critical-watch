@@ -9,22 +9,27 @@
 #       終わり、続きの位置が進まない。
 #   (4) 取りこぼしが無い。収集が終わった後で、テストが、同じ期間を自分で取り直す。1つの応答に
 #       収まる短い期間に分けるので、取っている間に NVD が更新されても、読み飛ばさない。そこに
-#       ある CVE は、すべて、収集が受け取った応答にある。確かめるのは、収集が応答を受け取った
-#       ところまで。応答の中身の読み取りは、このテストでは確かめない。
+#       ある CVE は、すべて、収集が受け取った応答にある。
 #   (5) 収集にだけある CVE は、どれも、収集が読んだ後に更新されて、期間から出たもの。期間の
 #       終わりより後の変更分を取って、確かめる。
+#   (6) 名前に当たる CVE を、落としていない。収集は、名前の語がある記録だけを、JSON として読む。
+#       10回に1回の応答を控えておき、そのすべての記録を JSON として読んで名前を当てたものと、
+#       調査の記録が同じ。
+#   (7) 監視の開始の知らせで、同じ CVE を2回数えない。NVD の1つの CVE に、同じ製品が、大文字と小文字だけが
+#       違う2つの名前（OpenSSL と openssl）で載ることがある（5.5）。
 # 収集に渡す通信の部品は、実際の通信の部品（Invoke-CWHttpGet）を呼び、受け取った応答の CVE の ID、
-# 更新日時、総件数と、時刻を控えるだけで、応答は変えない。偽の取得元も、手で作ったデータも使わない。
-#   動かし方: tests\Test-RealNvd.ps1 -Online [-WaitMinute 10] [-Days 120] [-ClockAheadMinute 5]
+# 更新日時、総件数、時刻と、(6) で使う応答の文を控えるだけで、応答は変えない。偽の取得元も、手で
+# 作ったデータも使わない。
+#   動かし方: tests\Test-RealNvd.ps1 -Online [-WaitMinute 10] [-Days 62] [-ClockAheadMinute 5]
 # WaitMinute: 毎時その分になるまで待ってから始める。NVD は、毎時16〜20分ごろに記録をまとめて
 #             更新するので、それをまたいで取るため。
-# Days:       範囲を短くする。収集の決まり（120日）を、この回だけ変える。
+# Days:       範囲の日数。収集の決まり（2か月。62日）を、この回だけ変える。
 # ClockAheadMinute: 収集の時計だけを、この分数だけ進める。この PC の時計が進んでいるときと同じに
 #             なる。5 なら、期間の終わりが「今」になり、更新されたばかりの記録が後から加わって、
 #             総件数が増えることがある。(3) の、増えた回を確かめるため。増えなかった回は、(4) と
 #             (5) を確かめずに終わる（時計が進んでいるときの取りこぼしは、設計の限界。10章）。
 # Online が無いとき（オフラインの全テストから呼ばれたとき）は、省いたことを表示して終わる。
-param([switch]$Online, [ValidateRange(-1, 59)][int]$WaitMinute = -1, [ValidateRange(1, 120)][int]$Days = 120, [ValidateRange(0, 60)][int]$ClockAheadMinute = 0)
+param([switch]$Online, [ValidateRange(-1, 59)][int]$WaitMinute = -1, [ValidateRange(1, 120)][int]$Days = 62, [ValidateRange(0, 60)][int]$ClockAheadMinute = 0)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -53,6 +58,7 @@ $script:seen = [Collections.Generic.HashSet[string]]::new()
 $script:modified = [Collections.Generic.List[string]]::new()
 $script:requests = [Collections.Generic.List[object]]::new()
 $script:waits = [Collections.Generic.List[object]]::new()
+$script:texts = [Collections.Generic.List[string]]::new()
 # テストが送る要求の数と、最後に応答を受け取り終えた時刻。
 $script:checks = 0
 $script:lastReceived = -1000.0
@@ -153,6 +159,8 @@ $fetch = {
     $response = Invoke-CWHttpGet @arguments
     $script:lastReceived = $script:watch.Elapsed.TotalSeconds
     $page = Read-NvdResponse ([string]$response['Text'])
+    # すべてを控えると、メモリーが足りなくなる。
+    if ($script:requests.Count % 10 -eq 0) { $script:texts.Add([string]$response['Text']) }
     $again = 0
     foreach ($id in $page.Ids) { if (-not $script:seen.Add($id)) { $again++ } }
     $script:modified.AddRange($page.Times)
@@ -173,7 +181,7 @@ if ($WaitMinute -ge 0) {
     Write-Output ('毎時 ' + $WaitMinute + ' 分になるまで待つ（いまは、世界時の ' + $clock + '）')
     while ([DateTimeOffset]::UtcNow.Minute -ne $WaitMinute) { Start-Sleep -Seconds 1 }
 }
-if ($Days -ne 120) { $script:CWNvdWindowDays = $Days }
+if ($Days -ne 62) { $script:CWNvdFirstDays = $Days }
 
 $root = New-CWTestFolder 'real-nvd'
 $data = Join-Path $root 'data'
@@ -217,7 +225,7 @@ if ($fewer + $more -eq 0) { Write-Output '注意: 収集の間に、総件数が
 # (2) 要求の間。
 $least = [double]::MaxValue
 $most = 0
-$extraWait = 0.0
+$extras = [Collections.Generic.List[double]]::new()
 for ($i = 0; $i -lt $script:requests.Count; $i++) {
     if ($i -gt 0) { $least = [Math]::Min($least, $script:requests[$i].Sent - $script:requests[$i - 1].Received) }
     $inside = 0
@@ -227,15 +235,20 @@ for ($i = 0; $i -lt $script:requests.Count; $i++) {
 foreach ($wait in $script:waits) {
     # 応答を受け取ってから待つまでに過ぎた時間は、待つ時間に含める。
     $before = $script:requests[$wait.After - 1]
-    $extraWait = [Math]::Max($extraWait, $wait.Seconds - [Math]::Max(0, $waitSeconds - ($wait.At - $before.Returned)))
+    $extras.Add($wait.Seconds - [Math]::Max(0, $waitSeconds - ($wait.At - $before.Returned)))
 }
+$extras.Sort()
 if ($script:requests.Count -gt 1) {
     $shown = $least.ToString('0.00', $invariant)
     Assert-CWTrue ($least -ge $waitSeconds - 0.05) ('(2) 応答を受け取り終えてから次の要求まで、' + $waitSeconds + ' 秒以上空く。いちばん短い間: ' + $shown + ' 秒')
     Assert-CWTrue ($most -le 5) ('(2) どの30秒の間にも、要求が5回まで。いちばん多いとき: ' + $most + ' 回')
-    $over = $extraWait.ToString('0.00', $invariant)
-    Assert-CWTrue ($extraWait -le 0.1) ('(2) ページを読むのにかかった時間を、重ねて待たない。余分に待った秒数: ' + $over)
-    Write-Output ('確かめた: (2) 要求の間は、いちばん短くて ' + $shown + ' 秒。30秒の間の要求は、いちばん多くて ' + $most + ' 回')
+    # 重ねて待つ誤りがあれば、どの回も、ページを読む時間（約1秒）だけ余分に待つ。PC が混んで、1回だけ止まることは
+    # ある（2026-12-31 に、ほかの重い処理と同時に動かして 0.4秒）ので、いちばん長い回ではなく、真ん中の値で見る。
+    Assert-CWTrue ($extras.Count -gt 0) '(2) 待った回がある（確かめが、意味を持つ）。'
+    $over = $extras[[int][Math]::Floor($extras.Count / 2)]
+    $worst = $extras[$extras.Count - 1].ToString('0.00', $invariant)
+    Assert-CWTrue ($over -le 0.1) ('(2) ページを読むのにかかった時間を、重ねて待たない。余分に待った秒数の真ん中の値: ' + $over.ToString('0.00', $invariant) + '、いちばん長い回: ' + $worst)
+    Write-Output ('確かめた: (2) 要求の間は、いちばん短くて ' + $shown + ' 秒。30秒の間の要求は、いちばん多くて ' + $most + ' 回。余分に待ったのは、' + $extras.Count + ' 回の真ん中の値で ' + $over.ToString('0.00', $invariant) + ' 秒、いちばん長い回で ' + $worst + ' 秒')
 }
 
 # (1) 期間の終わり。失敗した調査の記録には、期間が無い。
@@ -261,6 +274,39 @@ if ($ClockAheadMinute -gt 0) {
     Write-Output ('終わり Test-RealNvd（PowerShell ' + $PSVersionTable.PSVersion + '）: 時計を進めた回だが、総件数は増えなかった。増えた回の動きは、確かめていない')
     return
 }
+
+# (6) 名前に当たる CVE を、落としていない。
+$phrases = [string[]]@(foreach ($name in $softwareNames) { ConvertTo-CWNameWords $name })
+$whole = 0
+$hits = 0
+$wrong = [Collections.Generic.List[string]]::new()
+foreach ($text in $script:texts) {
+    foreach ($item in (ConvertFrom-CWJson -Text $text)['vulnerabilities']) {
+        $whole++
+        $hit = Test-CWNvdNames -Names (Get-CWNvdNames $item['cve']) -Phrases $phrases
+        if ($hit) { $hits++ }
+        if ($hit -ne $site['Records'].ContainsKey([string]$item['cve']['id'])) { $wrong.Add([string]$item['cve']['id']) }
+    }
+}
+$shown = ($wrong | Select-Object -First 10) -join '、'
+Assert-CWEqual 0 $wrong.Count ('(6) 控えた応答の CVE は、名前に当たるものだけが、調査の記録にある。違うもの: ' + $shown)
+if ($hits -eq 0) { Write-Output '確かめていない: (6) 控えた応答に、名前に当たる CVE が無かった' }
+else { Write-Output ('確かめた: (6) 控えた応答 ' + $script:texts.Count + ' 個の ' + $whole + ' 件のうち、名前に当たる ' + $hits + ' 件が、調査の記録と同じ') }
+
+# (7) 同じ CVE を2回数えない。
+$begun = @((Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value['Start']['Items'])
+$twice = 0
+foreach ($item in $begun) {
+    $spelled = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $site['Records'][[string]$item['Key']]['Rows']) { if ($row['Item']) { [void]$spelled.Add([string]$row['Item']) } }
+    if (@($spelled | ForEach-Object { $_.ToLowerInvariant() } | Select-Object -Unique).Count -lt $spelled.Count) { $twice++ }
+}
+foreach ($group in (Get-CWPackageGroups $begun)) {
+    $keys = @($group.Kev) + @($group.Keys)
+    Assert-CWEqual @($keys | Select-Object -Unique).Count $keys.Count ('(7) 同じ CVE を2回数えない: ' + $group.Package)
+}
+if ($twice -eq 0) { Write-Output '確かめていない: (7) 大文字と小文字だけが違う名前で載る CVE が無かった' }
+else { Write-Output ('確かめた: (7) 監視の開始の ' + $begun.Count + ' 件のうち、2つの書き方で載る ' + $twice + ' 件も、1回ずつ数えた') }
 
 # (4) 取りこぼしが無い。
 $reference = Read-NvdReference -Start $start -End $end

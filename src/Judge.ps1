@@ -778,14 +778,16 @@ function Get-CWNoticeOrder {
 }
 
 function Get-CWRowNames {
-    # 影響なしでない行の名前（パッケージ名など。無ければ製品名）を、行の順に、1回ずつ。
+    # 影響なしでない行の名前（パッケージ名など。無ければ製品名）を、行の順に、1回ずつ。大文字と小文字だけが違う名前は、
+    # 同じ名前とする。NVD の1つの CVE に、`tomcat` と `Tomcat` の両方の書き方で載ることがあるため（5.5）。
     param([AllowNull()]$Rows)
     $names = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($row in (Get-CWItems $Rows)) {
         if ([string]$row['Status'] -ceq 'NotAffected') { continue }
         $shown = [string]$row['Item']
         if (-not $shown) { $shown = [string]$row['Name'] }
-        if (-not $names.Contains($shown)) { $names.Add($shown) }
+        if ($seen.Add($shown)) { $names.Add($shown) }
     }
     return , $names.ToArray()
 }
@@ -838,7 +840,7 @@ function Get-CWStartBreakdown {
                     if ($content['Rejected'] -eq $true) { continue }
                     $text = ''
                     if ($source -ceq 'NVD') { $text = [string]$content['Description'] }
-                    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                    $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
                     foreach ($row in (Get-CWNamedRows -Rows $content['Rows'] -Description $text -Phrase ([string]$Target.Key))) {
                         $item = ConvertTo-CWNameWords ([string]$row['Item'])
                         if ($item -and $Target.ExceptKeys -ccontains $item) { continue }

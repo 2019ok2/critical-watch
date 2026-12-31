@@ -1,13 +1,11 @@
 ﻿# NVD のスコア（docs/design.md 7.1 の「NVD のスコア」）: 年ごとのファイルと、CVE API 2.0 の応答から、CVE ごとの、
 # いちばん高いスコア1つだけを読む。どちらも、同じ書き方の JSON。
-# JSON として読まずに、少しずつ、正規表現で読む。年ごとのファイルは、広げると合わせて約3.2 GB あり、全体を読むと、
-# メモリーが足りなくなるため。書き方が変わって読み落としたことに気づけるように、CVE の数を totalResults と、採点の数を、
+# すべての CVE を読むので、JSON として読まずに、正規表現で読む。書き方が変わって読み落としたことに気づけるように、採点の数を、
 # 応答にある採点の項目（cvssData）の数と比べる。
-# src/Observations.ps1（スコアの確かめ）が要る。
+# src/sources/Nvd.ps1（記録の分け方）、src/Observations.ps1（スコアの確かめ）が要る。
 
 $script:CWNvdFeedUrl = 'https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-'
 $script:CWNvdFeedFirstYear = 2002
-$script:CWNvdScoreRecord = [regex]::new('\{\s*"cve"\s*:\s*\{\s*"id"\s*:\s*"(CVE-[0-9]{4}-[0-9]{4,})"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreMetric = [regex]::new('"source"\s*:\s*"([^"]*)",\s*"type"\s*:\s*"[^"]*",\s*"cvssData"\s*:\s*\{\s*"version"\s*:\s*"([0-9.]+)"[^{}]*?"baseScore"\s*:\s*([0-9.]+)', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreField = [regex]::new('"cvssData"\s*:', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdScoreRejected = [regex]::new('"vulnStatus"\s*:\s*"Rejected"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
@@ -42,54 +40,22 @@ function Get-CWNvdTopScore {
 
 function Read-CWNvdScores {
     # Reader の応答を読み、Table に、CVE -> いちばん高いスコアの文（Get-CWNvdTopScore。無ければ空）を入れる。
-    # 返すもの: @{ Total; Start; Count = 読んだ CVE の数; Created = 応答が作られた時刻の文 }。
+    # 返すものは、Read-CWNvdRecords と同じ。
     param([Parameter(Mandatory = $true)][IO.TextReader]$Reader, [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Table)
-    $head = $null
-    $rest = ''
-    $count = 0
-    $buffer = [char[]]::new(8388608)
-    while ($true) {
-        $size = $Reader.ReadBlock($buffer, 0, $buffer.Length)
-        $text = $rest + [string]::new($buffer, 0, $size)
-        $found = $script:CWNvdScoreRecord.Matches($text)
-        if ($null -eq $head) {
-            $top = $text
-            if ($found.Count -gt 0) { $top = $text.Substring(0, $found[0].Index) }
-            $head = @{}
-            foreach ($name in @('totalResults', 'startIndex')) {
-                $value = [regex]::Match($top, '"' + $name + '"\s*:\s*([0-9]+)')
-                if (-not $value.Success) { throw ('NVD の応答に、' + $name + ' がありません。') }
-                $head[$name] = [int]$value.Groups[1].Value
-            }
-            $head['timestamp'] = [regex]::Match($top, '"timestamp"\s*:\s*"([^"]+)"').Groups[1].Value
-        }
-        # 最後の1件は、続きが次に読む分にあるかもしれないので、残す。
-        $last = $found.Count - 1
-        if ($size -gt 0) { $last-- }
+    return Read-CWNvdRecords -Reader $Reader -Each {
+        param([string[]]$Ids, [string[]]$Bodies)
+        $fields = 0
         $metrics = 0
-        for ($i = 0; $i -le $last; $i++) {
-            $end = $text.Length
-            if ($i + 1 -lt $found.Count) { $end = $found[$i + 1].Index }
-            $key = $found[$i].Groups[1].Value
-            $body = $text.Substring($found[$i].Index, $end - $found[$i].Index)
-            $values = $script:CWNvdScoreMetric.Matches($body)
+        for ($i = 0; $i -lt $Ids.Length; $i++) {
+            $values = $script:CWNvdScoreMetric.Matches($Bodies[$i])
             $metrics += $values.Count
+            $fields += $script:CWNvdScoreField.Matches($Bodies[$i]).Count
             $line = ''
-            if ($values.Count -gt 0 -and -not $script:CWNvdScoreRejected.IsMatch($body)) { $line = Get-CWNvdTopScore -Metrics $values -Key $key }
-            $Table[$key] = $line
-            $count++
+            if ($values.Count -gt 0 -and -not $script:CWNvdScoreRejected.IsMatch($Bodies[$i])) { $line = Get-CWNvdTopScore -Metrics $values -Key $Ids[$i] }
+            $Table[$Ids[$i]] = $line
         }
-        if ($last -ge 0) {
-            $end = $text.Length
-            if ($last + 1 -lt $found.Count) { $end = $found[$last + 1].Index }
-            $fields = $script:CWNvdScoreField.Matches($text.Substring($found[0].Index, $end - $found[0].Index)).Count
-            if ($fields -ne $metrics) { throw ('NVD の応答に、読めない採点があります（' + $fields + ' 件のうち、読めたのは ' + $metrics + ' 件）。') }
-        }
-        if ($size -eq 0) { break }
-        $rest = $text
-        if ($found.Count -gt 0) { $rest = $text.Substring($found[$found.Count - 1].Index) }
+        if ($fields -ne $metrics) { throw ('NVD の応答に、読めない採点があります（' + $fields + ' 件のうち、読めたのは ' + $metrics + ' 件）。') }
     }
-    return [ordered]@{ Total = $head['totalResults']; Start = $head['startIndex']; Count = $count; Created = $head['timestamp'] }
 }
 
 function ConvertFrom-CWNvdScorePage {

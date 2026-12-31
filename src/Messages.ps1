@@ -813,7 +813,7 @@ function Get-CWStartBreakdownLine {
     if ($null -ne $Entry['Matched']) {
         $byNvd = $Covered -ccontains $name
         if ([int]$Entry['Matched'] -eq 0) {
-            if ($byNvd) { return $name + ': 過去120日に変更された CVE と、KEV に、この名前に当たるものは無かった。名前の書き方が違うかもしれない' }
+            if ($byNvd) { return $name + ': 過去2か月に変更された CVE と、KEV に、この名前に当たるものは無かった。名前の書き方が違うかもしれない' }
             return $name + ': KEV に、この名前に当たるものは無かった。NVD は、まだ確かめていない'
         }
         $where = 'KEV'

@@ -237,7 +237,7 @@ Write-Output '合格 (8) 二重に動かさない'
 if ($Part -ceq 'Monitor') { Write-Output '合格 Test-RealMonitor（(1) から (8)）'; return }
 
 # (9) NVD の間隔。範囲を1日に縮めて、過去の時刻で動かす（NVD は、先の時刻の範囲を返せないため）。
-$script:CWNvdWindowDays = 1
+$script:CWNvdFirstDays = 1
 $data = Join-Path $root 'nvd'
 $nvdSettings = Join-Path $root 'settings-nvd.json'
 # Linux は、1日の変更に、スコアが 7.0 以上 9.0 未満のものが、ほぼ必ずある名前として加える（(10)）。

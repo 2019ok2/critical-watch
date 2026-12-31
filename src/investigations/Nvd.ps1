@@ -1,7 +1,7 @@
 ﻿# NVD の調査（docs/design.md 7.1 の「個別に入れたソフト」）: 前の続きの位置より後に変更された CVE を
 # 取り、設定の個別に入れたソフト（Software）の名前に当たったものだけを、調査の記録に書く。
 # 設定にソフトの名前が加わった回（初めての回を含む）と、ソフトの Except から名前が外れた回は、
-# 続きの位置ではなく、期間の終わりの120日前から取る。NVD の記録は変更分だけを持ち、判定は、
+# 続きの位置ではなく、期間の終わりの2か月前から取る。NVD の記録は変更分だけを持ち、判定は、
 # 残さなかった記録を、前の記録までさかのぼって読み直さないため。
 # 期間の終わりは、調査を始めた時刻の5分前。更新されたばかりの記録は、NVD の応答に遅れて現れ、
 # 取っている間に、一覧の途中に加わるため（7.1 の「NVD のページの読み方」）。
@@ -14,9 +14,11 @@
 # 応答の読み方は、src/sources/Nvd.ps1 にある。src/Investigate.ps1、src/Names.ps1 と、それが要る。
 
 # 応答を受け取り終えてから、次の要求までに空ける秒数（API キーが無いときの制限は、30秒に5回）、
-# 1回の範囲の上限の日数、期間の終わりを、調査を始めた時刻の何分前にするか。
+# 1回の範囲の上限の日数、名前が加わった回にさかのぼる日数（2か月。7月と8月、12月と1月が、いちばん長くて62日）、
+# 期間の終わりを、調査を始めた時刻の何分前にするか。
 $script:CWNvdWaitSeconds = 6.5
 $script:CWNvdWindowDays = 120
+$script:CWNvdFirstDays = 62
 $script:CWNvdLagMinutes = 5
 # 前の調査から、この分数がたつまで、次の調査をしない。NVD は、自動の要求を2時間に1回までにするよう
 # 求めている。5分短いのは、起動の時刻が秒の単位でずれても、2時間後の収集で取るため（7.1）。
@@ -121,7 +123,7 @@ function Invoke-CWNvdInvestigation {
         $usable = $null -ne $previous -and [string]$previous['Result'] -cne 'Unused' -and [bool]$previous['Position'] -and (Test-CWKey $previous 'Targets')
         $old = @{}
         if ($usable) { foreach ($entry in (Get-CWItems $previous['Targets'])) { $old[(ConvertTo-CWNameWords ([string]$entry['Name']))] = $entry } }
-        # 名前が加わったか、Except から名前が外れたソフト。その名前は、120日前から確かめ直す。
+        # 名前が加わったか、Except から名前が外れたソフト。その名前は、2か月前から確かめ直す。
         $fresh = [Collections.Generic.List[string]]::new()
         $names = [Collections.Generic.List[string]]::new()
         foreach ($target in $Settings.Software) {
@@ -136,9 +138,9 @@ function Invoke-CWNvdInvestigation {
         if (-not $full -and (Test-CWNvdTooSoon -Context $Context -Previous $previous -Started $started -Label 'NVD の調査')) { return $null }
         $end = $started.AddMinutes(-$script:CWNvdLagMinutes)
         if ($full) {
-            $start = $end.AddDays(-$script:CWNvdWindowDays)
-            $range = '過去' + $script:CWNvdWindowDays + '日（' + (Format-CWShownTime -Time (Format-CWTimeText $start) -Zone $Context.Zone -Format 'yyyy-MM-dd') + ' から）の変更'
-            Write-CWProgress $Context ('NVD の調査: 過去' + $script:CWNvdWindowDays + '日に変更された CVE を、すべて取る（初めてか、ソフトの名前が加わったか、Except から名前が外れた）。要求の間を ' + $script:CWNvdWaitSeconds + ' 秒空けるので、時間がかかる')
+            $start = $end.AddDays(-$script:CWNvdFirstDays)
+            $range = '過去' + $script:CWNvdFirstDays + '日（' + (Format-CWShownTime -Time (Format-CWTimeText $start) -Zone $Context.Zone -Format 'yyyy-MM-dd') + ' から）の変更'
+            Write-CWProgress $Context ('NVD の調査: 過去' + $script:CWNvdFirstDays + '日に変更された CVE を、すべて取る（初めてか、ソフトの名前が加わったか、Except から名前が外れた）。要求の間を ' + $script:CWNvdWaitSeconds + ' 秒空けるので、時間がかかる')
         }
         else {
             $start = ConvertFrom-CWTimeText ([string]$previous['Position'])

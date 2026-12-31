@@ -7,6 +7,10 @@
 
 $script:CWNvdUrl = 'https://services.nvd.nist.gov/rest/json/cves/2.0'
 $script:CWNvdPageSize = 2000
+# 1つの CVE の記録の始まりと、記録の後に続く区切り（次の記録の前の「,」か、一覧の終わりの「]}」）、応答の終わり。
+$script:CWNvdRecordStart = [regex]::new('\{\s*"cve"\s*:\s*\{\s*"id"\s*:\s*"(CVE-[0-9]{4}-[0-9]{4,})"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+$script:CWNvdRecordEnd = [regex]::new('(?:,|\]\s*\})\s*$', [Text.RegularExpressions.RegexOptions]'CultureInvariant, RightToLeft')
+$script:CWNvdTextEnd = [regex]::new('\]\s*\}\s*$', [Text.RegularExpressions.RegexOptions]'CultureInvariant, RightToLeft')
 # NVD が返す CVSS の採点を、項目の名前で並べる。SSVC などのほかの採点は、CVSS のスコアではない。
 $script:CWNvdCvssFields = @('cvssMetricV2', 'cvssMetricV30', 'cvssMetricV31', 'cvssMetricV40')
 $script:CWNvdScorerNames = @{ 'nvd@nist.gov' = 'NVD' }
@@ -18,6 +22,57 @@ function Get-CWNvdUrl {
     $from = [Uri]::EscapeDataString($Start.UtcDateTime.ToString($format, $script:CWObservationInvariant))
     $to = [Uri]::EscapeDataString($End.UtcDateTime.ToString($format, $script:CWObservationInvariant))
     return $script:CWNvdUrl + '?lastModStartDate=' + $from + '&lastModEndDate=' + $to + '&startIndex=' + $StartIndex + '&resultsPerPage=' + $script:CWNvdPageSize
+}
+
+function Read-CWNvdRecords {
+    # Reader の応答を、JSON として読まずに、CVE ごとの記録の文に分け、CVE の ID の一覧と、記録の文の一覧を、Each に渡す。
+    # API の1ページと、すべての CVE が載っている年ごとのファイル（NvdScores.ps1）は、同じ書き方で、空白の入れ方だけが違う。
+    # 少しずつ読むのは、年ごとのファイルが、広げると合わせて約3.2 GB あり、全体を読むと、メモリーが足りなくなるため。
+    # 返すもの: @{ Total; Start; Count = 読んだ CVE の数; Created = 応答が作られた時刻の文 }。書き方が変わって読み落とした
+    # ことに気づけるように、呼び出し側は、Count を、返るはずの件数と比べる。
+    param([Parameter(Mandatory = $true)][IO.TextReader]$Reader, [Parameter(Mandatory = $true)][scriptblock]$Each)
+    $head = $null
+    $rest = ''
+    $count = 0
+    $buffer = [char[]]::new(8388608)
+    while ($true) {
+        $size = $Reader.ReadBlock($buffer, 0, $buffer.Length)
+        $text = $rest + [string]::new($buffer, 0, $size)
+        $found = $script:CWNvdRecordStart.Matches($text)
+        if ($null -eq $head) {
+            $top = $text
+            if ($found.Count -gt 0) { $top = $text.Substring(0, $found[0].Index) }
+            $head = @{}
+            foreach ($name in @('totalResults', 'startIndex')) {
+                $value = [regex]::Match($top, '"' + $name + '"\s*:\s*([0-9]+)')
+                if (-not $value.Success) { throw ('NVD の応答に、' + $name + ' がありません。') }
+                $head[$name] = [int]$value.Groups[1].Value
+            }
+            $head['timestamp'] = [regex]::Match($top, '"timestamp"\s*:\s*"([^"]+)"').Groups[1].Value
+        }
+        # 最後の1件は、続きが次に読む分にあるかもしれないので、残す。
+        $ready = $found.Count
+        if ($size -gt 0) { $ready = [Math]::Max(0, $ready - 1) }
+        if ($ready -gt 0) {
+            $ids = [string[]]::new($ready)
+            $bodies = [string[]]::new($ready)
+            for ($i = 0; $i -lt $ready; $i++) {
+                $end = $text.Length
+                if ($i + 1 -lt $found.Count) { $end = $found[$i + 1].Index }
+                $ids[$i] = $found[$i].Groups[1].Value
+                $bodies[$i] = $text.Substring($found[$i].Index, $end - $found[$i].Index)
+            }
+            & $Each $ids $bodies
+            $count += $ready
+        }
+        if ($size -eq 0) {
+            if (-not $script:CWNvdTextEnd.IsMatch($text)) { throw 'NVD の応答の終わりが、想定した形ではありません（途中で切れているか、書き方が変わりました）。' }
+            break
+        }
+        $rest = $text
+        if ($found.Count -gt 0) { $rest = $text.Substring($found[$found.Count - 1].Index) }
+    }
+    return [ordered]@{ Total = $head['totalResults']; Start = $head['startIndex']; Count = $count; Created = $head['timestamp'] }
 }
 
 function Get-CWNvdScope {
@@ -218,23 +273,41 @@ function ConvertFrom-CWNvdCve {
 }
 
 function ConvertFrom-CWNvdPage {
-    # NVD CVE API 2.0 の1ページ: @{ Total; Start; Count = ページの項目の数; Records = CVE -> 観測;
+    # NVD CVE API 2.0 の1ページ: @{ Total; Start; Count = ページの CVE の数; Records = CVE -> 観測;
     # Unread = 読めない記録 }。Names は、個別に入れたソフトの名前。観測にするのは、どれかの名前に
-    # 当たった CVE だけ（7.1）。項目は1つずつ読む。まず、名前を当てる項目だけを読み、当たった
-    # 記録だけを、すべての項目を確かめて読む。読めない記録（Unread）にするのは、名前に当たった
-    # ものだけ。名前を当てる項目の形が想定と違う記録は、記録の文の全体に名前を当て、当たれば
-    # 読めない記録にする。関係の無い CVE の形の崩れで、NVD の続きの位置を止めないため。
+    # 当たった CVE だけ（7.1）。
+    # JSON として読むのは、文のどこかに、名前の語が、すべて語のまとまりとして入っている記録だけ。
+    # 名前に当たる記録には、必ず入っているので、ここで落とすことは無い。Windows PowerShell 5.1 は
+    # JSON を読むのが遅く、1ページのすべてを読むと、約17秒かかる。
+    # 選んだ記録は、まず、名前を当てる項目だけを読み、当たった記録だけを、すべての項目を確かめて
+    # 読む。読めない記録（Unread）にするのは、名前に当たったものだけ。名前を当てる項目の形が想定と
+    # 違う記録は、記録の文の全体に名前を当て、当たれば読めない記録にする。関係の無い CVE の形の
+    # 崩れで、NVD の続きの位置を止めないため。
     param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Names)
-    $page = Get-CWJsonObject (ConvertFrom-CWJson -Text $Text) 'NVD の応答'
-    $items = Get-CWJsonValue $page 'vulnerabilities' List 'NVD の応答'
-    $total = Get-CWJsonValue $page 'totalResults' Count 'NVD の応答'
-    $start = Get-CWJsonValue $page 'startIndex' Count 'NVD の応答'
     $phrases = [Collections.Generic.List[string]]::new()
     foreach ($name in $Names) { $phrase = ConvertTo-CWNameWords $name; if ($phrase -and -not $phrases.Contains($phrase)) { $phrases.Add($phrase) } }
     $phrases = $phrases.ToArray()
+    # 名前ごとの、語の探し方。JSON の文では、改行などが「\n」や「\u000a」と書かれるので、その後も、語の切れ目にする。
+    $searches = [Collections.Generic.List[regex[]]]::new()
+    foreach ($phrase in $phrases) {
+        $searches.Add([regex[]]@(foreach ($word in $phrase.Split(' ')) {
+                    [regex]::new($word + '(?<=(?:[^a-z0-9]|\\[bfnrt]|\\u[0-9a-f]{4})' + $word + ')[0-9]*(?![a-z0-9])', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+                }))
+    }
+    $picked = [Collections.Generic.List[string]]::new()
+    $read = Read-CWNvdRecords -Reader ([IO.StringReader]::new($Text)) -Each {
+        param([string[]]$Ids, [string[]]$Bodies)
+        foreach ($body in $Bodies) {
+            foreach ($search in $searches) {
+                $all = $true
+                foreach ($word in $search) { if (-not $word.IsMatch($body)) { $all = $false; break } }
+                if ($all) { $picked.Add($script:CWNvdRecordEnd.Replace($body, '')); break }
+            }
+        }
+    }
     $records = [ordered]@{}
     $unread = [Collections.Generic.List[object]]::new()
-    foreach ($item in $items) {
+    foreach ($item in (ConvertFrom-CWJson -Text ('[' + ($picked.ToArray() -join ',') + ']'))) {
         $key = $null
         $cve = $null
         $hit = $false
@@ -259,5 +332,5 @@ function ConvertFrom-CWNvdPage {
         catch { $unread.Add((New-CWUnread $key $_.Exception.Message)) }
     }
     Remove-CWUnreadRecords $records $unread.ToArray()
-    return [ordered]@{ Total = [int]$total; Start = [int]$start; Count = $items.Count; Records = $records; Unread = $unread.ToArray() }
+    return [ordered]@{ Total = $read.Total; Start = $read.Start; Count = $read.Count; Records = $records; Unread = $unread.ToArray() }
 }
