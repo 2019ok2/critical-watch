@@ -100,10 +100,11 @@ runs:
     - name: 合格の目印
       if: inputs.pass != ''
       shell: bash
-      run: mkdir passed && echo "$GITHUB_RUN_ID" > passed/run
+      run: mkdir passed && touch passed/passed
     - name: 合格の目印を控えておく
       if: inputs.pass != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: passed
-        key: ${{ inputs.pass }}
+        # 控えは上書きできないので、実行ごとに、別の名前にする。
+        key: ${{ inputs.pass }}-${{ github.run_id }}-${{ github.run_attempt }}
