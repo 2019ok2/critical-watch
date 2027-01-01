@@ -8,7 +8,7 @@
 # 範囲の境目だけは、ほかの字（12.3.1+security-01）が付いていてもよい。数が違えば、字を読まなくても、順は決まる。
 # Java の 8u441-perf、8u511b33-perf、1.8.0_472-b08（組み立ての番号と、性能を上げた版の印）は、8u441、8u511、8u472 と読む。
 
-$script:CWSoftwareVersionPattern = [regex]::new('^v?(?:(?<java>[1-8])u(?<update>[0-9]{1,3})(?:b[0-9]{1,3})?(?:-perf)?|1\.(?<java>[1-8])\.0(?:_|[_-]update_?)(?<update>[0-9]{1,3})(?:[_-]?b[0-9]{1,3})?|(?<numbers>[0-9]{1,18}(?:\.[0-9]{1,18})*))(?:[._+-]?(?:final|ga|release)|[._-]?(?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr|[abm](?=[0-9]))[._-]?(?<number>[0-9]{0,9})|(?<=\.[0-9]+\.[0-9]+)-(?<number>[0-9]{1,9})|(?:-(?=p[0-9]))?(?<letters>[a-z]{1,2})(?:(?<number>[0-9]{1,9})|[._-](?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr)[._-]?(?<number>[0-9]{0,9}))?)?$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
+$script:CWSoftwareVersionPattern = [regex]::new('^v?(?:(?<java>[1-8])u(?<update>[0-9]{1,3})(?:b[0-9]{1,3})?(?:-perf)?|1\.(?<java>[1-8])\.0(?:_|[_-]update_?)(?<update>[0-9]{1,3})(?:[_-]?b[0-9]{1,3})?|(?<numbers>[0-9]{1,18}(?:\.[0-9]{1,18})*))(?:[._+-]?(?:final|ga|release)|[._-]?(?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr|[abm](?=[0-9]))[._-]?(?<number>[0-9]{0,9})|(?<=\.[0-9]+\.[0-9]+)-(?<number>[0-9]{1,9})|(?:-(?=s?p[0-9]))?(?<letters>[a-z]{1,2})(?:(?<number>[0-9]{1,9})|[._-](?<stage>dev|snapshot|preview|pre|alpha|beta|milestone|rc|cr)[._-]?(?<number>[0-9]{0,9}))?)?$', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWSoftwareStages = @{ dev = 0; snapshot = 0; preview = 0; pre = 0; alpha = 1; a = 1; beta = 2; b = 2; milestone = 3; m = 3; rc = 4; cr = 4 }
 # Java の CPE の製品名と、その版の読み方。NVD は、8u202 を、1.8.0 の update202、8.0 の update_202、8 の update202 など、いろいろな形で書く。
 # 始めを 1.8.0 にそろえ、更新の番号を続けて、1.8.0.202 と読む（1.4.2_37 は、1.4.2.37）。
@@ -27,6 +27,8 @@ $script:CWSoftwareOwnTail = [regex]::new('^(?: (?:server|core|oss|open source|co
 $script:CWSoftwareConditionPattern = [regex]::new('^\s*(>=|<=|>|<|=)\s*(\S+)\s*$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # 版の文 -> 比べるための文。版の文だけで決まる値なので、使い回す。同じ版は、多くの記録に何度も現れる。
 $script:CWSoftwareVersionKeys = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+# 版の文 -> 数の並び。同じ理由で、使い回す。
+$script:CWSoftwarePartsOf = [Collections.Generic.Dictionary[string, string[]]]::new([StringComparer]::Ordinal)
 # 名前と行 -> そのソフトそのものか。版と CPE の行 -> 状態。どちらも、文だけで決まる値なので、使い回す。同じ製品の行は、多くの記録に現れる。
 $script:CWSoftwareOwnRows = [Collections.Generic.Dictionary[string, bool]]::new([StringComparer]::Ordinal)
 $script:CWSoftwareCpeStates = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
@@ -88,9 +90,17 @@ function ConvertTo-CWSoftwareSeries {
     return Get-CWSoftwareNumbersKey ($parts -join '.')
 }
 
+function Test-CWSoftwareEmpty {
+    # どの版も入らない範囲か（始めが終わりより後か、終わりを含まないのに、始めと同じ）。影響があると書いた記録なので、書き間違い。
+    param([Parameter(Mandatory = $true)]$Range)
+    if ($null -eq $Range.To) { return $false }
+    $order = [string]::CompareOrdinal([string]$Range.From, [string]$Range.To)
+    return $order -gt 0 -or ($order -eq 0 -and -not ($Range.FromIn -and $Range.ToIn))
+}
+
 function ConvertTo-CWSoftwareConditions {
     # 「>= 8.0.0, < 8.1.6」の形の文を、範囲にする。範囲は @{ From; FromIn = 下の端を含むか; To; ToIn }。To が $null なら、上の端が無い。
-    # 範囲の終わりが版で書いてあれば、書いてあるとおりの版（End）を付ける。1つの版には、付けない。
+    # 範囲の終わりが版で書いてあれば、書いてあるとおりの版（End）を付ける。1つの版には、付けない。始めの版（Start）も、書いてあれば付ける。
     # 読めなければ $null。NVD の CPE の範囲（Get-CWNvdScope の文）と、届け出た組織が版の欄に書いた範囲は、この形。Narrow は、影響なしの範囲。
     param([Parameter(Mandatory = $true)][string]$Text, [switch]$Narrow)
     $range = @{ From = ''; FromIn = $true; To = $null; ToIn = $false }
@@ -101,15 +111,19 @@ function ConvertTo-CWSoftwareConditions {
         if ($sign -ceq '=') { $key = ConvertTo-CWSoftwareVersion $match.Groups[2].Value }
         else { $key = ConvertTo-CWSoftwareEdge $match.Groups[2].Value -After:(($sign[0] -ceq '<') -ne [bool]$Narrow) }
         if ($null -eq $key) { return $null }
-        if ($sign -cne '<' -and $sign -cne '<=') { $range.From = $key; $range.FromIn = $sign -cne '>' }
+        if ($sign -cne '<' -and $sign -cne '<=') { $range.From = $key; $range.FromIn = $sign -cne '>'; $range.Start = $match.Groups[2].Value }
         if ($sign -cne '>' -and $sign -cne '>=') { $range.To = $key; $range.ToIn = $sign -cne '<' }
         if ($sign[0] -ceq '<') { $range.End = $match.Groups[2].Value }
     }
+    if (Test-CWSoftwareEmpty $range) { return $null }
     return $range
 }
 
 function ConvertTo-CWSoftwareRange {
-    # 届け出た組織の、版の記載の1項目（CVE の仕様の versions の項目）を、上の形の範囲にする。読めなければ $null。
+    # 届け出た組織の、版の記載の1項目（CVE の仕様の versions の項目）を、上の形の範囲にする。読めなければ $null。どの版も入らない範囲
+    # （Samba の「4.22.0 から 4.21.5 より前」）も、書き間違いで、どの版のことかが分からないので、$null。ただし、始めと終わりに同じ文を
+    # 書いた、影響ありの範囲（Rails の「7.0.4.3 から 7.0.4.3 より前」）は、記録を直したときに、始めが失われたもので、「7.0.4.3 より前」
+    # とする。この範囲には、Startless を付ける（7.1 の「版と比べる」）。
     param([Parameter(Mandatory = $true)]$Entry)
     $narrow = (Test-CWKey $Entry 'status') -and [string]$Entry['status'] -ceq 'unaffected'
     $from = ''
@@ -124,10 +138,10 @@ function ConvertTo-CWSoftwareRange {
         if ($from -cmatch '^[<>=]') { return ConvertTo-CWSoftwareConditions $from -Narrow:$narrow }
         if ($script:CWSoftwareAllPattern.IsMatch($from)) { return @{ From = ''; FromIn = $true; To = $null; ToIn = $false } }
         $start = ConvertTo-CWSoftwareSeries $from
-        if ($null -ne $start) { return @{ From = $start; FromIn = $true; To = (ConvertTo-CWSoftwareSeries $from -Next); ToIn = $false } }
+        if ($null -ne $start) { return @{ From = $start; FromIn = $true; To = (ConvertTo-CWSoftwareSeries $from -Next); ToIn = $false; Start = $from } }
         $start = ConvertTo-CWSoftwareVersion $from
         if ($null -eq $start) { return $null }
-        return @{ From = (ConvertTo-CWSoftwareEdge $from -After:$narrow); FromIn = $true; To = $start; ToIn = $true }
+        return @{ From = (ConvertTo-CWSoftwareEdge $from -After:$narrow); FromIn = $true; To = $start; ToIn = $true; Start = $from }
     }
     $start = ''
     if (@('', '0', '*', 'unspecified', 'n/a') -cnotcontains $from) {
@@ -135,12 +149,17 @@ function ConvertTo-CWSoftwareRange {
         if ($null -eq $start) { $start = ConvertTo-CWSoftwareEdge $from -After:$narrow }
         if ($null -eq $start) { return $null }
     }
-    if ($end -ceq '*') { return @{ From = $start; FromIn = $true; To = $null; ToIn = $false } }
-    $stop = ConvertTo-CWSoftwareSeries $end -Next
-    if ($null -ne $stop) { return @{ From = $start; FromIn = $true; To = $stop; ToIn = $false } }
-    $stop = ConvertTo-CWSoftwareEdge $end -After:(-not $narrow)
-    if ($null -eq $stop) { return $null }
-    return @{ From = $start; FromIn = $true; To = $stop; ToIn = $within; End = $end }
+    if ($end -ceq '*') { return @{ From = $start; FromIn = $true; To = $null; ToIn = $false; Start = $from } }
+    $range = @{ From = $start; FromIn = $true; To = (ConvertTo-CWSoftwareSeries $end -Next); ToIn = $false }
+    if ($start) { $range.Start = $from }
+    if ($null -eq $range.To) {
+        $range.To = ConvertTo-CWSoftwareEdge $end -After:(-not $narrow)
+        $range.ToIn = $within
+        $range.End = $end
+        if (-not $narrow -and -not $within -and $from -ceq $end) { $range.From = ''; $range.Remove('Start'); $range.Startless = $true }
+    }
+    if ($null -eq $range.To -or (Test-CWSoftwareEmpty $range)) { return $null }
+    return $range
 }
 
 function Test-CWSoftwareRange {
@@ -154,10 +173,14 @@ function Test-CWSoftwareRange {
 }
 
 function Get-CWSoftwareParts([string]$Text) {
-    # 版の文の、数の並び。版として読めない文（12.3.1+security-01）は、初めにある数の並び。
+    # 版の文の、数の並び。版として読めない文（12.3.1+security-01）は、初めにある数の並び。文だけで決まる値なので、使い回す。
+    $parts = $null
+    if ($script:CWSoftwarePartsOf.TryGetValue($Text, [ref]$parts)) { return , $parts }
     $match = $script:CWSoftwareVersionPattern.Match($Text)
-    if ($match.Success) { return , (Get-CWSoftwareNumbers $match).Split('.') }
-    return , [regex]::Match($Text, '[0-9]+(?:\.[0-9]+)*').Value.Split('.')
+    if ($match.Success) { $numbers = Get-CWSoftwareNumbers $match } else { $numbers = [regex]::Match($Text, '[0-9]+(?:\.[0-9]+)*').Value }
+    $parts = $numbers.Split('.')
+    $script:CWSoftwarePartsOf[$Text] = $parts
+    return , $parts
 }
 
 function Get-CWSoftwareShared([string]$One, [string]$Two) {
@@ -190,31 +213,94 @@ function Test-CWSoftwareOlder {
 }
 
 function Get-CWSoftwareEnds($Range) {
-    # 範囲の終わりを、同じかどうかを比べるための文にする。「3.4.1 より前」は、「3.4.0 まで」とも同じ。終わりが書いてなければ、空の一覧。
+    # 範囲の終わりを、同じかどうかを比べるための文にする。「3.4.1 より前」も、その試しの版の「3.4.1rc1 より前」も、「3.4.0 まで」と
+    # 同じ。終わりが書いてなければ、空の一覧。
     if (-not (Test-CWKey $Range 'End')) { return , [string[]]@() }
     $ends = @([string]$Range.ToIn + $Range.To)
-    if (-not $Range.ToIn -and $Range.End -cmatch '^v?((?:[0-9]+\.)+)([0-9]{1,15})$' -and [long]$Matches[2] -gt 0) {
+    if (-not $Range.ToIn -and $Range.End -cmatch '^v?((?:[0-9]+\.)+)([0-9]{1,15})(?:-?(?:a|b|rc|alpha|beta)\.?[0-9]*)?$' -and [long]$Matches[2] -gt 0) {
         $ends += [string]$true + (ConvertTo-CWSoftwareVersion ($Matches[1] + [string]([long]$Matches[2] - 1)))
     }
     return , [string[]]$ends
+}
+
+function Get-CWSoftwareEnded {
+    # 影響ありの範囲のうち、版（Text）と同じ系列の版で終わり、版が、その終わりより後にあるもの。その系列では、もう影響を受けない。
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Ranges)
+    $key = ConvertTo-CWSoftwareVersion $Text
+    $ended = [Collections.Generic.List[object]]::new()
+    foreach ($range in $Ranges) {
+        if (-not (Test-CWKey $range 'End') -or $null -eq $range.To) { continue }
+        $place = [string]::CompareOrdinal([string]$range.To, $key)
+        if (($place -lt 0 -or ($place -eq 0 -and -not $range.ToIn)) -and (Test-CWSoftwareSeries $range.End $Text)) { $ended.Add($range) }
+    }
+    return , $ended.ToArray()
+}
+
+function Test-CWSoftwareBetween {
+    # 版（Text）の系列が、影響ありの範囲（Ranges）のどこにも書いてなくて、それより古い系列にも、新しい系列にも、影響があると書いてあるか。
+    # サポートの終わった系列を、公開元は書かない（ActiveMQ の 6.3 と、CVE-2026-158212 の「5.19.13 より前」「6.4.0 から 6.4.1 より前」。
+    # 7.1 の「書いていない系列」）。古い系列のほうが、この版に近ければ、そこで直った後の版（Node.js の 24.24.0。「24.0.0 から
+    # 24.22.3 より前」と「26.0.0 から」）なので、数えない。
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Ranges)
+    $key = ConvertTo-CWSoftwareVersion $Text
+    # ほとんどの版は、どの範囲よりも後にある。系列を比べるのは、前にも後にも範囲があるときだけ（1つずつの比べは遅い）。
+    $places = @{}
+    foreach ($range in $Ranges) { $places[[string]::CompareOrdinal($key, [string]$range.From) -lt 0] = $true }
+    if ($places.Count -lt 2) { return $false }
+    $before = -1
+    $after = -1
+    foreach ($range in $Ranges) {
+        $later = [string]::CompareOrdinal($key, [string]$range.From) -lt 0
+        $place = 'End'
+        if ($later -or -not (Test-CWKey $range 'End')) { $place = 'Start' }
+        if (-not (Test-CWKey $range $place)) { continue }
+        # 数が2つまでの「8.3 から」は、8.3.0 から。この版（8.2.13）と、8.3 系かを見分けるため、数を3つにそろえる。
+        $edge = ((Get-CWSoftwareParts $range[$place]) + @('0', '0'))[0..([Math]::Max(3, (Get-CWSoftwareParts $range[$place]).Length) - 1)] -join '.'
+        if (Test-CWSoftwareSeries $edge $Text) { return $false }
+        $near = Get-CWSoftwareShared $edge $Text
+        if ($later) { $after = [Math]::Max($after, $near) } else { $before = [Math]::Max($before, $near) }
+    }
+    return $before -ge 0 -and $after -ge $before
+}
+
+function Select-CWSoftwareNested {
+    # 1つの行に、系列ごとの範囲を、どれも始めから書く公開元がある（Redis の「0 から 7.2.16 より前」と「0 から 8.2.9 より前」。7.1 の
+    # 「版と比べる」）。版（Text）が入る範囲（Hits）のうち、ほかの系列の版で終わり、同じ行（Ranges）に、この版の系列の直った版がある
+    # ものを除いた、残り。直った版より後から始まる範囲は、後から入った別の影響なので、除かない。
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][object[]]$Hits, [Parameter(Mandatory = $true)][object[]]$Ranges)
+    $fixes = [object[]]@(foreach ($range in (Get-CWSoftwareEnded $Text $Ranges)) { if (-not $range.ToIn) { $range } })
+    if ($fixes.Length -eq 0) { return , $Hits }
+    $left = [Collections.Generic.List[object]]::new()
+    foreach ($hit in $Hits) {
+        $fixed = $false
+        if ((Test-CWKey $hit 'End') -and -not (Test-CWSoftwareSeries $hit.End $Text)) { foreach ($range in $fixes) { if ([string]::CompareOrdinal([string]$hit.From, [string]$range.To) -lt 0) { $fixed = $true } } }
+        if (-not $fixed) { $left.Add($hit) }
+    }
+    return , $left.ToArray()
 }
 
 function Test-CWSoftwareFiner {
     # 片方（Coarse）が、いくつもの系列の影響の範囲を、まとめて書いただけで、もう一方（Fine）が、版（Text）の系列の、直った版を書いて
     # いるか（7.1 の「細かく書いたほう」）。Coarse は、この版が入る影響ありの範囲、Fine は、この版が入らない影響ありの範囲。
     # Coarse のどの範囲も、ほかの系列の版で終わり、Fine にも同じ終わりがあるときだけ。終わりが違えば、細かさの違いではなく、食い違い。
+    # Coarse の、始めが失われた範囲（Startless。Node.js の「24.12.0 より前」）は、Fine に、同じ終わりで、この版より後から始まる範囲
+    # （24.0.0 から 24.12.0 より前）があれば、その始めを使い、この版は入らないものとする。
     param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][object[]]$Coarse, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Fine)
+    # 直った版は、「7.2.11 より前」の終わり。「7.2.10 まで」は、直った版を書いていない。
+    $fixed = @(foreach ($range in (Get-CWSoftwareEnded $Text $Fine)) { if (-not $range.ToIn) { $range } }).Count -gt 0
     $key = ConvertTo-CWSoftwareVersion $Text
     $ends = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    $fixed = $false
+    $later = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($range in $Fine) {
-        if (-not (Test-CWKey $range 'End')) { continue }
-        $ends.UnionWith((Get-CWSoftwareEnds $range))
-        # 直った版は、「7.2.11 より前」の終わり。「7.2.10 まで」は、直った版を書いていない。
-        if (-not $range.ToIn -and [string]::CompareOrdinal([string]$range.To, $key) -le 0 -and (Test-CWSoftwareSeries $range.End $Text)) { $fixed = $true }
+        $same = Get-CWSoftwareEnds $range
+        $ends.UnionWith($same)
+        if ([string]::CompareOrdinal($key, [string]$range.From) -lt 0) { $later.UnionWith($same) }
     }
-    if (-not $fixed) { return $false }
-    foreach ($range in $Coarse) { if (-not $ends.Overlaps((Get-CWSoftwareEnds $range)) -or (Test-CWSoftwareSeries $range.End $Text)) { return $false } }
+    foreach ($range in $Coarse) {
+        $same = Get-CWSoftwareEnds $range
+        if ((Test-CWKey $range 'Startless') -and $later.Overlaps($same)) { continue }
+        if (-not $fixed -or -not $ends.Overlaps($same) -or (Test-CWSoftwareSeries $range.End $Text)) { return $false }
+    }
     return $true
 }
 
@@ -301,23 +387,33 @@ function Test-CWSoftwareOwn {
 function Get-CWSoftwareRowState {
     # そのソフトの行に、版（Text）が当たるか。@{ State = In（影響あり）、Out（影響なし）、Unsure（決められない）、None（版を書いていない）;
     # Named = 届け出た組織が、この版を、影響なしの項目に書いているか（名指し。途中で直ったと書いただけの changes は、含めない）;
-    # Older = 影響ありとしたのは、同じ系列の新しい版が影響ありだからか; Ranges = 影響ありの範囲。In なら、この版が入るものだけで、範囲で
-    # 書いていないものと、途中で状態が変わるものは、中身の無い @{}。この版について読めない項目があれば $null }。
+    # Older = 影響ありとしたのは、同じ系列の新しい版が影響ありだからか; Near = そのときの、新しい版とこの版で、始めから同じ数がいくつあるか;
+    # Ranges = 影響ありの範囲のうち、この版が入るもの。範囲で書いていないものと、途中で状態が変わるものは、中身の無い @{}。この版について
+    # 読めない項目があれば $null; Written = 影響ありの範囲のうち、この版がもう影響を受けない系列を探すのに使うもの（届け出た組織の行は、
+    # すべて。CPE の行は、この版が入らないときだけ）; Silent = 影響なしとしたのは、どの項目にも当たらないからだけか }。
     param([Parameter(Mandatory = $true)]$Row, [Parameter(Mandatory = $true)][string]$Text)
     $name = [string]$Row['Name']
     $key = ConvertTo-CWSoftwareVersion $Text
+    # 修正の番号の付いた版（BIND の 9.9.8-P4、OpenSSH の 9.8p1）なら、番号を除いた版。範囲が、その版で終わり（まで）、番号が書いてないときに使う。
+    $plain = ''
+    if ($Text -match '^(.*[0-9])-?s?p[0-9]+$') { $plain = ConvertTo-CWSoftwareVersion $Matches[1] }
     if ($name.StartsWith($script:CWCpePrefix, [StringComparison]::OrdinalIgnoreCase)) {
         $place = $Text + "`n" + $name + "`n" + [string]$Row['Scope']
         $state = $null
         if ($script:CWSoftwareCpeStates.TryGetValue($place, [ref]$state)) { return $state }
         # NVD の CPE: 範囲があれば、範囲。無ければ、CPE にある版。「*」は、すべての版。「-」は、版が分からない。
         $parts = @(foreach ($part in (Split-CWCpe $name)) { $part.Replace('\', '') })
-        $state = @{ State = 'In'; Named = $false; Older = $false; Ranges = [object[]]@(@{}) }
+        $state = @{ State = 'In'; Named = $false; Older = $false; Near = 0; Ranges = [object[]]@(@{}); Written = [object[]]@(); Silent = $false }
         $scope = [string]$Row['Scope']
         if ($scope -or $parts[5] -cne '*') {
             $stated = ''
             $series = $null
-            if (-not $scope) { $stated = $parts[5]; if (@('*', '-') -cnotcontains $parts[6]) { $stated += '-' + $parts[6] } }
+            if (-not $scope) {
+                # CPE の版の欄に、範囲は書かない。Tomcat の 9.0.35-3.39.1 は、9.0.35 を詰め直したパッケージの番号で、3.39.1 までではない。
+                $stated = $script:CWSoftwareSpanPattern.Replace($parts[5], '$1')
+                # 修正の番号を、patch1 や patch_1 と書いた CPE（sudo、Zimbra）もある。p1 と同じ。
+                if (@('*', '-') -cnotcontains $parts[6]) { $stated += '-' + ($parts[6] -creplace '^patch_?(?=[0-9])', 'p') }
+            }
             if ($script:CWJavaCpeProducts -ccontains $parts[4]) {
                 # Java の範囲は、終わりの版の更新の番号が、CPE の次の欄にある（1.6.0 の update19 まで）。
                 if ($scope -and $parts[6] -cmatch '^(?:update_?)?[0-9]') { $scope += '-' + $parts[6] }
@@ -336,10 +432,11 @@ function Get-CWSoftwareRowState {
                 }
             }
             if ($null -eq $range) { $state.State = 'Unsure'; $state.Ranges = $null }
-            elseif (Test-CWSoftwareRange $range $key) { $state.Ranges = [object[]]@($range) }
-            elseif (Test-CWSoftwareOlder $Text $stated) { $state.Older = $true }
+            # CPE では、修正の番号を、版の次の欄に書く。範囲は、版の欄だけを比べるので、「9.9.8 まで」は、9.9.8-P4 を含む。次の欄が「*」の版も、同じ。
+            elseif ((Test-CWSoftwareRange $range $key) -or ($plain -and ($scope -or $parts[6] -ceq '*') -and $range.ToIn -and [string]$range.To -ceq $plain)) { $state.Ranges = [object[]]@($range) }
+            elseif (Test-CWSoftwareOlder $Text $stated) { $state.Older = $true; $state.Near = Get-CWSoftwareShared $Text $stated }
             elseif ($null -ne $series -and (Test-CWSoftwareRange $series $key)) { $state.State = 'Unsure'; $state.Ranges = $null }   # 7.0 の update3 は、7.0.3 のこと
-            else { $state.State = 'Out'; $state.Ranges = [object[]]@($range) }
+            else { $state.State = 'Out'; $state.Silent = $true; $state.Ranges = [object[]]@(); $state.Written = [object[]]@($range) }
         }
         $script:CWSoftwareCpeStates[$place] = $state
         return $state
@@ -348,6 +445,7 @@ function Get-CWSoftwareRowState {
     $found = [Collections.Generic.List[string]]::new()
     $listed = $false
     $older = $false
+    $near = 0
     $newest = [Collections.Generic.List[string]]::new()
     $single = [Collections.Generic.List[string]]::new()
     $entries = Get-CWItems $Row['Versions']
@@ -355,7 +453,17 @@ function Get-CWSoftwareRowState {
     $named = $false
     $ranges = [Collections.Generic.List[object]]::new()
     $hits = [Collections.Generic.List[object]]::new()
-    foreach ($entry in $entries) {
+    $from = ''
+    for ($i = 0; $i -lt $entries.Length; $i++) {
+        $entry = $entries[$i]
+        # 古い形から直した記録は、1つの範囲（9.17.0 から 9.17.4 より前）を、「9.17.0 から」と「9.17.4 より前」の、続く2つの項目に書く。
+        if ([string]$entry['lessThan'] -ceq 'unspecified' -and $i + 1 -lt $entries.Length -and [string]$entries[$i + 1]['version'] -ceq 'unspecified' -and [string]$entries[$i + 1]['status'] -ceq [string]$entry['status']) { $from = [string]$entry['version']; continue }
+        if ($from) {
+            $joined = @{ version = $from }
+            foreach ($item in $entry.Keys) { if ([string]$item -cne 'version') { $joined[[string]$item] = $entry[$item] } }
+            $entry = $joined
+            $from = ''
+        }
         $status = [string]$entry['status']
         if ($status -ceq 'affected') { $listed = $true }
         $range = ConvertTo-CWSoftwareRange $entry
@@ -363,12 +471,20 @@ function Get-CWSoftwareRowState {
         # コミットの番号（40桁の16進数）で書いた項目は、版ではない（Erlang/OTP、curl）。版で書いた項目と行だけで決める。
         if ($null -eq $range -and ([string]$entry['version'] + ' ' + [string]$entry['lessThan'] + ' ' + [string]$entry['lessThanOrEqual']) -cmatch '(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])') { $commits++; continue }
         if ($null -eq $range) { if ($status -cne 'unaffected' -or $changes.Length -gt 0) { $found.Add('unknown') }; continue }
-        if ($status -ceq 'affected' -and $changes.Length -eq 0) { $ranges.Add($range) }
+        if ($status -ceq 'affected') {
+            # 途中で状態が変わる範囲（changes）の終わりは、その系列の直った版とは限らない。
+            if ($changes.Length -gt 0) { $range.Remove('End') }
+            $ranges.Add($range)
+        }
         if (-not (Test-CWSoftwareRange $range $key)) {
+            # 「2.3.0」とだけ書いた記載が、2.3.0p15 を含むかは、公開元によって違う（Checkmk では含み、Adobe Commerce では含まない）。
+            if ($plain -and $status -ceq 'affected' -and $range.ToIn -and [string]$range.To -ceq $plain) { $found.Add('unknown'); continue }
             if ($status -cne 'affected' -or (Test-CWKey $entry 'lessThan')) { continue }
             $stated = ([string]$entry['version']).Trim()
             if (-not (Test-CWKey $entry 'lessThanOrEqual')) { $single.Add($stated); if (Test-CWSoftwareOlder $Text $stated) { $older = $true } }
             elseif ($stated -and $stated -ceq ([string]$entry['lessThanOrEqual']).Trim()) { $newest.Add($stated) }
+            else { continue }
+            $near = [Math]::Max($near, (Get-CWSoftwareShared $Text $stated))
             continue
         }
         # 範囲の途中で、状態が変わるもの（changes）。この版までの変化のうち、いちばん後のもの（Last）を使う。並びは、版の順とは限らない。
@@ -391,13 +507,17 @@ function Get-CWSoftwareRowState {
         if ($status -ceq 'affected') { if ($changes.Length -eq 0) { $hits.Add($range) } else { $hits.Add(@{}) } }
     }
     $default = [string]$Row['Default']
-    $state = @{ State = 'Unsure'; Named = $false; Older = $false; Ranges = $ranges.ToArray() }
+    $state = @{ State = 'Unsure'; Named = $false; Older = $false; Near = $near; Ranges = [object[]]@(); Written = $ranges.ToArray(); Silent = $false }
+    # 系列ごとの範囲を、どれも始めから書いた行で、この版の系列の直った版が書いてあるときは、影響ありと数えない。
+    $inside = $hits.ToArray()
+    if ($hits.Count -gt 0 -and $ranges.Count -gt $hits.Count -and -not $found.Contains('unknown')) { $inside = Select-CWSoftwareNested -Text $Text -Hits $inside -Ranges $state.Written }
     if ($commits -gt 0 -and $commits -eq $entries.Length) { $state.State = 'None' }
-    elseif ($found.Contains('affected')) { $state.State = 'In'; $state.Ranges = $hits.ToArray() }
+    elseif ($inside.Length -gt 0) { $state.State = 'In'; $state.Ranges = $inside }
+    elseif ($hits.Count -gt 0) { $state.State = 'Out'; $state.Named = $named }
     elseif (-not $found.Contains('unaffected') -and (($older -and $default -cne 'unaffected') -or ($newest.Count -gt 0 -and (Test-CWSoftwareNewest $Text $newest.ToArray())))) { $state.State = 'In'; $state.Older = $true; $state.Ranges = [object[]]@(@{}) }
     elseif (@($found | Where-Object { $_ -cne 'unaffected' }).Count -gt 0) { $state.Ranges = $null }
     elseif ($found.Count -gt 0) { $state.State = 'Out'; $state.Named = $named }
-    elseif ($default -ceq 'unaffected' -and -not (Test-CWSoftwareStarts $Text $single.ToArray())) { $state.State = 'Out' }
+    elseif ($default -ceq 'unaffected' -and -not (Test-CWSoftwareStarts $Text $single.ToArray())) { $state.State = 'Out'; $state.Silent = $true }
     # 影響ありの範囲も書いてあるのに、既定も「影響あり」なのは、書き間違いのことが多い（15章の実験 AW）。
     elseif ($default -ceq 'affected' -and -not $listed) { $state.State = 'In'; $state.Ranges = [object[]]@(@{}) }
     return $state
@@ -409,18 +529,24 @@ function Get-CWSoftwareState {
     # 届け出た組織が、この版を影響なしと名指ししていて、ほかに影響ありとも書いていなければ、影響なし。片方が、いくつもの系列を
     # まとめて書いただけで、もう一方が、この版の系列の、直った版を書いていても、影響なし（Redis、RabbitMQ）。同じ系列の新しい版だけが
     # 影響ありなら（Older）、届け出た組織の行が、すべて影響なしのときのほかは、影響あり。
-    # 影響なしにするのは、どちらかの行が、すべて影響なしのときだけ。ほかは、決められない。
-    # 返すもの: @{ State = In、Out、Unsure; Rows = In なら、影響ありの行の番号。Unsure なら、そのソフトそのもので影響なしの行を除いた、残りの番号 }。
+    # 影響なしにするのは、どちらかの行が、すべて影響なしのときだけ。ただし、どの範囲にも入らないだけで、この版の系列が、どちらの記載にも
+    # 無ければ、影響なしの根拠にしない（Test-CWSoftwareBetween）。ほかは、決められない。
+    # 返すもの: @{ State = In、Out、Unsure; Rows = In なら、影響ありの行の番号。Unsure なら、そのソフトそのもので影響なしの行を除いた、残りの番号
+    # （影響なしの根拠にしなかった行は、残す） }。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows, [Parameter(Mandatory = $true)][string[]]$Phrases, [Parameter(Mandatory = $true)][string]$Text)
     $in = [Collections.Generic.List[int]]::new()
     $older = [Collections.Generic.List[int]]::new()
     $rest = [Collections.Generic.List[int]]::new()
     $count = @{ Nvd = 0; Reporter = 0 }
     $out = @{ Nvd = 0; Reporter = 0 }
-    # 影響ありの範囲: この版が入るもの（inside）と、入らないもの（others）。読めない行（unread）があれば、細かく書いたほうには数えない。
+    # 影響ありの範囲: この版が入るもの（inside）と、書いてあるもの（written）。読めない行（unread）があれば、細かく書いたほうには数えない。
+    # sides は、Older の行が、どちらの記載か。nears は、その行の Near。
+    $sides = @{}
+    $nears = @{}
     $inside = @{ Nvd = [Collections.Generic.List[object]]::new(); Reporter = [Collections.Generic.List[object]]::new() }
-    $others = @{ Nvd = [Collections.Generic.List[object]]::new(); Reporter = [Collections.Generic.List[object]]::new() }
+    $written = @{ Nvd = [Collections.Generic.List[object]]::new(); Reporter = [Collections.Generic.List[object]]::new() }
     $unread = @{ Nvd = $false; Reporter = $false }
+    $silent = @{ Nvd = [Collections.Generic.List[int]]::new(); Reporter = [Collections.Generic.List[int]]::new() }
     $named = $false
     $stated = $false
     for ($i = 0; $i -lt $Rows.Length; $i++) {
@@ -430,25 +556,43 @@ function Get-CWSoftwareState {
         $state = Get-CWSoftwareRowState $Rows[$i] $Text
         if ($state.State -ceq 'None') { $rest.Add($i); continue }
         $count[$side]++
-        if ($null -eq $state.Ranges) { $unread[$side] = $true } elseif ($state.State -ceq 'In') { $inside[$side].AddRange($state.Ranges) } else { $others[$side].AddRange($state.Ranges) }
-        if ($state.State -ceq 'Out') { $out[$side]++; if ($state.Named) { $named = $true }; continue }
+        $written[$side].AddRange($state.Written)
+        if ($null -eq $state.Ranges) { $unread[$side] = $true } elseif (-not $state.Older) { $inside[$side].AddRange($state.Ranges) }
+        if ($state.State -ceq 'Out') { $out[$side]++; if ($state.Silent) { $silent[$side].Add($i) }; if ($state.Named) { $named = $true }; continue }
         $rest.Add($i)
-        if ($state.State -ceq 'In' -and $state.Older) { $older.Add($i) }
+        if ($state.State -ceq 'In' -and $state.Older) { $older.Add($i); $sides[$i] = $side; $nears[$i] = $state.Near }
         elseif ($state.State -ceq 'In') { $in.Add($i); if ($side -ceq 'Reporter') { $stated = $true } }
+    }
+    # 新しい版だけを書いた行でも、同じ側に、この版の系列の影響の終わりが書いてあって、この版が、その後なら、影響なし（MariaDB の 10.6.9。
+    # 「10.6.8 より前」と「10.9」）。書いてある新しい版のほうが、この版に近いか、同じ近さなら、影響ありのまま（BIND の 9.10.4。
+    # 「9.10.3 まで」と「9.10.4-P2」。9.10.4 だけが、一覧から抜けている）。
+    foreach ($i in $older.ToArray()) {
+        $side = $sides[$i]
+        $ended = $false
+        foreach ($range in (Get-CWSoftwareEnded $Text $written[$side].ToArray())) { if ((Get-CWSoftwareShared $Text $range.End) -gt $nears[$i]) { $ended = $true } }
+        if ($ended) { [void]$older.Remove($i); [void]$rest.Remove($i); $out[$side]++ } else { $inside[$side].Add(@{}) }
     }
     $result = 'Unsure'
     if ($in.Count -gt 0 -and ($stated -or -not $named)) { $result = 'In' }
     elseif ($named -and -not $stated) { $result = 'Out' }
     elseif ($older.Count -gt 0 -and ($count.Reporter -eq 0 -or $out.Reporter -lt $count.Reporter)) { $in = $older; $result = 'In' }
-    else { foreach ($side in @('Nvd', 'Reporter')) { if ($count[$side] -gt 0 -and $out[$side] -eq $count[$side]) { $result = 'Out' } } }
+    else {
+        foreach ($side in @('Nvd', 'Reporter')) {
+            if ($count[$side] -eq 0 -or $out[$side] -lt $count[$side]) { continue }
+            if ($silent[$side].Count -lt $count[$side] -or -not (Test-CWSoftwareBetween -Text $Text -Ranges ($written.Nvd.ToArray() + $written.Reporter.ToArray()))) { $result = 'Out' } else { $rest.AddRange($silent[$side]) }
+        }
+    }
     if ($result -ceq 'In') {
-        foreach ($sides in @(@('Nvd', 'Reporter'), @('Reporter', 'Nvd'))) {
-            $fine, $coarse = $sides
-            if (-not $unread[$fine] -and $inside[$fine].Count -eq 0 -and (Test-CWSoftwareFiner -Text $Text -Coarse $inside[$coarse].ToArray() -Fine $others[$fine].ToArray())) { $result = 'Out' }
+        foreach ($pair in @(@('Nvd', 'Reporter'), @('Reporter', 'Nvd'))) {
+            $fine, $coarse = $pair
+            if ($unread[$fine] -or $inside[$fine].Count -gt 0 -or -not (Test-CWSoftwareFiner -Text $Text -Coarse $inside[$coarse].ToArray() -Fine $written[$fine].ToArray())) { continue }
+            $result = 'Out'
+            if (Test-CWSoftwareBetween -Text $Text -Ranges $written[$fine].ToArray()) { $result = 'Unsure' }
         }
     }
     if ($result -ceq 'In') { return @{ State = 'In'; Rows = $in.ToArray() } }
     if ($result -ceq 'Out') { return @{ State = 'Out'; Rows = [int[]]@() } }
+    $rest.Sort()
     return @{ State = 'Unsure'; Rows = $rest.ToArray() }
 }
 

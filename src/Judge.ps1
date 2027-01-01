@@ -1104,7 +1104,8 @@ function Invoke-CWJudge {
         $changed = $merge.Touched.Contains($key)
         $now = Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeNew -Key $key -Rds $Rds
         # 残す記録: 問題の記録、高い記録、前から残している記録。前から残している記録は、条件から
-        # 外れた後も追い続ける（7.1）。
+        # 外れた後も追い続ける（7.1）。KEV に載っていて、NVD の記載もある記録も残す。NVD の調査の記録は、
+        # 1回しか使わないので、捨てると、次の判定には KEV の記載だけが残る（7.1 の「CISA KEV」）。
         # 設定の Except で除いた行は、残さない記録の分も数える。その製品の行が、除いた行だけの記録は、
         # 関係ありにならず、残らないため。
         foreach ($name in $now.Products.Keys) {
@@ -1121,7 +1122,7 @@ function Invoke-CWJudge {
             if ($open -and (Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeOpen -Key $key -Rds $Rds).Problem) { $unusedKeys.Add($key) }
             if ($some -and (Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeWhole -Key $key -Rds $Rds).Problem) { $updatedKeys.Add($key) }
         }
-        if (-not ($known -or $now.Problem -or $now.High)) { continue }
+        if (-not ($known -or $now.Problem -or $now.High -or ($now.KevAdded -and (Test-CWKey $record['Sources'] 'NVD')))) { continue }
         foreach ($item in $now.Unknown) { $warnings.Add([ordered]@{ Key = $key; Source = $item.Source; Product = $item.Product; Row = $item.Row; Status = $item.Status }) }
         $kind = $null
         $reasons = [Collections.Generic.List[object]]::new()

@@ -17,6 +17,8 @@ $script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Comp
 # 読めない記録の知らせに ID と理由を載せる数と、理由の長さ（5.8）。すべては調査の記録に残す。
 $script:CWUnreadShown = 10
 $script:CWUnreadReasonLength = 80
+# 調査の記録の文の中で、観測のキー（CVE の ID）が始まる所（Read-CWUsedNvd）。
+$script:CWCveKeyPattern = [regex]::new('"(CVE-[0-9]{4}-[0-9]{4,})":\{')
 # Red Hat のファイルが、調査を始めた時刻より、この時間を超えて古ければ、取得元の警告（7.1）。
 $script:CWRedHatStaleHours = 24
 $script:CWProblemNames = @{
@@ -213,6 +215,34 @@ function Resolve-CWNvdInputs {
     $result.Reads = $reads.ToArray()
     $result.Unreadable = $unreadable.ToArray()
     return $result
+}
+
+function Read-CWUsedNvd {
+    # 後から KEV に載った CVE の、NVD の記載（7.1 の「CISA KEV」）。前の判定で使い終わった NVD の調査の記録（実行ID が Until までのもの）を、
+    # 新しい順に、すべての CVE を取った回（Base）までさかのぼり、Keys の CVE ごとに、いちばん新しい観測を取り出す。
+    # 返すもの: 判定が使う調査の記録の一覧（Resolve-CWNvdInputs の Reads と同じ形。古い順）。
+    param([Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)][string]$Until, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Keys)
+    $left = [Collections.Generic.HashSet[string]]::new($Keys, [StringComparer]::Ordinal)
+    $newest = Read-CWLatestSite -DataDirectory $DataDirectory -Source 'NVD'
+    $base = ''
+    if ($null -ne $newest -and (Test-CWKey $newest 'Base')) { $base = [string]$newest['Base'] }
+    $folder = Get-CWSiteFolder $DataDirectory 'NVD'
+    $ids = Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern
+    $reads = [Collections.Generic.List[object]]::new()
+    for ($i = $ids.Length - 1; $i -ge 0 -and $left.Count -gt 0; $i--) {
+        if ([string]::CompareOrdinal($ids[$i], $Until) -gt 0) { continue }
+        if ([string]::CompareOrdinal($ids[$i], $base) -lt 0) { break }
+        # 後から KEV に載るものの多くは、どのソフトの記録でもない。文のまま探して、どれかがあるファイルだけを、JSON として読む。
+        $here = [Collections.Generic.List[string]]::new()
+        foreach ($match in $script:CWCveKeyPattern.Matches((Read-CWText -Path (Join-Path $folder ($ids[$i] + '.json'))))) { if ($left.Contains($match.Groups[1].Value)) { $here.Add($match.Groups[1].Value) } }
+        if ($here.Count -eq 0) { continue }
+        $record = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'NVD' -Id $ids[$i]
+        if ($null -eq $record -or -not (Test-CWKey $record 'Records')) { continue }
+        $records = [ordered]@{}
+        foreach ($key in $here) { if (Test-CWKey $record['Records'] $key) { $records[$key] = $record['Records'][$key]; [void]$left.Remove($key) } }
+        if ($records.Count -gt 0) { $reads.Insert(0, [ordered]@{ Id = $ids[$i]; Records = $records; Unread = @(); Cleared = @() }) }
+    }
+    return , $reads.ToArray()
 }
 
 function Resolve-CWNvdScoreInput {
@@ -707,6 +737,7 @@ function Invoke-CWCollection {
         $resolved = [ordered]@{}
         # 判定し直す要があるか（8章）。前の判定と、設定も、サーバーの一覧も、使う調査の記録も同じなら、行わない。
         $same = $null -ne $latest -and $null -ne $settings -and $null -ne $before -and (Get-CWSettingsText $before) -ceq (Get-CWSettingsText $settings)
+        $again = $null -ne $settings -and (Test-CWNvdAgain -Settings $settings -Before $before)
         $sameLists = (Get-CWListText $wasLists) -ceq (Get-CWListText $listRead.Lists)
         if (-not $sameLists) { $same = $false }
         foreach ($name in $use) {
@@ -714,7 +745,7 @@ function Invoke-CWCollection {
             if (Test-CWKey $previousInputs $name) { $wasInput = [string]$previousInputs[$name] }
             if (Test-CWKey $previousCompleted $name) { $wasCompleted = [string]$previousCompleted[$name] }
             if ($name -ceq 'NVD') {
-                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSince $previousSince -Again:(Test-CWNvdAgain -Settings $settings -Before $before)
+                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSince $previousSince -Again:$again
                 foreach ($target in $settings.Software) { if (Test-CWKey $found.Since ([string]$target.Key)) { $since[[string]$target.Key] = $found.Since[[string]$target.Key] } }
                 # 前の判定より後の NVD の記録に、観測か、読めない記録があれば、判定し直す。
                 foreach ($read in $found.Reads) { if ($read.Records.Count -gt 0 -or @($read.Unread).Count -gt 0) { $same = $false } }
@@ -808,6 +839,19 @@ function Invoke-CWCollection {
             $state.Completed = Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder
             $state.Since = Get-CWOrderedCopy $previousSince
             Write-CWProgress $context ('過去の一覧: 判定の記録 ' + (Format-CWCount $history.Count) + ' 個、残している記録 ' + (Format-CWCount $state.Records.Count) + ' 件')
+            # 後から KEV に載った CVE の、NVD の記載を加える（7.1 の「CISA KEV」）。NVD の記録を初めから読み直す回には、要らない。
+            if ($inputs.Contains('CISAKEV') -and $resolved.Contains('NVD') -and (Test-CWKey $previousInputs 'NVD') -and -not $again -and [string]$inputs['CISAKEV'][0].Id -cne [string]$previousInputs['CISAKEV']) {
+                $was = $null
+                if (Test-CWKey $previousInputs 'CISAKEV') { $was = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'CISAKEV' -Id ([string]$previousInputs['CISAKEV']) }
+                $added = [Collections.Generic.List[string]]::new()
+                foreach ($key in $inputs['CISAKEV'][0].Records.Keys) {
+                    if ($null -ne $was -and (Test-CWKey $was['Records'] $key)) { continue }
+                    if ((Test-CWKey $state.Records $key) -and (Test-CWKey $state.Records[$key]['Sources'] 'NVD')) { continue }
+                    $added.Add([string]$key)
+                }
+                $used = Read-CWUsedNvd -DataDirectory $DataDirectory -Until ([string]$previousInputs['NVD']) -Keys $added.ToArray()
+                if ($used.Length -gt 0) { $inputs['NVD'] = [object[]]@(foreach ($read in $used) { $read }; if ($inputs.Contains('NVD')) { foreach ($read in $inputs['NVD']) { $read } }) }
+            }
             $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Since $since -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores
             $updated = $judged.Updated
             $restart = $judged.Restart
