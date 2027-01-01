@@ -18,8 +18,9 @@ $script:CWBasicProducts = @(
 )
 # 判定が使う取得元を、調査を行う順に並べたもの（8章）。CISA KEV は、いつも使う。NVD は、個別に入れたソフトが、NVD のスコア（NVDScore）は、基本の製品があるときだけ。
 $script:CWSourceOrder = @('NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'RedHat')
-# 上の順に、重大か重要かの判定に使わない取得元（RDS の修正版。修正版の有無だけに使う）を加えたもの。調査だけが使う。Oracle の MySQL を使うときに使う。
-$script:CWInvestigationOrder = @('NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'RdsMySQL', 'RedHat')
+# 上の順に、重大か重要かの判定に使わない取得元を加えたもの。調査だけが使う。RDS の修正版（修正版の有無だけに使う）は、Oracle の MySQL を使うときに、
+# RHEL 8 の部品の期限（定期報告だけに使う）は、RHEL 8 に Servers を書いたときに使う。
+$script:CWInvestigationOrder = @('NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'RdsMySQL', 'RedHat', 'RedHatStreams')
 # 基本の製品の取得元に、もう1つ加わる取得元。修正版の出た勧告（ALAS）と、修正版のまだ無い脆弱性（VEX）、Oracle の勧告と、RDS の修正版。
 $script:CWCompanionSources = @{ AmazonLinuxVEX = 'AmazonLinux2023'; RdsMySQL = 'OracleMySQL' }
 # 通知の範囲（5.1）: Critical は、重大と悪用の確認だけ。Important は、それに加えて、重要も。省いたときは、
@@ -419,7 +420,11 @@ function Get-CWUsedSources {
         $use = $source -ceq 'CISAKEV'
         if ($source -ceq 'NVD') { $use = @($Settings.Software).Count -gt 0 }
         if ($source -ceq 'NVDScore') { $use = @($Settings.Products).Count -gt 0 }
-        foreach ($product in $Settings.Products) { if ($product.Source -ceq $source -or $product.Source -ceq $script:CWCompanionSources[$source]) { $use = $true } }
+        foreach ($product in $Settings.Products) {
+            if ($product.Source -ceq $source -or $product.Source -ceq $script:CWCompanionSources[$source]) { $use = $true }
+            # 何が入っているかが分からなければ、知らせるものを選べない（7.1）。
+            if ($source -ceq 'RedHatStreams' -and $product.Source -ceq 'RedHat' -and @($product.Servers).Count -gt 0) { $use = $true }
+        }
         if ($use) { $used.Add($source) }
     }
     return , $used.ToArray()

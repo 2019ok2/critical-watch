@@ -26,7 +26,15 @@ $script:CWFixLabels = @{ Fixed = '更新できる'; Restart = '更新は入っ�
 $script:CWNoMitigation = [regex]::new('^(Mitigation for this issue is either not available|Mitigation is either unavailable|No mitigation is (currently )?available|Currently,? no mitigation is available|Red Hat is not aware of a (practical temporary workaround|mitigation for this flaw other than updating)|Red Hat has investigated whether a possible mitigation exists for this issue, and has not been able)', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
 $script:CWRowStatusLabels = @{ Affected = '影響あり'; NotAffected = '影響なし'; UnderInvestigation = '調査中' }
 $script:CWShownInvariant = [Globalization.CultureInfo]::InvariantCulture
-$script:CWSourceLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'AWS の未修正の一覧'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV' }
+$script:CWSourceLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; RedHat = 'Red Hat'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'AWS の未修正の一覧'; OracleMySQL = 'Oracle'; RdsMySQL = 'RDS の修正版'; CISAKEV = 'CISA KEV'; RedHatStreams = 'RHEL 8 の部品の期限' }
+# 定期報告に書く、サポートの終わる RHEL 8 の部品の行（5.7、7.1 の「RHEL 8 の部品の期限」）。
+$script:CWStreamLines = @{
+    Ended = 'サポートが終わった RHEL 8 の部品: {0}。Red Hat は、もう直さず、影響するかも書かないので、脆弱性があっても、この通知には届かない。サポート中の系列に替える。替えるまでは、設定の Software に、名前と版を書く'
+    Soon = 'サポートがもうすぐ終わる RHEL 8 の部品: {0}。終わると、Red Hat は直さなくなり、脆弱性があっても、この通知には届かなくなる。終わる前に、サポート中の系列に替える'
+}
+# 定期報告に並べる、ほかの開発元の製品の名前の、1行の数と、1つの長さ（5.8）。1行は、全角でも約7,500バイトで、1通に収まる。
+$script:CWOtherLineNames = 40
+$script:CWOtherLength = 60
 # リンクの並び（5.8）: 監視製品の取得元を先に、CISA KEV を最後に。
 $script:CWLinkOrder = @('RedHat', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'NVD', 'CISAKEV')
 # 理由の名前（5.3 の表）。
@@ -958,6 +966,7 @@ function New-CWStartMessages {
     if ($top.Count -gt 0) { $first.Add('先に対応するパッケージ: ' + ($top.ToArray() -join '、')) }
     if ([int]$Start['Count'] -gt 0) { $first.Add('同じ内容の一覧（CSV）: 収集の PC の記録のフォルダーの ' + $ListPath) }
     if ([int]$Start['ImportantCount'] -gt 0) { $first.Add('重要 ' + [int]$Start['ImportantCount'] + '件は、次の定期報告に、名前を載せる') }
+    if ([int]$Start['Others'] -gt 0) { $first.Add('個別に入れたソフトの名前の一部だけが同じ、ほかの開発元の製品 ' + [int]$Start['Others'] + '件は、1件ずつは知らせない。次の定期報告に、製品名を載せる') }
     foreach ($line in (Get-CWStartScopeLines -Coverage $Coverage -Counts $Counts -Zone $Zone)) { $first.Add($line) }
     $covered = [Collections.Generic.List[string]]::new()
     foreach ($entry in $Coverage) { foreach ($item in (Get-CWItems $entry['Since'])) { $covered.Add([string]$item['Name']) } }
@@ -994,6 +1003,12 @@ function New-CWProblemMessage {
             { $_ -ceq 'SourceUnread' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } { $body.Add((New-CWCardLine -Text '読めた版は、MySQL の修正版の有無に使った。重大か重要かは、Oracle の勧告で決めている。AWS のページで確かめる')); break }
             { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'RdsMySQL' } {
                 $body.Add((New-CWCardLine -Text 'この間、RDS で直った版は、新しくならない。MySQL の判定は、Oracle の勧告で続けている。Oracle が勧告に書かない系列（8.0 など）は、この間、確かめられない'))
+                $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
+                break
+            }
+            { $_ -ceq 'SourceUnread' -and [string]$Problem['Subject'] -ceq 'RedHatStreams' } { $body.Add((New-CWCardLine -Text '読めた部品は、サポートの終わりの知らせに使った。脆弱性の判定には使わない。Red Hat のページで確かめる')); break }
+            { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'RedHatStreams' } {
+                $body.Add((New-CWCardLine -Text 'この間、RHEL 8 の部品のサポートの終わりは、前に読めた期限で知らせる。まだ1度も読めていなければ、知らせない。脆弱性の判定は、そのまま続けている'))
                 $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
                 break
             }
@@ -1075,6 +1090,8 @@ function New-CWReportMessages {
     # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Pending、NoPlan: 知らせた重大と KEV のうち、更新では直せないもののキー（修正待ちと、直す予定なし）;
     # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated: 更新済みなので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）; Unused: 使っていないコンテナーか Flatpak の分の数（同じ）;
+    # Streams: 前の報告から後に、サポートがもうすぐ終わる（Soon）か、終わった（Ended）ことになった RHEL 8 の部品（@{ Name; End; Phase }。同じ）;
+    # Others: 前の報告から後に増えた、ほかの開発元の製品（7.1）。@{ Number = 件数; Groups = @{ Name = ソフトの名前; Number; Products = 製品名 } の一覧 };
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null;
     # Sendable: Teams の送り先（Webhook の URL）を使えるか。使えなければ、未送信を数えられない。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
@@ -1160,7 +1177,13 @@ function New-CWReportMessages {
         if ([int]$Report['Unused'] -gt 0) { $body.Add('コンテナーか Flatpak の分で、どのサーバーでも使っていないので知らせていないもの: ' + [int]$Report['Unused'] + '件') }
         $restart = Get-CWItems $Report['Restart']
         if ($restart.Length -gt 0) { $body.Add('再起動が要るもの: ' + (Format-CWShownPackages $restart) + '。更新は入っているが、その後に再起動していないので、古いものが動いているおそれがある。再起動してから、サーバーの一覧を取り直す') }
+        foreach ($phase in @('Ended', 'Soon')) {
+            $names = [string[]]@(foreach ($entry in (Get-CWItems $Report['Streams'])) { if ([string]$entry['Phase'] -ceq $phase) { $month = ([string]$entry['End']).Split('-'); [string]$entry['Name'] + '（' + $month[0] + '年' + [int]$month[1] + '月まで）' } })
+            if ($names.Length -gt 0) { $body.Add($script:CWStreamLines[$phase] -f ($names -join '、')) }
+        }
     }
+    $others = Get-CWItems $Report['Others']['Groups']
+    if ($others.Length -gt 0) { $body.Add('ほかの開発元の製品（名前の一部だけが同じ）: ' + $Report['Others']['Number'] + '件（' + (@(foreach ($group in $others) { [string]$group['Name'] + ' ' + $group['Number'] + '件' }) -join '、') + '）。1件ずつは知らせない。下に製品名') }
     $open = 'なし'
     $problems = Get-CWItems $Report.Problems
     if ($problems.Count -gt 0) {
@@ -1180,6 +1203,15 @@ function New-CWReportMessages {
     if ($begun.Count -gt 0) {
         $lines.Add('監視の開始で数えた重要なもの ' + $begun.Count + '件（パッケージごと）')
         foreach ($line in (Get-CWPackageLines (Get-CWPackageGroups $begun.ToArray()))) { $lines.Add($line) }
+    }
+    # ほかの開発元の製品は、製品名だけを、1行に40個までで並べる。1通に収まらなければ、行の間で分けられるように。
+    if ($others.Length -gt 0) {
+        $lines.Add('ほかの開発元の製品 ' + $Report['Others']['Number'] + '件。使っているものがあれば、設定の Software に、その名前と版を書く')
+        foreach ($group in $others) {
+            $names = [string[]]@(foreach ($name in $group['Products']) { Get-CWShortText -Text $name -Length $script:CWOtherLength })
+            $head = [string]$group['Name'] + ' ' + $group['Number'] + '件: '
+            for ($at = 0; $at -lt $names.Length; $at += $script:CWOtherLineNames) { $lines.Add($head + ($names[$at..([Math]::Min($at + $script:CWOtherLineNames, $names.Length) - 1)] -join '、')); $head = [string]$group['Name'] + ' の続き: ' }
+        }
     }
     return , (New-CWSplitMessages -Id $Report.Id -Kind 'Report' -Name '定期報告' -Tail $headline -First $body.ToArray() -Lines $lines.ToArray() -RunId $Report.RunId -Zone $Zone)
 }

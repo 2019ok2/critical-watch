@@ -248,6 +248,7 @@ foreach ($step in @(@(0, 0), @(30, 0), @(90, 0), @(120, -2), @(150, 0))) {
     $took = '取らない'
     foreach ($entry in $run.Steps) { if ([string]$entry['Kind'] -ceq 'NVD') { $took = [string]$entry['Result'] } }
     $results.Add($took)
+    $narrow = [string[]]@((Read-TestJudgement $run.JudgementId)['Others'])
     Assert-CWEqual 0 $run.Problems 'NVD を取らなかった回を、問題にしない'
 }
 Assert-CWEqual 'Complete 取らない 取らない Complete 取らない' ($results.ToArray() -join ' ') 'NVD は、始めと、約2時間後にだけ取る'
@@ -255,11 +256,13 @@ Write-Output '合格 (9) NVD の間隔'
 
 # (10) 個別に入れたソフトの、通知の範囲を広げる。NVD からは取り直さない。増えた分は、調査の記録の、直近2か月に変更された、
 # スコアが 7.0 以上 9.0 未満の CVE と同じ（版を書いていないソフトなので。調査の記録には、名前に当たる CVE だけが載る）。
+# 増えた分は、1件ずつ知らせるものと、ほかの開発元の製品だけなので、判定の記録の Others に加えるものの、どちらか1つにある。
 $wideSettings = Join-Path $root 'settings-nvd-wide.json'
 Write-CWNewFile -Path $wideSettings -Text ($products + '"Software":[{"Name":"Apache Tomcat"},{"Name":"OpenSSL"},{"Name":"WordPress","Level":"Important"}],' + $scoreChange + '}')
 $script:offset = $begin.AddMinutes(160) - [DateTimeOffset]::UtcNow
 $run = Invoke-CWCollection -DataDirectory $data -SettingsPath $wideSettings -Clock $clock -Zone $tokyo -Source 'NVD'
-$start = (Read-TestJudgement $run.JudgementId)['Start']
+$judged = Read-TestJudgement $run.JudgementId
+$start = $judged['Start']
 $latest = @{}
 $paths = [IO.Directory]::GetFiles((Join-Path $data 'sites\NVD'))
 [Array]::Sort($paths, [StringComparer]::Ordinal)
@@ -285,8 +288,13 @@ Assert-CWTrue ($wanted.Count -gt 0) '名前に当たる、スコアが 7.0 以�
 Assert-CWTrue ($null -ne $start) '範囲を広げると、監視の開始を知らせる'
 $told = [Collections.Generic.List[string]]::new()
 foreach ($item in $start['Items']) { $told.Add([string]$item['Key']) }
-$told.Sort([StringComparer]::Ordinal)
-Assert-CWEqual ($wanted.ToArray() -join ' ') ($told.ToArray() -join ' ') '広げて増えたものは、調査の記録から数えたものと同じ'
+$grouped = [string[]]@($judged['Others'] | Where-Object { $narrow -cnotcontains $_ })
+Assert-CWEqual 0 @($grouped | Where-Object { $told.Contains([string]$_) }).Count '1件ずつ知らせたものは、まとめるものに入れない'
+Assert-CWTrue ($grouped.Count -gt 0 -and $told.Count -gt 0) '1件ずつ知らせるものと、まとめるものの、どちらもある（確かめが、意味を持つ）'
+$grown = [Collections.Generic.List[string]]::new([string[]]@($told.ToArray() + $grouped))
+$grown.Sort([StringComparer]::Ordinal)
+Assert-CWEqual ($wanted.ToArray() -join ' ') ($grown.ToArray() -join ' ') '広げて増えたものは、調査の記録から数えたものと同じ'
+Assert-CWEqual $grouped.Count ([int]$start['Others']) '監視の開始の知らせに書く、まとめるものの件数'
 Assert-CWEqual 'Apache Tomcat OpenSSL WordPress' (@($start['Widened']) -join ' ') '広げたソフトの名前'
-Write-Output ('合格 (10) ソフトの範囲を広げる（増えた ' + $told.Count + ' 件）')
+Write-Output ('合格 (10) ソフトの範囲を広げる（増えた ' + $grown.Count + ' 件。1件ずつ知らせたもの ' + $told.Count + ' 件、ほかの開発元の製品としてまとめたもの ' + $grouped.Count + ' 件）')
 Write-Output ('合格 Test-RealMonitor。記録: ' + $root)

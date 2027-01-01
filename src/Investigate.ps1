@@ -16,7 +16,7 @@
 
 $script:CWSiteResults = @('Complete', 'Same', 'Partial', 'Failed', 'Unused')
 # 進行ログに出す、調査の名前（8章）。
-$script:CWSiteLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'Amazon Linux の VEX'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat' }
+$script:CWSiteLabels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'Amazon Linux の VEX'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat'; RedHatStreams = 'RHEL 8 の部品の期限' }
 $script:CWTimeTextFormat = 'yyyy-MM-ddTHH:mm:ss.fffZ'
 $script:CWInvestigateInvariant = [Globalization.CultureInfo]::InvariantCulture
 

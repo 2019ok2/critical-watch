@@ -25,6 +25,11 @@ $script:CWSoftwareAllPattern = [regex]::new('^(?:\*|all|all versions)$', [Text.R
 # そのソフトそのものの製品名で、設定の名前の後に続いてよいもの（MongoDB Server、BIND 9、Drupal core、Confluence Data Center）。無くてもよい。
 $script:CWSoftwareOwnTail = [regex]::new('^(?: (?:server|core|oss|open source|community|edition|data center|[0-9]+))*$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWSoftwareConditionPattern = [regex]::new('^\s*(>=|<=|>|<|=)\s*(\S+)\s*$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
+# 開発元の名前を比べるときに見ない語（Docker, Inc. と Docker、The Apache Software Foundation と Apache）と、開発元の欄の、書いていないのと同じもの。
+$script:CWMakerWords = @('the', 'inc', 'incorporated', 'ltd', 'limited', 'llc', 'gmbh', 'corp', 'corporation', 'co', 'company', 'software', 'foundation', 'project', 'org', 'com')
+$script:CWMakerNone = @('', 'n a', 'na', 'unknown', 'unspecified', 'none')
+# そのソフトの CVE のうち、この割合以上で、開発元として書かれている名前を、そのソフトの開発元とする（7.1 の「ほかの開発元の製品」）。
+$script:CWMakerShare = 0.05
 # 版の文 -> 比べるための文。版の文だけで決まる値なので、使い回す。同じ版は、多くの記録に何度も現れる。
 $script:CWSoftwareVersionKeys = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 # 版の文 -> 数の並び。同じ理由で、使い回す。
@@ -384,6 +389,143 @@ function Test-CWSoftwareOwn {
     return $false
 }
 
+function Get-CWRowMaker {
+    # 行の開発元の名前を、比べるための形にしたもの: そろえて、見ない語を除き、つなぐ（Docker, Inc. は docker）。書いていなければ、空の文字列。
+    param([Parameter(Mandatory = $true)]$Row)
+    $cpe = Get-CWCpeNames ([string]$Row['Name'])
+    if ($null -ne $cpe) { $words = ConvertTo-CWNameWords $cpe.Vendor } else { $words = ConvertTo-CWNameWords ([string]$Row['Vendor']) }
+    if ($script:CWMakerNone -ccontains $words) { return '' }
+    $own = [string[]]@(foreach ($word in $words.Split(' ')) { if ($script:CWMakerWords -cnotcontains $word) { $word } })
+    if ($own.Length -eq 0) { return $words.Replace(' ', '') }
+    return $own -join ''
+}
+
+function Get-CWSoftwareMakers {
+    # 個別に入れたソフトの開発元（7.1 の「ほかの開発元の製品」）。Records は、NVD のすべての CVE を取った回の観測（CVE -> 観測）、Keys は、
+    # 設定の名前（そろえたもの）。そのソフトそのものの行がある CVE の、5% 以上で、開発元として書かれている名前と、ソフトの名前そのもの。
+    # 返すもの: 設定の名前 -> 開発元の名前の一覧（Get-CWRowMaker の形）。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records, [Parameter(Mandatory = $true)][string[]]$Keys)
+    # 同じ製品の行は、多くの CVE に現れるので、製品ごとにまとめてから見る。CPE の行は、版の前まで（開発元と製品の部分）が同じなら、同じ製品。
+    $places = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($id in $Records.Keys) {
+        if ($Records[$id]['Rejected'] -eq $true) { continue }
+        foreach ($row in $Records[$id]['Rows']) {
+            $text = [string]$row['Name']
+            if ($text.StartsWith($script:CWCpePrefix, [StringComparison]::OrdinalIgnoreCase)) { $text = $script:CWNvdCpeHead.Match($text).Value }
+            else { $text += "`n" + [string]$row['Vendor'] + "`n" + [string]$row['Item'] }
+            $place = $null
+            if (-not $places.TryGetValue($text, [ref]$place)) {
+                $place = [pscustomobject]@{ Row = $row; Words = (Get-CWRowWords $row); Ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
+                $places[$text] = $place
+            }
+            [void]$place.Ids.Add([string]$id)
+        }
+    }
+    $makers = [ordered]@{}
+    foreach ($key in $Keys) {
+        $phrases = Get-CWNamePhrases $key
+        $all = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $counts = @{}
+        foreach ($place in $places.Values) {
+            $near = $false
+            foreach ($phrase in $phrases) { if ($place.Words.Contains($phrase)) { $near = $true; break } }
+            if (-not $near -or -not (Test-CWSoftwareOwn -Row $place.Row -Phrases $phrases)) { continue }
+            $all.UnionWith($place.Ids)
+            $maker = Get-CWRowMaker $place.Row
+            if (-not $maker) { continue }
+            if (-not $counts.ContainsKey($maker)) { $counts[$maker] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
+            $counts[$maker].UnionWith($place.Ids)
+        }
+        $names = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($phrase in $phrases) { [void]$names.Add($phrase.Replace(' ', '')) }
+        foreach ($maker in $counts.Keys) { if ($counts[$maker].Count -ge $script:CWMakerShare * $all.Count) { [void]$names.Add($maker) } }
+        $makers[$key] = [string[]]@($names)
+    }
+    return $makers
+}
+
+function Get-CWRowPackage {
+    # 届け出た組織の行の、パッケージの名前。行の名前は、開発元、製品、パッケージの名前を、空白でつないだもの。書いていない行と、CPE の行は、空の文字列。
+    param([Parameter(Mandatory = $true)]$Row)
+    $name = [string]$Row['Name']
+    $head = ([string]$Row['Vendor'] + ' ' + [string]$Row['Item']).Trim()
+    if ($name.StartsWith($script:CWCpePrefix, [StringComparison]::OrdinalIgnoreCase) -or $name.Length -le $head.Length) { return '' }
+    return $name.Substring($head.Length).Trim()
+}
+
+function Test-CWNameIn {
+    # 文（Text）に、ソフトの名前（Phrases）のどれかが、語のまとまりとして入っているか。
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text, [Parameter(Mandatory = $true)][string[]]$Phrases)
+    $words = ConvertTo-CWNameWords $Text
+    foreach ($phrase in $Phrases) { if (Test-CWNamePhrase -Words $words -Phrase $phrase) { return $true } }
+    return $false
+}
+
+function Test-CWNameHead {
+    # 名前（Text）が、ソフトの名前（Phrases）のどれかで始まるか（netty-codec-mqtt と netty）。英字で終わる名前では、すぐ後の数字を見ない。
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text, [Parameter(Mandatory = $true)][string[]]$Phrases)
+    $words = ConvertTo-CWNameWords $Text
+    foreach ($phrase in $Phrases) {
+        if (-not $words.StartsWith($phrase, [StringComparison]::Ordinal)) { continue }
+        $rest = $words.Substring($phrase.Length)
+        if ([char]::IsLetter($phrase[$phrase.Length - 1])) { $rest = $rest.TrimStart([char[]]'0123456789') }
+        if ($rest.Length -eq 0 -or $rest.StartsWith(' ', [StringComparison]::Ordinal)) { return $true }
+    }
+    return $false
+}
+
+function Test-CWSoftwareOther {
+    # 名前に当たった NVD の行（Hits のすべて）が、どれも、ほかの開発元の、別の製品の行か（7.1 の「ほかの開発元の製品」）。そのソフトそのものの
+    # 行、開発元の分からない行（製品の記載が無く、説明文に当たったものも）、そのソフトの開発元（Makers）の行、パッケージの名前が、その
+    # ソフトの名前の行、そのソフトの部品かもしれない行が、1つでもあれば、$false。開発元をまだ決めていない（Makers が空）間も、$false。
+    # 部品かもしれない行: 配布元が、自分の製品に入っている、ソフトの部品を、パッケージの名前で書いたもの（Red Hat の netty-codec-mqtt）。
+    # 行の開発元は配布元なので、ほかの開発元とは言えない。別の製品（haproxy-rhel9）も、同じ形の名前なので、CVE の説明文（Text）にも、
+    # ソフトの名前があるときだけ、そうみなす。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Hits, [Parameter(Mandatory = $true)][string[]]$Phrases, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Makers, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    if ($Hits.Length -eq 0 -or $Makers.Length -eq 0) { return $false }
+    $said = Test-CWNameIn $Text $Phrases
+    foreach ($row in $Hits) {
+        if (Test-CWSoftwareOwn -Row $row -Phrases $Phrases) { return $false }
+        $maker = Get-CWRowMaker $row
+        if (-not $maker -or $Makers -ccontains $maker) { return $false }
+        # Red Hat は、パッケージを redis:6/redis と書く。
+        $package = Get-CWRowPackage $row
+        $last = $package.Substring($package.LastIndexOf('/') + 1)
+        foreach ($part in @($last, $last.Split(':')[0], $package.Split([char[]]'/:')[0])) {
+            if ($part -and (Test-CWSoftwareOwn -Row ([ordered]@{ Name = 'パッケージ ' + $part; Item = $part; Vendor = '' }) -Phrases $Phrases)) { return $false }
+        }
+        if (-not $said -or (Test-CWNameIn ([string]$row['Item']) $Phrases)) { continue }
+        foreach ($part in $last.Split(':')) { if (Test-CWNameHead $part $Phrases) { return $false } }
+    }
+    return $true
+}
+
+function Get-CWOtherNames {
+    # 定期報告に載せる、ほかの開発元の製品の名前。「製品名（開発元）」の形。届け出た組織が書いたもの。無ければ、NVD の CPE の、製品と開発元の部分。
+    # 製品名に、ソフトの名前（Phrases）が入っていなければ、当たったのはパッケージの名前なので、それを書く（eap8-log4j（Red Hat））。
+    # Rows は、NVD の記録の行（Select-CWSoftwareRows の Other）。影響なしの行と、Except（そろえた名前）に書いた製品の行は、載せない。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows, [Parameter(Mandatory = $true)][string[]]$Phrases, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Except)
+    $names = [Collections.Generic.List[string]]::new()
+    foreach ($isCpe in @($false, $true)) {
+        foreach ($row in $Rows) {
+            $cpe = Get-CWCpeNames ([string]$row['Name'])
+            if (($null -ne $cpe) -ne $isCpe -or [string]$row['Status'] -ceq 'NotAffected') { continue }
+            $name = [string]$row['Item']
+            if ($name -and $Except -ccontains (ConvertTo-CWNameWords $name)) { continue }
+            $maker = [string]$row['Vendor']
+            if ($isCpe) { $name = $name.Replace('\', '').Replace('_', ' '); $maker = $cpe.Vendor.Replace('\', '').Replace('_', ' ') }
+            else {
+                $package = Get-CWRowPackage $row
+                if ($package -and -not (Test-CWNameIn $name $Phrases)) { $name = $package }
+            }
+            if ($name) { $name += '（' + $maker + '）' } else { $name = $maker }
+            if (-not $names.Contains($name)) { $names.Add($name) }
+        }
+        if ($names.Count -gt 0) { break }
+    }
+    return , $names.ToArray()
+}
+
 function Get-CWSoftwareRowState {
     # そのソフトの行に、版（Text）が当たるか。@{ State = In（影響あり）、Out（影響なし）、Unsure（決められない）、None（版を書いていない）;
     # Named = 届け出た組織が、この版を、影響なしの項目に書いているか（名指し。途中で直ったと書いただけの changes は、含めない）;
@@ -607,7 +749,8 @@ function Select-CWSoftwareRows {
     #   版（Target の Versions）を書いていない: 最近のものだけ
     #   版を書いた: どれかの版に影響するもの。どの版にも影響しないものは、除く。決められないものは、最近のものだけ
     # 版は @{ Text; Also } の形で、Also（入れ替える前の版）があれば、そのどれかと状態が同じときだけ数える（版を変えた回の、前からの範囲。5.5）。
-    # 返すもの: 取得元 -> 行の一覧。版と比べた行は写しで、Label（名前と版）か、Unsure（影響するかを確かめられない）を持つ。
+    # 返すもの: @{ Rows = 取得元 -> 行の一覧。版と比べた行は写しで、Label（名前と版）か、Unsure（影響するかを確かめられない）を持つ; Other = 名前に
+    # 当たった NVD の行が、どれも、ほかの開発元の製品のもの（Test-CWSoftwareOther）なら、その行。違えば空。悪用を確認済みのものでは、いつも空 }。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources, [Parameter(Mandatory = $true)]$Target, [bool]$Kev)
     $hits = [ordered]@{}
     $modified = ''
@@ -622,11 +765,13 @@ function Select-CWSoftwareRows {
         $rows = Get-CWNamedRows -Rows $content['Rows'] -Description $text -Phrases $Target.Phrases
         if ($rows.Length -gt 0) { $hits[$source] = $rows }
     }
-    if ($hits.Count -eq 0) { return $hits }
+    if ($hits.Count -eq 0) { return @{ Rows = $hits; Other = [object[]]@() } }
     $recent = $Kev -or (Test-CWSoftwareRecent $modified ([string]$Target.Since))
-    if ($Target.Versions.Length -eq 0) { if ($recent) { return $hits }; return [ordered]@{} }
     $own = [object[]]@()
     if ($hits.Contains('NVD')) { $own = $hits['NVD'] }
+    $other = [object[]]@()
+    if ($recent -and -not $Kev -and $own.Length -gt 0 -and (Test-CWSoftwareOther -Hits $own -Phrases $Target.Phrases -Makers $Target.Makers -Text ([string]$Sources['NVD']['Content']['Description']))) { $other = $own }
+    if ($Target.Versions.Length -eq 0) { if (-not $recent) { $hits = [ordered]@{} }; return @{ Rows = $hits; Other = $other } }
     $found = [ordered]@{}
     $add = {
         param([string]$From, $Row, [string]$Label)
@@ -650,7 +795,7 @@ function Select-CWSoftwareRows {
         if ($hits.Contains('CISAKEV')) { foreach ($row in $hits['CISAKEV']) { & $add 'CISAKEV' $row $label } }
     }
     foreach ($source in @($found.Keys)) { $found[$source] = $found[$source].ToArray() }
-    return $found
+    return @{ Rows = $found; Other = $other }
 }
 
 function Test-CWSoftwareRecent {

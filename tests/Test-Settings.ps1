@@ -65,6 +65,8 @@ Assert-CWEqual 'NVD,NVDScore,CISAKEV,AmazonLinux2023,AmazonLinuxVEX,OracleMySQL,
 # 2. 使う取得元: CISA KEV はいつも。NVD は、個別に入れたソフトがあるときだけ。
 $only = (Read-Text '{"Products":[{"Name":"RHEL 8"}],"Software":[],"ScoreChange":{"Notify":true,"Direction":"Up","MinimumDifference":10,"NotifyNewScorer":false}}').Settings
 Assert-CWEqual 'NVDScore,CISAKEV,RedHat' ((Get-CWUsedSources $only) -join ',') 'RHEL 8 だけなら、NVD のスコア、CISA KEV と Red Hat。'
+$listed = (Read-Text '{"Products":[{"Name":"RHEL 8","Servers":["web01"]}],"Software":[],"ScoreChange":{"Notify":true,"Direction":"Up","MinimumDifference":10,"NotifyNewScorer":false}}').Settings
+Assert-CWEqual 'NVDScore,CISAKEV,RedHat,RedHatStreams' ((Get-CWUsedSources $listed) -join ',') 'サーバーの一覧で絞るなら、RHEL 8 の部品の期限も使う。'
 Assert-CWTrue ($only.ScoreChange.MinimumDifference -eq 10 -and $only.ScoreChange.Direction -ceq 'Up') '範囲の端の値は認める。'
 $soft = (Read-Text '{"Products":[],"Software":[{"Name":"Apache Tomcat"}],"ScoreChange":{"Notify":false,"Direction":"Both","MinimumDifference":0.5,"NotifyNewScorer":true}}').Settings
 Assert-CWEqual 'NVD,CISAKEV' ((Get-CWUsedSources $soft) -join ',') 'ソフトだけなら、NVD と CISA KEV。'

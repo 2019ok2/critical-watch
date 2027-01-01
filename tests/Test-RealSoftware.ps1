@@ -9,7 +9,7 @@
 #       知らせる。直近2か月に変更されたのに知らせなかったものは、どれも、その版に影響が無いと、原文に書いてある。
 #       いちばん新しい版だけを書く公開元（Oracle の Java、Node.js）では、同じ系列の後の版に残っていると検索が答えるものも、すべて知らせる。
 #       公開元が、設定と違う名前で書いたもの（OX Dovecot CE、Moby など）も、同じに比べる。
-#   (4) 版を書いていないソフト: 直近2か月に変更されたものと、KEV に載っているものだけを、すべて知らせる。
+#   (4) 版を書いていないソフト: 直近2か月に変更されたものと、KEV に載っているものだけを、すべて知らせる。(10) のものは、除く。
 #   (5) 製品名が「n/a」としか書かれていない CVE も、説明文に名前があれば、知らせる。
 #   (6) 版を加え、Except を外した回は、NVD から取り直さず、増えた分だけを、監視の開始として知らせる。
 #   (7) 版を新しいものに替えた回は、知らせたものを、もう一度知らせない。新しい版で初めて当たるものは、知らせる。
@@ -17,15 +17,18 @@
 #       知らせは増えない。
 #   (9) 後から KEV に載った CVE を、前に取った NVD の記録と合わせて決める。前の KEV の一覧、今の一覧の順に収集した結果が、今の一覧で1回だけ
 #       収集した結果と同じ（-OldKev を渡したときだけ）。
+#   (10) 名前の一部だけが同じで、開発元も違う製品の記載しか無い CVE は、1件ずつ知らせない。判定の記録の Others と、次の日の定期報告の、
+#       ソフトごとの件数と製品名が、原文から別に数えたものと同じ。KEV に載っているもの、開発元が同じか、書いていないもの、パッケージの名前が
+#       そのソフトの名前のもの、そのソフトの部品を、配布元が書いたもの（Red Hat の netty-codec-mqtt）は、1件ずつ知らせる。
 # 比べる相手は、収集のコードを使わずに作る。(1) は NVD の検索の応答、ほかは、収集が受け取った応答の原文を、テストが JSON として読んだもの
 # （記録への分け方だけは、収集のコードを使う。tests\Test-RealNvd.ps1 が確かめる）。
 # (8) は、tests\Test-RealNvdScore.ps1 が残した NVD のスコアの記録と、tests\Test-RealInstalledList.ps1 が残した本物の一覧を使う。
-#   動かし方: tests\Test-RealSoftware.ps1 -Online [-Part NoName、Servers または Kev] [-Again <前の回の記録の場所>] [-OldKev <控えた、前の KEV の一覧>]
-# Part: NoName は、版を書かない設定で、(4) と (5) だけを確かめる。Servers は (8) だけを、Kev は (9) だけを確かめる。
+#   動かし方: tests\Test-RealSoftware.ps1 -Online [-Part NoName、Others、Servers または Kev] [-Again <前の回の記録の場所>] [-OldKev <控えた、前の KEV の一覧>]
+# Part: NoName は、版を書かない設定で、(4) と (5) だけを確かめる。Others は (4)、(5)、(10) だけを、Servers は (8) だけを、Kev は (9) だけを確かめる。
 # Again: 前の回に NVD から取った記録と応答を使う。判定は、やり直す。NVD の読み取りのほかを直したときに、すべてを取り直さないため。設定の
 #   ソフトの名前は、前の回と同じでなければならない（名前が加わると、すべてを取り直すため）。版は、変えてよい。
 # OldKev: CISA の公式サイトの、実際の応答を控えたもの（JSON）。
-param([switch]$Online, [ValidateSet('', 'NoName', 'Servers', 'Kev')][string]$Part = '', [string]$Again, [string]$OldKev)
+param([switch]$Online, [ValidateSet('', 'NoName', 'Others', 'Servers', 'Kev')][string]$Part = '', [string]$Again, [string]$OldKev)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -139,6 +142,7 @@ $script:watching = {
 }
 
 $script:testShift = [TimeSpan]::Zero
+$script:testZone = $null
 function Set-TestClock([string]$Folder) {
     # 収集の時計を、記録のフォルダーの、NVD の調査が終わった時刻の1分後まで、戻す。NVD を取り直さない収集にするため。
     $script:testShift = [DateTimeOffset]::UtcNow - (ConvertFrom-CWTimeText ([string](Read-TestSite $Folder 'NVD')['Finished'])).AddMinutes(1)
@@ -164,6 +168,7 @@ function Invoke-TestRun([string]$Label, $Software, $Products = @(), [string]$Lis
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $more = @{ Clock = { [DateTimeOffset]::UtcNow - $script:testShift } }
     if ($Lists) { $more['ListDirectory'] = $Lists }
+    if ($null -ne $script:testZone) { $more['Zone'] = $script:testZone }
     $run = Invoke-CWCollection -DataDirectory $Folder -SettingsPath $path @more -Fetch $script:watching -Echo
     foreach ($step in $run.Steps) { if ([string]$step['Kind'] -cne 'Judgement') { Assert-CWTrue (@('Complete', 'Same') -ccontains [string]$step['Result']) ('最後まで読めた: ' + $step.Kind) } }
     Write-Output ('収集（' + $Label + '）: ' + [int]$clock.Elapsed.TotalSeconds + ' 秒') | Out-Host
@@ -189,6 +194,21 @@ function Test-TestName([string]$Text, [string[]]$Names) {
 function Test-TestSame([string]$Vendor, [string]$Product, [string[]]$Names) {
     # 製品（開発元の名前を付けても、付けなくてもよい）が、どれかの名前のソフトそのものか。後に「Server」や番号だけが続くものも、同じ。
     foreach ($name in $Names) { foreach ($text in @($Product, ($Vendor + ' ' + $Product))) { if ((Get-TestWords $text) -cmatch ('^' + (Get-TestWords $name) + '[0-9]*(?: (?:server|core|oss|open source|community|edition|data center|[0-9]+))*$')) { return $true } } }
+    return $false
+}
+
+function Test-TestItself($Place, [string[]]$Names) {
+    # 記載（Read-TestPlaces の1つ）が、どれかの名前のソフトそのものか。届け出た組織の記載では、製品名の始めに、空白か「/」で区切って書いた
+    # 開発元の名前を除いても見る（Apache Log4j、@feathersjs/mongodb）。
+    if (Test-TestSame $Place.Vendor $Place.Product $Names) { return $true }
+    if ($Place.Cpe) { return $false }
+    $own = (Get-TestWords $Place.Vendor).Split(' ')
+    $rest = [string]$Place.Product
+    while ($rest -match '^[ /]*([^ /]+)[ /]+(.*)$') {
+        $head, $rest = $Matches[1], $Matches[2]
+        if (@((Get-TestWords $head).Split(' ') | Where-Object { $own -cnotcontains $_ }).Count -gt 0) { return $false }
+        if (Test-TestSame '' $rest $Names) { return $true }
+    }
     return $false
 }
 
@@ -708,6 +728,164 @@ function Assert-TestKev($Told, $Software) {
     Write-Output ('確かめた: (9) 前の KEV の一覧（' + $known.Count + ' 件）の後に、今の一覧で収集した。後から載ったもののうち、版に影響しない ' + $quiet.Count + ' 件（' + ($quiet -join '、') + '）は届かず、影響する ' + $loud.Count + ' 件（' + ($loud -join '、') + '）は、KEV に載ったことが届いた。ほかの知らせは、1回だけ収集したときと同じ')
 }
 
+function New-TestZone([DateTimeOffset]$Midnight) {
+    # Midnight の時刻が、ちょうど日付の変わり目になる時間帯。NVD を取り直さない間（2時間）に、次の日の定期報告を作らせるため。
+    $minutes = -[int][Math]::Floor($Midnight.UtcDateTime.TimeOfDay.TotalMinutes)
+    if ($minutes -lt -720) { $minutes += 1440 }
+    return [TimeZoneInfo]::CreateCustomTimeZone('test', [TimeSpan]::FromMinutes($minutes), 'test', 'test')
+}
+
+function Get-TestMaker([string]$Vendor) {
+    # 開発元の名前を、そろえて、会社の形などの語を除き、つないだもの。書いていなければ、空の文字列。
+    $text = Get-TestWords $Vendor
+    if ($text -cmatch '^(?:n a|na|unknown|unspecified|none|)$') { return '' }
+    $short = ($text -creplace '\b(?:the|inc|incorporated|ltd|limited|llc|gmbh|corp|corporation|co|company|software|foundation|project|org|com)\b', '').Replace(' ', '')
+    if ($short) { return $short }
+    return $text.Replace(' ', '')
+}
+
+function Read-TestPlaces {
+    # 原文の、製品の記載を、同じ書き方のものごとにまとめる: @{ Words; Vendor; Product; Package; Maker; Cpe; All = CVE の一覧; Live = そのうち、影響
+    # なしとだけ書いたものではない CVE の一覧 }。
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    $clean = { param($Value) if ($Value -and $Value -notmatch '^\s*n/a\s*$') { return ([string]$Value).Trim() }; return '' }
+    $add = {
+        param([string]$Id, [string]$Vendor, [string]$Product, [string]$Package, [bool]$IsCpe, [bool]$IsLive)
+        $key = $Vendor + "`t" + $Product + "`t" + $Package + "`t" + $IsCpe
+        if (-not $found.ContainsKey($key)) { $found[$key] = [pscustomobject]@{ Words = ' ' + (Get-TestWords ($Vendor + ' ' + $Product + ' ' + $Package)) + ' '; Vendor = $Vendor; Product = $Product; Package = $Package; Maker = (Get-TestMaker $Vendor); Cpe = $IsCpe; All = [Collections.Generic.HashSet[string]]::new(); Live = [Collections.Generic.HashSet[string]]::new() } }
+        [void]$found[$key].All.Add($Id)
+        if ($IsLive) { [void]$found[$key].Live.Add($Id) }
+    }
+    foreach ($id in $script:cves.Keys) {
+        $cve = $script:cves[$id]
+        if ($cve['vulnStatus'] -ceq 'Rejected') { continue }
+        foreach ($source in $cve['affected']) {
+            foreach ($product in $source['affectedData']) {
+                $affecting = @(foreach ($entry in $product['versions']) { if ($entry['status'] -cne 'unaffected' -or $entry['changes']) { $entry } })
+                . $add $id (. $clean $product['vendor']) (. $clean $product['product']) (. $clean $product['packageName']) $false ($product['defaultStatus'] -cne 'unaffected' -or $affecting.Count -gt 0)
+            }
+        }
+        $seen = [Collections.Generic.HashSet[string]]::new()
+        foreach ($configuration in $cve['configurations']) { foreach ($node in $configuration['nodes']) { foreach ($match in $node['cpeMatch']) {
+                    if (-not $match['vulnerable']) { continue }
+                    $head = [regex]::Match([string]$match['criteria'], '^cpe:2\.3:[^:]*:(?:\\.|[^:\\])*:(?:\\.|[^:\\])*').Value
+                    if (-not $seen.Add($head)) { continue }
+                    $cpe = Split-TestCpe $head
+                    . $add $id $cpe[3] $cpe[4] '' $true $true
+                } } }
+    }
+    return , [object[]]@($found.Values)
+}
+
+function Get-TestOthers($Places, [string[]]$Names, [string[]]$Except) {
+    # ソフト（Names）の名前に当たる記載が、どれも、開発元の違う、別の製品のものである CVE -> 「製品名（開発元）」の一覧。KEV に載っているもの、直近2か月に変更
+    # されていないもの、通知の条件に当たらないものは、除く。
+    $pattern = ' (?:' + (@($Names | ForEach-Object { Get-TestWords $_ }) -join '|') + ')[0-9]* '
+    $hits = [Collections.Generic.List[object]]::new()
+    $own = [Collections.Generic.HashSet[string]]::new()
+    $counts = @{}
+    foreach ($place in $Places) {
+        if ($place.Words -cnotmatch $pattern) { continue }
+        $hits.Add($place)
+        if (-not (Test-TestItself $place $Names)) { continue }
+        $own.UnionWith($place.All)
+        if (-not $place.Maker) { continue }
+        if (-not $counts.ContainsKey($place.Maker)) { $counts[$place.Maker] = [Collections.Generic.HashSet[string]]::new() }
+        $counts[$place.Maker].UnionWith($place.All)
+    }
+    $makers = [string[]]@(@(foreach ($name in $counts.Keys) { if ($counts[$name].Count * 20 -ge $own.Count) { $name } }) + @(foreach ($name in $Names) { (Get-TestWords $name).Replace(' ', '') }))
+    $blocked = [Collections.Generic.HashSet[string]]::new()
+    $pieces = [Collections.Generic.HashSet[string]]::new()
+    $named = @{}
+    foreach ($place in $hits) {
+        $same = -not $place.Maker -or $makers -ccontains $place.Maker -or (Test-TestItself $place $Names)
+        if (-not $same -and $place.Package -and $place.Product) { foreach ($part in @($place.Package.Split('/')[-1], $place.Package.Split('/')[-1].Split(':')[0], $place.Package.Split([char[]]'/:')[0])) { if ($part -and (Test-TestSame '' $part $Names)) { $same = $true } } }
+        if ($same) { $blocked.UnionWith($place.All); continue }
+        # 製品名に無いソフトの名前で、パッケージの名前が始まり、説明文にもその名前がある CVE は、そのソフトの部品を、配布元が書いたもの。
+        if ($place.Package -and (' ' + (Get-TestWords $place.Product) + ' ') -cnotmatch $pattern -and @($place.Package.Split('/')[-1].Split(':') | Where-Object { (' ' + (Get-TestWords $_) + ' ') -cmatch ('^' + $pattern) }).Count -gt 0) {
+            foreach ($id in $place.All) { if (@($script:cves[$id]['descriptions'] | Where-Object { $_['lang'] -ceq 'en' -and (' ' + (Get-TestWords $_['value']) + ' ') -cmatch $pattern }).Count -gt 0) { [void]$pieces.Add($id) } }
+        }
+        $shown = $place.Product
+        if (-not $shown) { $shown = $place.Package }
+        if (-not $shown) { $shown = $place.Vendor }
+        if ($place.Cpe) { $shown = $shown.Replace('_', ' ') }
+        if ($Except -ccontains (Get-TestWords $shown)) { continue }
+        # 製品名に、ソフトの名前が無ければ、パッケージの名前。どれにも、開発元を付ける。
+        if (-not $place.Cpe -and $place.Package -and (' ' + (Get-TestWords $place.Product) + ' ') -cnotmatch $pattern) { $shown = $place.Package }
+        $maker = $place.Vendor
+        if ($place.Cpe) { $maker = $maker.Replace('_', ' ') }
+        if ($place.Product -or $place.Package) { $shown += '（' + $maker + '）' }
+        foreach ($id in $place.Live) { if (-not $named.ContainsKey($id)) { $named[$id] = @{ Maker = [Collections.Generic.List[string]]::new(); Cpe = [Collections.Generic.List[string]]::new() } }; if ($place.Cpe) { $named[$id].Cpe.Add($shown) } else { $named[$id].Maker.Add($shown) } }
+    }
+    $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
+    foreach ($id in $named.Keys) {
+        if ($blocked.Contains($id) -or $pieces.Contains($id) -or $script:kev.Contains($id) -or -not (Test-TestWanted $script:cves[$id]) -or -not (Test-TestRecent $script:cves[$id])) { continue }
+        if ($named[$id].Maker.Count -gt 0) { $found[$id] = $named[$id].Maker.ToArray() } else { $found[$id] = $named[$id].Cpe.ToArray() }
+    }
+    $number = @($pieces | Where-Object { -not $blocked.Contains($_) -and -not $script:kev.Contains($_) -and (Test-TestWanted $script:cves[$_]) -and (Test-TestRecent $script:cves[$_]) }).Count
+    Write-Output ('開発元（' + $Names[0] + '）: ' + ((@($makers | Sort-Object -Unique)) -join '、') + '。ほかの開発元の製品だけのもの ' + $found.Count + ' 件。そのソフトの部品を、配布元が書いたもの ' + $number + ' 件') | Out-Host
+    return $found
+}
+
+function Assert-TestOthers($First, $Told, $Software) {
+    # (10)。First は、最初の収集の結果、Told は、そこで1件ずつ知らせたもの、Software は、その設定。
+    $single = [Collections.Generic.HashSet[string]]::new()
+    foreach ($key in $Told.Keys) { $single.UnionWith([string[]]@($Told[$key])) }
+    $all = [Collections.Generic.HashSet[string]]::new()
+    $wanted = [ordered]@{}
+    $wrong = [Collections.Generic.List[string]]::new()
+    foreach ($name in $script:others.Keys) {
+        $mine = Get-TestTold $Told $name
+        $left = @{ Count = 0; Names = [Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase) }
+        foreach ($id in $script:others[$name].Keys) {
+            if ($mine.Contains($id)) { $wrong.Add($name + ' ' + $id) }
+            # ほかのソフトの分として、1件ずつ知らせたものは、ここには数えない。
+            if ($single.Contains($id)) { continue }
+            [void]$all.Add($id)
+            $left.Count++
+            foreach ($shown in $script:others[$name][$id]) { [void]$left.Names.Add($shown) }
+        }
+        if ($left.Count -gt 0) { $wanted[$name] = $left }
+    }
+    Assert-TestNone $wrong '(10) 開発元の違う、別の製品だけのものは、1件ずつ知らせない。知らせたもの'
+    $record = [string[]]@($First.Judgement['Others'])
+    foreach ($id in $all) { if ($record -cnotcontains $id) { $wrong.Add($id) } }
+    Assert-TestNone $wrong '(10) 1件ずつ知らせないものは、判定の記録の Others にある。無いもの'
+    foreach ($id in $record) { if (-not $all.Contains($id)) { $wrong.Add($id) } }
+    Assert-TestNone $wrong '(10) 判定の記録の Others にあるものは、どれも、開発元の違う、別の製品だけのもの。違うもの'
+    Assert-CWTrue ($all.Count -gt 0) '(10) 開発元の違う、別の製品だけのものがある。'
+    # 監視の開始の知らせには、件数だけがある。
+    $text = (Read-TestLines @(foreach ($message in $First.Judgement['Messages']) { if ([string]$message['Kind'] -ceq 'Start') { $message } })) -join "`n"
+    Assert-CWTrue ($text.Contains('ほかの開発元の製品 ' + $all.Count + '件は、1件ずつは知らせない')) '(10) 監視の開始の知らせに、件数がある。'
+    # 次の日の定期報告。最初の収集の記録の写しで、NVD を取り直さない間に、日付を変える。後の確かめの記録と時計は、動かさない。
+    $folder = Join-Path $root 'data-report'
+    Copy-Item -LiteralPath $kept -Destination $folder -Recurse
+    $shift = $script:testShift
+    $script:testShift = [DateTimeOffset]::UtcNow - $script:testMidnight.AddMinutes(15)
+    $next = Invoke-TestRun 'report' $Software @() '' $folder
+    $script:testShift = $shift
+    Assert-CWEqual 0 @($script:asked | Where-Object { $_.Contains('nvd.nist.gov/') }).Count '(10) 定期報告を作る収集は、NVD から取り直さない。'
+    $reports = @(foreach ($message in $next.Judgement['Messages']) { if ([string]$message['Kind'] -ceq 'Report') { $message } })
+    Assert-CWTrue ($reports.Count -gt 0) '(10) 次の日の定期報告がある。'
+    $shown = [ordered]@{}
+    $total = 0
+    $name = ''
+    foreach ($line in (Read-TestLines $reports)) {
+        if ($line -cmatch '^ほかの開発元の製品 ([0-9,]+)件。') { $total = [int]$Matches[1].Replace(',', ''); continue }
+        if ($total -eq 0) { if ($line -cmatch '^ほかの開発元の製品（名前の一部だけが同じ）') { Write-Output ('    ' + $line) | Out-Host }; continue }
+        if ($line -cmatch '^(.+?) ([0-9]+)件: (.*)$' -and $wanted.Contains($Matches[1])) { $name = $Matches[1]; $shown[$name] = @{ Count = [int]$Matches[2]; Text = $Matches[3] } }
+        elseif ($name -and $line.StartsWith($name + ' の続き: ', [StringComparison]::Ordinal)) { $shown[$name].Text += '、' + $line.Substring(($name + ' の続き: ').Length) }
+    }
+    Assert-CWEqual $all.Count $total '(10) 定期報告の件数。'
+    Assert-CWEqual (@($wanted.Keys) -join '、') (@($shown.Keys) -join '、') '(10) 定期報告に並ぶソフト。'
+    foreach ($name in $wanted.Keys) {
+        Assert-CWEqual $wanted[$name].Count $shown[$name].Count ('(10) 定期報告の、' + $name + ' の件数。')
+        $names = [string[]]@(foreach ($one in $wanted[$name].Names) { $flat = [regex]::Replace($one, '\s+', ' ').Trim(); if ($flat.Length -gt 60) { $flat.Substring(0, 60) + '…' } else { $flat } })
+        Assert-CWEqual ($names -join '、') $shown[$name].Text ('(10) 定期報告の、' + $name + ' の製品名。')
+    }
+    Write-Output ('確かめた: (10) 開発元の違う、別の製品だけの ' + $all.Count + ' 件（' + (@(foreach ($name in $wanted.Keys) { $name + ' ' + $wanted[$name].Count }) -join '、') + '）を、1件ずつは知らせず、次の日の定期報告に、件数と製品名を載せた')
+}
+
 function Assert-TestNone([Collections.Generic.List[string]]$Wrong, [string]$Message) { Assert-CWEqual 0 $Wrong.Count ($Message + ': ' + (($Wrong | Select-Object -First 10) -join '、')) }
 
 # 最初の収集。
@@ -720,6 +898,11 @@ if ($Again) {
     $bodies = Join-Path $Again 'responses'
     Copy-TestFirst $Again $data
 }
+# 定期報告を作らせるための、日付の変わり目。NVD の調査を始めた時刻の、90分後。
+$began = [DateTimeOffset]::UtcNow
+if ($Again) { $began = ConvertFrom-CWTimeText ([string](Read-TestSite $data 'NVD')['Started']) }
+$script:testMidnight = [DateTimeOffset]::new($began.UtcDateTime.Date, [TimeSpan]::Zero).AddMinutes([Math]::Floor($began.UtcDateTime.TimeOfDay.TotalMinutes) + 90)
+$script:testZone = New-TestZone $script:testMidnight
 $first = Invoke-TestRun 'first' $software
 if ($Again) { Assert-CWEqual 0 @($script:asked | Where-Object { $_.Contains('nvd.nist.gov/') }).Count '前の回の記録を使う収集は、NVD から取り直さない（設定のソフトの名前が、前の回と同じ）。' }
 Copy-Item -LiteralPath $data -Destination $kept -Recurse
@@ -764,6 +947,16 @@ foreach ($name in $plain.Keys) {
 Assert-TestNone $wrong '(5) 製品名が n/a だけで、説明文に名前がある CVE を、すべて知らせる。知らせなかったもの'
 if ($count -eq 0) { Write-Output '確かめていない: (5) 直近2か月に、製品名が n/a だけで、名前に当たる CVE が無かった' } else { Write-Output ('確かめた: (5) 製品名が n/a だけで、説明文に名前がある ' + $count + ' 件を、すべて知らせた') }
 
+# (10) 名前の一部だけが同じで、開発元も違う製品だけのもの。ソフトの名前 -> CVE -> 製品名。
+$places = Read-TestPlaces
+$script:others = [ordered]@{}
+foreach ($entry in $software) {
+    $name = [string]$entry['Name']
+    if ($plain.Contains($name)) { $script:others[$name] = Get-TestOthers $places $plainNames[$name] @($plain[$name] | ForEach-Object { Get-TestWords $_ }); continue }
+    $names = [string[]]@(@($name) + @(foreach ($one in $versioned) { if ($one.Name -ceq $name -and $one.ContainsKey('Others')) { $one.Others } }) | Select-Object -Unique)
+    $script:others[$name] = Get-TestOthers $places $names @()
+}
+
 # (4) 版を書いていないソフト。Except で除いた行だけの CVE は、数えない。
 foreach ($name in $plain.Keys) {
     $own = Get-TestTold $told $name
@@ -785,13 +978,15 @@ foreach ($name in $plain.Keys) {
         }
         foreach ($configuration in $cve['configurations']) { foreach ($node in $configuration['nodes']) { foreach ($match in $node['cpeMatch']) { $cpe = Split-TestCpe ([string]$match['criteria']); if ($match['vulnerable'] -and (Test-TestName ($cpe[3] + ' ' + $cpe[4]) $plainNames[$name]) -and $keys -cnotcontains (Get-TestWords $cpe[4])) { $hits++ } } } }
         if ($bare.ContainsKey($id) -and (Test-TestName $bare[$id] $plainNames[$name])) { $hits++ }
-        $wanted = $hits -gt 0 -and (Test-TestWanted $cve) -and (Test-TestRecent $cve)
+        $wanted = $hits -gt 0 -and (Test-TestWanted $cve) -and (Test-TestRecent $cve) -and -not $script:others[$name].ContainsKey($id)
         if ($wanted -ne $own.Contains($id)) { $wrong.Add($id) }
     }
     Assert-TestNone $wrong ('(4) 版を書いていない ' + $name + ' は、直近2か月に変更されたものと、KEV に載っているものだけを知らせる。違うもの')
     Write-Output ('確かめた: (4) ' + $name + ' ' + $own.Count + ' 件')
 }
+Assert-TestOthers $first $told $software
 if ($Part -ceq 'NoName') { Write-Output ('合格 Test-RealSoftware（確かめた部分は NoName で、使った版は ' + $PSVersionTable.PSVersion + '）'); return }
+if ($Part -ceq 'Others') { Write-Output ('合格 Test-RealSoftware（確かめた部分は Others で、使った版は ' + $PSVersionTable.PSVersion + '）'); return }
 
 function Get-TestNames($Entry) { return , [string[]]@(@($Entry.Name) + @(if ($Entry.ContainsKey('Others')) { $Entry.Others })) }
 
@@ -827,7 +1022,7 @@ function Assert-TestVersion($Entry, $Told, [string[]]$Skip) {
         if (-not $near) { continue }
         $cve = $script:cves[$id]
         if ($unsure.Contains($id)) { if (-not (Test-TestRecent $cve)) { $wrong.Add($id + '（古いのに知らせた）') }; continue }
-        if ($bare.ContainsKey($id) -or -not (Test-TestWanted $cve)) { continue }
+        if ($bare.ContainsKey($id) -or $script:others[$Entry.Name].ContainsKey($id) -or -not (Test-TestWanted $cve)) { continue }
         $said = Get-TestSaid $cve $names $Entry.Version
         if ($said.In + $said.Out + $said.Open + $said.Older -eq 0) { continue }
         # このソフトそのものに影響があると書いてあるのに、知らせていない。届け出た組織が、影響なしと名指ししたものと、系列をまとめて

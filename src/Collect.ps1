@@ -13,7 +13,7 @@
 # Observations.ps1、Investigate.ps1、Secrets.ps1、Teams.ps1 と、src/sources/、src/investigations/ のすべて。
 
 # 判定の記録として認めるのに要る項目（4.2）。
-$script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Completed', 'Since', 'Changed', 'Seen', 'SeenRows', 'Problems')
+$script:CWJudgementFields = @('RunId', 'Collection', 'Settings', 'Inputs', 'Completed', 'Software', 'Changed', 'Seen', 'SeenRows', 'Problems')
 # 読めない記録の知らせに ID と理由を載せる数と、理由の長さ（5.8）。すべては調査の記録に残す。
 $script:CWUnreadShown = 10
 $script:CWUnreadReasonLength = 80
@@ -181,16 +181,17 @@ function Resolve-CWNvdInputs {
     # Again: 前の判定で使った記録も、初めから読み直す（5.5）。
     # Input = ここまで見た、いちばん新しい記録の ID（次の判定は、これより後を使う）。
     # Reads = 使う記録（@{ Id; Records; Unread; Cleared }）。Completed = 最後まで取れた、最後の調査の
-    # ID。Since = 個別に入れたソフト（そろえた名前）-> 確かめた範囲の始め。Unreadable = 読めないファイル。
+    # ID。Software = 個別に入れたソフト（そろえた名前）-> @{ Since = 最近のものの始め; Makers = 開発元（まだ決めていなければ、空） }（7.1）。
+    # Unreadable = 読めないファイル。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
-        [AllowNull()][AllowEmptyString()][string]$PreviousInput, [AllowNull()][AllowEmptyString()][string]$PreviousCompleted, [AllowNull()]$PreviousSince, [switch]$Again
+        [AllowNull()][AllowEmptyString()][string]$PreviousInput, [AllowNull()][AllowEmptyString()][string]$PreviousCompleted, [AllowNull()]$PreviousSoftware, [switch]$Again
     )
     $folder = Get-CWSiteFolder $DataDirectory 'NVD'
-    $result = [ordered]@{ Newest = $null; Input = $null; Reads = @(); Completed = $null; Since = [ordered]@{}; Unreadable = @() }
+    $result = [ordered]@{ Newest = $null; Input = $null; Reads = @(); Completed = $null; Software = [ordered]@{}; Unreadable = @() }
     if ($PreviousInput) { $result.Input = $PreviousInput }
     if ($PreviousCompleted) { $result.Completed = $PreviousCompleted }
-    if ($null -ne $PreviousSince) { foreach ($name in $PreviousSince.Keys) { $result.Since[[string]$name] = [string]$PreviousSince[$name] } }
+    if ($null -ne $PreviousSoftware) { foreach ($name in $PreviousSoftware.Keys) { $result.Software[[string]$name] = $PreviousSoftware[$name] } }
     $reads = [Collections.Generic.List[object]]::new()
     $unreadable = [Collections.Generic.List[string]]::new()
     foreach ($id in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
@@ -202,14 +203,26 @@ function Resolve-CWNvdInputs {
         $result.Newest = $record
         $kind = [string]$record['Result']
         # 使うのをやめた。また使い始めたときは、初めてのときと同じに確かめ直す（5.5）。
-        if ($kind -ceq 'Unused') { $result.Completed = $null; $result.Since = [ordered]@{}; continue }
+        if ($kind -ceq 'Unused') { $result.Completed = $null; $result.Software = [ordered]@{}; continue }
         if ($kind -cne 'Complete' -and $kind -cne 'Partial') { continue }
         $reads.Add([ordered]@{ Id = $id; Records = $record['Records']; Unread = (Get-CWItems $record['Unread']); Cleared = @() })
         $result.Completed = $id
         if (Test-CWKey $record 'Targets') {
-            $since = [ordered]@{}
-            foreach ($entry in (Get-CWItems $record['Targets'])) { $since[(ConvertTo-CWNameWords ([string]$entry['Name']))] = [string]$entry['Since'] }
-            $result.Since = $since
+            # 開発元は、すべての CVE を取った回の記録で、まだ決めていないソフトの分だけを決め、後から動かさない（7.1 の「ほかの開発元の製品」）。
+            $checked = [ordered]@{}
+            $open = [Collections.Generic.List[string]]::new()
+            foreach ($entry in (Get-CWItems $record['Targets'])) {
+                $key = ConvertTo-CWNameWords ([string]$entry['Name'])
+                $makers = [object[]]@()
+                if (Test-CWKey $result.Software $key) { $makers = Get-CWItems $result.Software[$key]['Makers'] }
+                if ($makers.Length -eq 0) { $open.Add($key) }
+                $checked[$key] = [ordered]@{ Since = [string]$entry['Since']; Makers = $makers }
+            }
+            if ($kind -ceq 'Complete' -and $record['Whole'] -eq $true -and $open.Count -gt 0) {
+                $decided = Get-CWSoftwareMakers -Records $record['Records'] -Keys $open.ToArray()
+                foreach ($key in $open) { $checked[$key]['Makers'] = $decided[$key] }
+            }
+            $result.Software = $checked
         }
     }
     $result.Reads = $reads.ToArray()
@@ -361,12 +374,13 @@ function Get-CWReport {
     # Start = その回の監視の開始（無ければ $null）。Standing = 今も条件に当たるもの（Get-CWStanding の結果）。
     # Lists = サーバーの一覧で絞る製品（Get-CWListInfo の形）。Updated = 更新済みなので知らせていないものの数。
     # Restart = 更新は入っているが、再起動が要るパッケージ。Unused = コンテナーか Flatpak の分で、使っていないので知らせていないものの数。
-    # Sendable = Teams の送り先を使えるか。Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
+    # Streams = サポートがもうすぐ終わるか、終わった RHEL 8 の部品（Get-CWEndingStreams の結果）。Sendable = Teams の送り先を使えるか。
+    # Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)]$Previous, [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][string]$Day,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Events, [AllowNull()]$Start, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Problems,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Sources, [Parameter(Mandatory = $true)]$Completed,
-        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [switch]$Sendable, [Parameter(Mandatory = $true)]$Standing, [AllowEmptyCollection()][object[]]$Lists = @(), [int]$Updated, [AllowEmptyCollection()][string[]]$Restart = @(), [int]$Unused, [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
+        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [switch]$Sendable, [Parameter(Mandatory = $true)]$Standing, [AllowEmptyCollection()][object[]]$Lists = @(), [int]$Updated, [AllowEmptyCollection()][string[]]$Restart = @(), [int]$Unused, [AllowEmptyCollection()][object[]]$Streams = @(), [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
     )
     $from = [string]$Previous['Judgement']
     $reasons = [Collections.Generic.List[string]]::new()
@@ -386,11 +400,14 @@ function Get-CWReport {
             else { $important.Remove($key) }
         }
     }
+    # 前の報告を作った判定の記録。最初の報告では、$null。
+    $last = $null
     foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'judgements') -Extension '.json' -Pattern $script:CWRunIdPattern)) {
         # 最初の報告には、初めての収集の分も載せる（5.7）。
-        if (-not $Previous['First'] -and [string]::CompareOrdinal($id, $from) -le 0) { continue }
+        if (-not $Previous['First'] -and [string]::CompareOrdinal($id, $from) -lt 0) { continue }
         $read = Read-CWJsonFile -Path (Join-Path $DataDirectory ('judgements\' + $id + '.json'))
         if (-not (Test-CWJudgementRecord -Read $read -Id $id)) { continue }
+        if (-not $Previous['First'] -and $id -ceq $from) { $last = $read.Value; continue }
         & $take $read.Value['Events'] $read.Value['Start']
     }
     & $take $Events $Start
@@ -424,6 +441,23 @@ function Get-CWReport {
         Pending = $Standing.Pending; NoPlan = $Standing.NoPlan; UrgentScore = $Settings.UrgentScore; Problems = $Problems; OldestUnsent = $OldestUnsent; Sendable = [bool]$Sendable
     }
     if ($Lists.Count -gt 0) { $report['Lists'] = $Lists; $report['Updated'] = $Updated; $report['Restart'] = $Restart; $report['Unused'] = $Unused }
+    # RHEL 8 の部品の期限と、ほかの開発元の製品（7.1）は、前の報告のときから増えた分だけを載せる（5.7）。前の報告の記録を読めなければ、今あるもののすべて。
+    $mark = { param($Entry) [string]$Entry['Name'] + '|' + [string]$Entry['End'] + '|' + [string]$Entry['Phase'] }
+    $told = [string[]]@()
+    if (Test-CWKey $last 'Streams') { $told = [string[]]@(foreach ($entry in (Get-CWItems $last['Streams'])) { & $mark $entry }) }
+    $report['Streams'] = [object[]]@(foreach ($entry in $Streams) { if ($told -cnotcontains (& $mark $entry)) { $entry } })
+    $toldKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    if (Test-CWKey $last 'Others') { $toldKeys.UnionWith([string[]](Get-CWItems $last['Others'])) }
+    $keys = [string[]]@(foreach ($key in $Standing.Others.Keys) { if (-not $toldKeys.Contains($key)) { $key } })
+    $groups = [Collections.Generic.List[object]]::new()
+    foreach ($target in $Settings.Software) {
+        $mine = [string[]]@(foreach ($key in $keys) { if ($Standing.Others[$key].Contains([string]$target.Name)) { $key } })
+        if ($mine.Length -eq 0) { continue }
+        $names = [Collections.Generic.SortedSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($key in $mine) { foreach ($name in $Standing.Others[$key][[string]$target.Name]) { [void]$names.Add($name) } }
+        $groups.Add([ordered]@{ Name = [string]$target.Name; Number = $mine.Length; Products = [string[]]@($names) })
+    }
+    $report['Others'] = [ordered]@{ Number = $keys.Length; Groups = $groups.ToArray() }
     return $report
 }
 
@@ -631,7 +665,7 @@ function Invoke-CWCollection {
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory,
         [string]$SettingsPath = $script:CWSettingsPath,
-        [ValidateSet('', 'NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'RdsMySQL', 'RedHat')][string]$Source = '',
+        [ValidateSet('', 'NVD', 'NVDScore', 'CISAKEV', 'AmazonLinux2023', 'AmazonLinuxVEX', 'OracleMySQL', 'RdsMySQL', 'RedHat', 'RedHatStreams')][string]$Source = '',
         [string]$ListDirectory = $script:CWListDirectory,
         [string]$SecretDirectory = '',
         [scriptblock]$Fetch = {
@@ -719,7 +753,8 @@ function Invoke-CWCollection {
                 elseif ($name -ceq 'AmazonLinuxVEX') { $step = Invoke-CWAlasVexInvestigation -Context $context }
                 elseif ($name -ceq 'OracleMySQL') { $step = Invoke-CWOracleMySqlInvestigation -Context $context }
                 elseif ($name -ceq 'RdsMySQL') { $step = Invoke-CWRdsMySqlInvestigation -Context $context }
-                else { $step = Invoke-CWRedHatInvestigation -Context $context }
+                elseif ($name -ceq 'RedHat') { $step = Invoke-CWRedHatInvestigation -Context $context }
+                else { $step = Invoke-CWRedHatStreamsInvestigation -Context $context }
                 if ($null -ne $step) { $steps.Add([ordered]@{ RunId = $step.RunId; Kind = $step.Source; Result = $step.Result }) }
             }
         }
@@ -727,14 +762,15 @@ function Invoke-CWCollection {
         # 判定（8章の手順5）。まず、判定が使う調査の記録を選ぶ（7.1）。
         $judgedAt = & $Clock
         $judgementId = New-CWStepId $context
-        $previousInputs = @{}; $previousCompleted = @{}; $previousSince = @{}; $previousProblems = @()
+        $previousInputs = @{}; $previousCompleted = @{}; $previousSoftware = @{}; $previousProblems = @()
         if ($null -ne $latest) {
-            $previousInputs = $latest['Inputs']; $previousCompleted = $latest['Completed']; $previousSince = $latest['Since']
+            $previousInputs = $latest['Inputs']; $previousCompleted = $latest['Completed']; $previousSoftware = $latest['Software']
             $previousProblems = Get-CWItems $latest['Problems']
         }
         $inputIds = [ordered]@{}
         $completed = [ordered]@{}
-        $since = [ordered]@{}
+        # NVD で確かめている、個別に入れたソフト（Resolve-CWNvdInputs の Software のうち、設定にあるもの）。
+        $software = [ordered]@{}
         $resolved = [ordered]@{}
         # 判定し直す要があるか（8章）。前の判定と、設定も、サーバーの一覧も、使う調査の記録も同じなら、行わない。
         $same = $null -ne $latest -and $null -ne $settings -and $null -ne $before -and (Get-CWSettingsText $before) -ceq (Get-CWSettingsText $settings)
@@ -746,8 +782,8 @@ function Invoke-CWCollection {
             if (Test-CWKey $previousInputs $name) { $wasInput = [string]$previousInputs[$name] }
             if (Test-CWKey $previousCompleted $name) { $wasCompleted = [string]$previousCompleted[$name] }
             if ($name -ceq 'NVD') {
-                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSince $previousSince -Again:$again
-                foreach ($target in $settings.Software) { if (Test-CWKey $found.Since ([string]$target.Key)) { $since[[string]$target.Key] = $found.Since[[string]$target.Key] } }
+                $found = Resolve-CWNvdInputs -DataDirectory $DataDirectory -PreviousInput $wasInput -PreviousCompleted $wasCompleted -PreviousSoftware $previousSoftware -Again:$again
+                foreach ($target in $settings.Software) { if (Test-CWKey $found.Software ([string]$target.Key)) { $software[[string]$target.Key] = $found.Software[[string]$target.Key] } }
                 # 前の判定より後の NVD の記録に、観測か、読めない記録があれば、判定し直す。
                 foreach ($read in $found.Reads) { if ($read.Records.Count -gt 0 -or @($read.Unread).Count -gt 0) { $same = $false } }
             }
@@ -767,7 +803,7 @@ function Invoke-CWCollection {
         # 確かめている範囲（最後まで取れた取得元と、NVD で確かめているソフト）が変わった回も、判定し直す。
         # 監視の開始を知らせるため（5.5）。
         if ($same) {
-            if ((ConvertTo-CWJson (Get-CWOrderedCopy $since)) -cne (ConvertTo-CWJson (Get-CWOrderedCopy $previousSince))) { $same = $false }
+            if ((ConvertTo-CWJson (Get-CWOrderedCopy $software)) -cne (ConvertTo-CWJson (Get-CWOrderedCopy $previousSoftware))) { $same = $false }
             if ((@((Get-CWOrderedCopy $completed -Order $script:CWSourceOrder).Keys) -join '|') -cne (@((Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder).Keys) -join '|')) { $same = $false }
         }
 
@@ -792,12 +828,26 @@ function Invoke-CWCollection {
             }
         }
 
+        # サーバーに入っている RHEL 8 の部品のうち、サポートがもうすぐ終わるものと、終わったもの（7.1 の「RHEL 8 の部品の期限」）。定期報告に使う。
+        # 読めた期限が無い回は、前の判定のまま。
+        $streams = @()
+        if ((Test-CWKey $latest 'Streams') -and ($null -eq $settings -or $use -ccontains 'RedHatStreams')) { $streams = Get-CWItems $latest['Streams'] }
+        if ($resolved.Contains('RedHatStreams') -and $listRead.Lists.Contains('RHEL 8')) {
+            $found = $resolved['RedHatStreams']
+            $read = $found.Record
+            if ($null -eq $read -and $found.Input) { $read = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'RedHatStreams' -Id $found.Input }
+            if ($null -ne $read -and (Test-CWKey $read 'Records')) { $streams = Get-CWEndingStreams -Streams $read['Records'] -List $listRead.Lists['RHEL 8'] -Day ([TimeZoneInfo]::ConvertTime($startedAt, $Zone).DateTime) }
+        }
+
         $judged = $null
         # 更新済みなので知らせていないもの。判定しない回は、前の判定のまま。
         $updated = @()
         $restart = @()
         $unused = @()
         if ($null -ne $latest -and (Test-CWKey $latest 'Updated')) { $updated = Get-CWItems $latest['Updated']; $restart = Get-CWItems $latest['Restart']; $unused = Get-CWItems $latest['Unused'] }
+        # ほかの開発元の製品だけで当たるので、1件ずつは知らせていないもの（7.1）。同じ。
+        $others = @()
+        if ($null -ne $latest -and (Test-CWKey $latest 'Others')) { $others = Get-CWItems $latest['Others'] }
         $change = [ordered]@{ Changed = [ordered]@{}; Seen = [ordered]@{}; SeenRows = [ordered]@{} }
         if ($null -ne $settings -and -not $same) {
             # 使う調査の記録の観測を読む。前の判定で使った記録も、もう一度使う（7.1）。
@@ -805,7 +855,7 @@ function Invoke-CWCollection {
             # NVD のスコア。読めなければ $null で、前の判定で使った値を保つ（7.1）。
             $nvdScores = $null
             foreach ($name in $use) {
-                if ($name -ceq 'RdsMySQL') { continue }
+                if ($name -ceq 'RdsMySQL' -or $name -ceq 'RedHatStreams') { continue }
                 if ($name -ceq 'NVDScore') {
                     if (-not $completed.Contains($name)) { continue }
                     $table = Read-CWNvdScoreTable -DataDirectory $DataDirectory -Id $completed[$name]
@@ -838,7 +888,7 @@ function Invoke-CWCollection {
             $state.Settings = $before
             $state.Lists = $wasLists
             $state.Completed = Get-CWOrderedCopy $previousCompleted -Order $script:CWSourceOrder
-            $state.Since = Get-CWOrderedCopy $previousSince
+            $state.Software = Get-CWOrderedCopy $previousSoftware
             Write-CWProgress $context ('過去の一覧: 判定の記録 ' + (Format-CWCount $history.Count) + ' 個、残している記録 ' + (Format-CWCount $state.Records.Count) + ' 件')
             # 後から KEV に載った CVE の、NVD の記載を加える（7.1 の「CISA KEV」）。NVD の記録を初めから読み直す回には、要らない。
             if ($inputs.Contains('CISAKEV') -and $resolved.Contains('NVD') -and (Test-CWKey $previousInputs 'NVD') -and -not $again -and [string]$inputs['CISAKEV'][0].Id -cne [string]$previousInputs['CISAKEV']) {
@@ -853,10 +903,11 @@ function Invoke-CWCollection {
                 $used = Read-CWUsedNvd -DataDirectory $DataDirectory -Until ([string]$previousInputs['NVD']) -Keys $added.ToArray()
                 if ($used.Length -gt 0) { $inputs['NVD'] = [object[]]@(foreach ($read in $used) { $read }; if ($inputs.Contains('NVD')) { foreach ($read in $inputs['NVD']) { $read } }) }
             }
-            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Since $since -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores
+            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Software $software -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores
             $updated = $judged.Updated
             $restart = $judged.Restart
             $unused = $judged.Unused
+            $others = $judged.Others
             $change = Get-CWStateChange -Before $state.Records -After $judged.State.Records -Touched ([string[]]@($judged.Touched))
         }
 
@@ -957,7 +1008,7 @@ function Invoke-CWCollection {
                         $covered = [Collections.Generic.List[object]]::new()
                         $pending = [Collections.Generic.List[string]]::new()
                         foreach ($target in $settings.Software) {
-                            if (Test-CWKey $since ([string]$target.Key)) { $covered.Add([ordered]@{ Name = [string]$target.Name; Since = $since[[string]$target.Key]; Versioned = ($target.Versions.Length -gt 0) }) }
+                            if (Test-CWKey $software ([string]$target.Key)) { $covered.Add([ordered]@{ Name = [string]$target.Name; Since = [string]$software[[string]$target.Key]['Since']; Versioned = ($target.Versions.Length -gt 0) }) }
                             else { $pending.Add([string]$target.Name) }
                         }
                         $entry['Since'] = $covered.ToArray()
@@ -995,8 +1046,8 @@ function Invoke-CWCollection {
                 # 修正版の無いものの件数（5.7）。判定しなかった回は、判定の記録から、過去の一覧を組み立てて数える。
                 $after = $null
                 if ($null -ne $judged) { $after = $judged.State } else { $after = Read-CWJudgedRecords -DataDirectory $DataDirectory }
-                $standing = Get-CWStanding -State $after -Settings $settings -Since $since -Rds $rds -Lists $listRead.Lists
-                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Sendable:$sendable -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Updated $updated.Length -Restart $restart -Unused $unused.Length -Finished (& $Clock)
+                $standing = Get-CWStanding -State $after -Settings $settings -Software $software -Rds $rds -Lists $listRead.Lists
+                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Sendable:$sendable -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Updated $updated.Length -Restart $restart -Unused $unused.Length -Streams $streams -Finished (& $Clock)
                 foreach ($message in (New-CWReportMessages -Report $report -Zone $Zone)) { $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text }) }
                 $reported = [ordered]@{ Day = $day; Judgement = $judgementId; First = $false }
             }
@@ -1004,17 +1055,17 @@ function Invoke-CWCollection {
         }
 
         # 判定の記録（7.2）。脆弱性の判定を行わなかった回も、保存する。ここで、出来事と、メッセージの
-        # 内容が確定する。通った設定が無い回は、前の判定の Inputs、Completed、Since を、そのまま写す。
+        # 内容が確定する。通った設定が無い回は、前の判定の Inputs、Completed、Software を、そのまま写す。
         $settingsData = $null
         $targets = [Collections.Generic.List[object]]::new()
         if ($null -ne $settings) {
             $settingsData = ConvertTo-CWSettingsData $settings
             foreach ($target in $settings.Targets) { $targets.Add([ordered]@{ Name = [string]$target.Name; Kind = [string]$target.Kind }) }
         }
-        else { $inputIds = Get-CWOrderedCopy $previousInputs; $completed = Get-CWOrderedCopy $previousCompleted; $since = Get-CWOrderedCopy $previousSince }
+        else { $inputIds = Get-CWOrderedCopy $previousInputs; $completed = Get-CWOrderedCopy $previousCompleted; $software = Get-CWOrderedCopy $previousSoftware }
         $record = [ordered]@{
             RunId = $judgementId; Started = (Format-CWTimeText $judgedAt); Finished = (Format-CWTimeText (& $Clock)); Collection = $runId
-            Settings = $settingsData; Inputs = $inputIds; Completed = $completed; Targets = $targets.ToArray(); Since = $since
+            Settings = $settingsData; Inputs = $inputIds; Completed = $completed; Targets = $targets.ToArray(); Software = $software
             Changed = $change.Changed; Seen = $change.Seen; SeenRows = $change.SeenRows
             Events = $events; Start = $start; Warnings = $warnings; Report = $reported
             Problems = $problems.Active; ProblemEvents = $problems.Events; Messages = $messages.ToArray()
@@ -1022,7 +1073,8 @@ function Invoke-CWCollection {
         # 絞り込みに使った一覧。次の収集で、一覧が使えないときと、一覧が変わったかを決めるときに使う（7.4、8章）。
         $usedLists = $listRead.Lists
         if ($null -eq $settings) { $usedLists = $wasLists }
-        if ($null -ne $usedLists -and $usedLists.Count -gt 0) { $record['Servers'] = $usedLists; $record['Updated'] = $updated; $record['Restart'] = $restart; $record['Unused'] = $unused }
+        if ($null -ne $usedLists -and $usedLists.Count -gt 0) { $record['Servers'] = $usedLists; $record['Updated'] = $updated; $record['Restart'] = $restart; $record['Unused'] = $unused; $record['Streams'] = $streams }
+        if ($software.Count -gt 0) { $record['Others'] = $others }
         Write-CWNewFile -Path (Join-Path (Join-Path $DataDirectory 'judgements') ($judgementId + '.json')) -Text (ConvertTo-CWJson $record)
         $problemText = Get-CWProblemSummary $problems
         if ($null -ne $judged) {
@@ -1031,6 +1083,7 @@ function Invoke-CWCollection {
             if ($null -ne $start) { $text += '。監視の開始 ' + (Format-CWStartCounts $start) }
             if ($updated.Length -gt 0) { $text += '。更新済みなので知らせないもの ' + (Format-CWCount $updated.Length) + ' 件' }
             if ($unused.Length -gt 0) { $text += '。コンテナーか Flatpak の分で、使っていないので知らせないもの ' + (Format-CWCount $unused.Length) + ' 件' }
+            if ($others.Length -gt 0) { $text += '。ほかの開発元の製品なので、1件ずつは知らせないもの ' + (Format-CWCount $others.Length) + ' 件' }
             Write-CWProgress $context ($text + '。残している記録 ' + (Format-CWCount $judged.State.Records.Count) + ' 件（変わった記録 ' + (Format-CWCount $change.Changed.Count) + ' 件）。' + $problemText)
         }
         elseif ($null -eq $settings) { Write-CWProgress $context ('判定: 通った設定が無い。脆弱性の判定は行わない。' + $problemText) }

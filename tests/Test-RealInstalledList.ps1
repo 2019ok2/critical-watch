@@ -197,7 +197,9 @@ INNER
   unshare --mount --pid --fork bash -c "mount -t proc proc '$root/proc'; for x in null zero random urandom; do touch '$root/dev/'\$x; mount --bind /dev/\$x '$root/dev/'\$x; done; chroot '$root' /bin/bash /parts.sh ${*:2}" || return 1
   cp "$root"/lists/*.txt "$OUT/$1.txt"
 }
-rhelparts() { image rhelparts https://registry.access.redhat.com ubi8/ubi latest '' && parts rhelparts 8 python39 python39-pip; }
+rhelparts() { # サポートの期限が RHEL 8 と違う部品（tests/Test-RealStreams.ps1 が使う）も入れる
+  image rhelparts https://registry.access.redhat.com ubi8/ubi latest '' && parts rhelparts 8 python39 python39-pip python3.11 java-1.8.0-openjdk-headless java-17-openjdk-headless dotnet-runtime-8.0
+}
 amazonparts() { amazonimage amazonparts 2023 && parts amazonparts 9 python3-pip; }
 code=0; jobs=
 uses & jobs="$jobs $!"

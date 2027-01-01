@@ -21,6 +21,16 @@ $script:CWListEnd = [regex]::new('^# end ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0
 $script:CWListOutside = [ordered]@{ Container = 'コンテナー'; Flatpak = ' Flatpak ' }
 # kernel の、元のパッケージの名前（kernel、kernel-rt、kernel6.12 など）。古い版も一緒に入っていて、動くのは1つ。
 $script:CWListKernel = [regex]::new('^kernel([0-9.]+|-rt)?$')
+# RHEL 8 の部品（Application Streams）の、Red Hat のページの名前 -> 一覧に出る名前（{0} は版。7.1 の「RHEL 8 の部品の期限」）。ここに無い部品は、
+# モジュールの「名前:ストリーム」（Node.js 20 なら nodejs:20）。.NET は、系列をまたぐ共通のパッケージがあるので、動かすのに要るものの名前で見る。
+$script:CWStreamNames = @{
+    '.NET' = 'dotnet-runtime-{0}'; 'authd' = 'authd'; 'gcc-toolset' = 'gcc-toolset-{0}'; 'Apache Subversion' = 'subversion:{0}'
+    'OpenJDK' = 'java-{0}-openjdk'; 'OpenJDK 8' = 'java-1.8.0-openjdk'
+    'Python' = 'python{0}'; 'Python 2.7' = 'python27:{0}'; 'Python 3.8' = 'python38:{0}'; 'Python 3.9' = 'python39:{0}'
+    'SWIG 3' = 'swig:3.0'; 'SWIG 4' = 'swig:4.0'
+}
+# 「もうすぐ終わる」と知らせ始めるのは、終わる月の、この月数だけ前の1日から（7.1）。
+$script:CWStreamMonths = 2
 # 修正版の名前の形: 「名前-エポック:版-リリース」と、モジュールの「名前:ストリーム-版.印」。
 $script:CWFixPackage = [regex]::new('^(.+)-([0-9]+):([^:/]+-[^:/-]+)$')
 $script:CWFixModule = [regex]::new('^([^:/]+:[^:/-]+)-([0-9]+)\.')
@@ -293,6 +303,33 @@ function Read-CWServerLists {
         }
     }
     return [ordered]@{ Lists = $lists; Products = $products.ToArray(); Problems = $problems.ToArray() }
+}
+
+function Get-CWStreamName([string]$Name) {
+    # Red Hat のページの部品の名前（「Node.js 20」）を、サーバーの一覧に出る名前（nodejs:20）にする。
+    $place = $Name.LastIndexOf(' ')
+    $family = $Name.Substring(0, $place)
+    foreach ($key in @($Name, $family)) { if ($script:CWStreamNames.ContainsKey($key)) { return ($script:CWStreamNames[$key] -f $Name.Substring($place + 1)) } }
+    return $family.ToLowerInvariant().Replace('.', '').Replace(' ', '') + ':' + $Name.Substring($place + 1)
+}
+
+function Get-CWEndingStreams {
+    # サーバーに入っている RHEL 8 の部品のうち、Day の時点で、サポートがもうすぐ終わるもの（Soon）と、終わったもの（Ended）（7.1）。
+    # Streams = 部品の名前 -> @{ End = 終わる月（「2026-04」） }（src/sources/RedHatStreams.ps1）。List = RHEL 8 のサーバーの一覧。
+    # 返すもの: @{ Name; End; Phase } の一覧。
+    param([Parameter(Mandatory = $true)]$Streams, [Parameter(Mandatory = $true)]$List, [Parameter(Mandatory = $true)][DateTime]$Day)
+    $index = New-CWListIndex $List
+    $month = $Day.ToString('yyyy-MM', [Globalization.CultureInfo]::InvariantCulture)
+    $soon = $Day.AddMonths($script:CWStreamMonths).ToString('yyyy-MM', [Globalization.CultureInfo]::InvariantCulture)
+    $found = [Collections.Generic.List[object]]::new()
+    foreach ($name in $Streams.Keys) {
+        $end = [string]$Streams[$name]['End']
+        if ([string]::CompareOrdinal($end, $soon) -gt 0 -or -not $index.Words.Contains((ConvertTo-CWNameWords (Get-CWStreamName $name)))) { continue }
+        $phase = 'Soon'
+        if ([string]::CompareOrdinal($end, $month) -lt 0) { $phase = 'Ended' }
+        $found.Add([ordered]@{ Name = [string]$name; End = $end; Phase = $phase })
+    }
+    return , $found.ToArray()
 }
 
 function Get-CWOldestServer {

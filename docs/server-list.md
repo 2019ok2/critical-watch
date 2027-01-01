@@ -15,13 +15,13 @@ RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべての�
 7. すべてのサーバーの分がそろったら、`config\settings.json` の、その製品の `Servers` に、ファイルの名前から `.txt` を除いたものを、すべて書きます。
 8. サーバーに残った結果のファイルは、消してかまいません。
 
-## 一覧を取ったら、サポートの終わった部品が無いかを見る（RHEL 8）
+## サポートの終わった部品（RHEL 8）
 
-RHEL 8 の部品には、RHEL 8 より先に、サポートが終わるものがあります。終わった部品の脆弱性は、Red Hat が書かないので、**入っていても、このシステムには何も届きません。** 一覧を取ったときに、人が確かめます。
+RHEL 8 の部品には、Node.js 20 や Python 3.9 のように、RHEL 8 より先に、サポートが終わるものがあります。終わった部品の脆弱性は、Red Hat が書かないので、**入っていても、このシステムには届きません。**
 
-1. Red Hat の [RHEL Application Streams Life Cycle](https://access.redhat.com/support/policy/updates/rhel-app-streams-life-cycle) のページの、「RHEL 8 Application Streams Release Life Cycle」の表で、「Retirement Date」の月が過ぎた部品を見ます。
-2. その部品が、一覧のファイルに無いかを探します。`Node.js 20` は `nodejs:20`、`Python 3.9` は `python39:3.9` のように、名前と番号でつないだ形か、`java-11-openjdk`（OpenJDK 11）、`python3.11`、`dotnet-runtime-8.0` のような、番号の付いた名前で書いてあります。
-3. あれば、サポート中の版に替えます。替えるまでの間は、`config\settings.json` の `Software` に、名前と版（`Node.js`、`20.20.2` など）を書くと、NVD がその版に影響ありと書いたものは、届きます。
+`Servers` に一覧を書くと、入っている部品のサポートが、もうすぐ終わるとき（終わる月の2か月前の1日から）と、終わったときに、定期報告に1回ずつ載ります。一覧を取るたびに、人が期限を確かめる必要はありません。
+
+載ったら、サポート中の系列に替えます。替えるまでの間は、`config\settings.json` の `Software` に、名前と版（`Node.js`、`20.20.2` など）を書くと、NVD がその版に影響ありと書いたものは、届きます。
 
 ## うまくいかないとき
 
