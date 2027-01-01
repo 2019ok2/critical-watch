@@ -52,7 +52,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--base', help='比べる相手。分かれた所からの違いを見る（コミットしていないものも含む）')
     parser.add_argument('--every', action='store_true', help='すべてのテスト')
-    parser.add_argument('--records', action='store_true', help='ほかのテストが使う記録の控えだけ')
+    parser.add_argument('--records', action='store_true', help='ほかのテストが使う記録だけ')
     options = parser.parse_args()
     with open(os.path.join(ROOT, '.github', 'real-tests.json'), encoding='utf-8') as source:
         table = json.load(source)
@@ -78,7 +78,7 @@ def main():
     chosen = [tests[i] for i in sorted(reasons) if 'makes' not in tests[i]]
     for name, flag in (('tests', False), ('nvd', True)):
         outputs[name] = json.dumps([{'name': test['name'], 'run': test['run'], 'old': 'old' in test.get('needs', [])} for test in chosen if test.get('nvd', False) == flag], ensure_ascii=False)
-    outputs['old'] = str(any('old' in test.get('needs', []) for test in chosen)).lower()
+    outputs['old'] = str(options.records or any('old' in test.get('needs', []) for test in chosen)).lower()
 
     print('変えたファイル %d 個から、実際のデータでのテストを %d 個選んだ。\n' % (len(paths), len(reasons)))
     if reasons:

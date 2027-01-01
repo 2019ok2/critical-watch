@@ -11,21 +11,14 @@ inputs:
     description: ほかのテストが使う記録を作るテストなら、その名前（scores、vex、lists）
   folder:
     description: その記録ができる場所（テストの記録の場所からの相対パス）
+  cache:
+    description: その記録を控えておく場所（real.yml の plan が取り出すときと、同じ文字にする）
   keep:
-    description: 控えの名前。控えがあれば、テストを動かさない。new なら、控えを使わずに動かす
-    default: new
+    description: その記録の控えの名前。new なら、控えない
 runs:
   using: composite
   steps:
-    - name: 前に作った記録の控え
-      id: kept
-      if: inputs.keep != 'new'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ runner.temp }}\cw\CriticalWatchTests\${{ inputs.folder }}
-        key: ${{ inputs.keep }}
     - name: ほかのテストが作った記録
-      if: steps.kept.outputs.cache-hit != 'true'
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
         pattern: records-*
@@ -38,23 +31,22 @@ runs:
         name: old
         path: ${{ runner.temp }}\old
     - name: サーバーの代わりに使う Linux（WSL）
-      if: inputs.makes == 'lists' && steps.kept.outputs.cache-hit != 'true'
+      if: inputs.makes == 'lists'
       shell: cmd
       run: wsl --install -d Ubuntu-24.04 --no-launch
-    # 時刻の地域は、人のパソコンと同じにする。テストの記録は、1つの場所（TEMP）にまとめる。
+    # 時刻の地域と、日付や数の書き方は、人のパソコンと同じ日本にする。テストの記録は、1つの場所（TEMP）にまとめる。
     - name: テスト
-      if: steps.kept.outputs.cache-hit != 'true'
       shell: bash
       env:
         OLD: ${{ runner.temp }}\old
         TEMP: ${{ runner.temp }}\cw
         TMP: ${{ runner.temp }}\cw
       run: |
-        tzutil.exe //s "Tokyo Standard Time"
         mkdir -p "$TEMP"
+        powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
         powershell.exe -NoProfile -File ${{ inputs.run }} 2>&1 | tee "$RUNNER_TEMP/test.log"
     - name: まとめ
-      if: always() && steps.kept.outputs.cache-hit != 'true'
+      if: always()
       shell: bash
       run: |
         {
@@ -62,15 +54,6 @@ runs:
           grep -E '^(確かめ|合格|失敗|省)' "$RUNNER_TEMP/test.log" || tail -n 30 "$RUNNER_TEMP/test.log"
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
-    - name: 作った記録を、ほかのテストに渡す
-      if: inputs.makes != ''
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      with:
-        name: records-${{ inputs.makes }}
-        path: ${{ runner.temp }}\cw\CriticalWatchTests\${{ inputs.folder }}
-        if-no-files-found: error
-        overwrite: true
-        retention-days: 1
     - name: 失敗したときの記録
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -81,3 +64,25 @@ runs:
           ${{ runner.temp }}\cw\CriticalWatchTests
         overwrite: true
         retention-days: 3
+    - name: 作った記録を集める
+      if: inputs.makes != ''
+      shell: bash
+      run: |
+        mkdir records
+        cd "$RUNNER_TEMP/cw/CriticalWatchTests"
+        cp -r --parents ${{ inputs.folder }} "$GITHUB_WORKSPACE/records"
+    - name: 作った記録を、ほかのテストに渡す
+      if: inputs.makes != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: records-${{ inputs.makes }}
+        path: records
+        overwrite: true
+        retention-days: 1
+    - name: 作った記録を控えておく
+      if: inputs.makes != '' && inputs.keep != 'new'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cache }}
+        key: ${{ inputs.keep }}
+        enableCrossOsArchive: true
