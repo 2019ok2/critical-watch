@@ -121,8 +121,8 @@ def main():
     passed = {}
     if options.passed and os.path.exists(options.passed):
         with open(options.passed, encoding='utf-8') as source:
-            for mark, run in re.findall(r'^(pass-[0-9a-f]+)-(\d+)-\d+$', source.read(), re.M):
-                passed[mark] = max(int(run), passed.get(mark, 0))
+            for mark, *run in re.findall(r'^(pass-[0-9a-f]+)-(\d+)-(\d+)$', source.read(), re.M):
+                passed[mark] = max([int(n) for n in run], passed.get(mark, []))
     marks = {i: 'pass-' + digest(table, tests[i]) for i in reasons if 'makes' not in tests[i]}
     skipped = [i for i in sorted(marks) if marks[i] in passed]
     for i in skipped:
@@ -156,7 +156,7 @@ def main():
     if skipped:
         print('\n1日のうちに、同じ中身で合格しているので、動かさない。「確かめていない」の行は、合格した実行の「まとめ」で読む:\n')
         for i in skipped:
-            print('- [%s](%s/%s/actions/runs/%d)' % (tests[i]['name'], os.environ.get('GITHUB_SERVER_URL', ''), os.environ.get('GITHUB_REPOSITORY', ''), passed[marks[i]]))
+            print('- [%s](%s/%s/actions/runs/%d/attempts/%d)' % (tests[i]['name'], os.environ.get('GITHUB_SERVER_URL', ''), os.environ.get('GITHUB_REPOSITORY', ''), *passed[marks[i]]))
     for patterns, text in (('pc', '**パソコンで動かす: `tests\\Test-RealTeams.ps1 -Online`**（送り先が、パソコンに保存してあるため）'), ('untested', '**動かすテストが無い。実際の運用で確かめる**')):
         found = [path for path in paths if matched(path, table[patterns])]
         if found:

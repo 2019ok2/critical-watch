@@ -17,6 +17,10 @@ concurrency:
   group: real-${{ github.ref }}
   cancel-in-progress: true
 
+# 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを取り直して動かす。
+env:
+  OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+
 jobs:
   plan:
     name: テストを選ぶ
@@ -24,9 +28,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
-    # 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを動かす。
-    env:
-      OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。空でなければ、作って、その名前で控えておく。
     outputs:
       scores: ${{ steps.scores.outputs.cache-hit != 'true' && steps.select.outputs.scores || '' }}
@@ -77,6 +78,7 @@ jobs:
     steps:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: kept
+        if: env.OWN == 'true'
         with: { path: old, key: 'old-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
       - name: Internet Archive から取る
         if: steps.kept.outputs.cache-hit != 'true'
