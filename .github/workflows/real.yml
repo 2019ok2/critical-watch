@@ -4,7 +4,8 @@
 name: 実際のデータでのテスト
 
 on:
-  workflow_dispatch:
+  push:
+    branches: [claude/modern-dev-probe]
 
 permissions:
   contents: read
@@ -31,7 +32,7 @@ jobs:
       nvd: ${{ steps.select.outputs.nvd }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 2, persist-credentials: false }
+        with: { fetch-depth: 30, persist-credentials: false }
       # このプルリクエストで、1日のうちに合格したテストの目印。文書だけを直したときに、すべてを動かし直さないため。
       - name: 前に合格したテスト
         env: { GH_TOKEN: '${{ github.token }}' }
@@ -39,7 +40,7 @@ jobs:
       # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
       - name: 変えたファイルから選ぶ
         id: select
-        run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" --base "$(git log -1 --format=%H --grep=^probe-base)" >> "$GITHUB_STEP_SUMMARY"
       - name: 記録の控え（NVD のスコア）
         id: scores
         if: steps.select.outputs.scores != ''
@@ -104,12 +105,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.vex != ''
     runs-on: windows-2025
-    timeout-minutes: 1
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/real-test
-        with: { run: tests/Probe-Slow.ps1, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
+        with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
 
   lists:
     name: サーバーの一覧を取る命令
