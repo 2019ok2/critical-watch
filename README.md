@@ -420,3 +420,5 @@ powershell -NoProfile -File .\Test-CriticalWatch.ps1
 - 人が読む文は、日本語で書きます。日本語を含む PowerShell のファイルは、BOM 付きの UTF-8 で保存します。Windows PowerShell 5.1 は、BOM の無いファイルを Windows の既定の文字コードで読むためです（規則 R10）。
 - 改行は LF です。
 - そのほかの規則は、[docs\design.md](docs/design.md) の11章にあります。
+
+<!-- 試し -->
