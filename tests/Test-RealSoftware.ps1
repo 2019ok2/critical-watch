@@ -2,7 +2,9 @@
 # 個別に入れたソフトの、版と名前のテスト（docs/design.md 5.5、7.1 の「個別に入れたソフト」、11章の「実際の取得元でのテスト」）。
 # 実際の NVD と CISA KEV から、収集のコード（Invoke-CWCollection）で取り、次を確かめる。
 #   (1) 版を書いたソフト: NVD の公式の検索が「その版に残っている」と答える CVE のうち、通知の条件に当たるものを、すべて知らせる。
-#   (2) 検索の答えに無いのに知らせたものは、どれも、記録の原文に、その版に影響があると書いてある。
+#       公開元が、その版の系列の、直った版を書いていて、NVD が、いくつもの系列をまとめて書いているだけのものは、除く。
+#   (2) 検索の答えに無いのに知らせたものは、どれも、記録の原文に、その版に影響があると書いてある。NVD と公開元のどちらかが、その版の
+#       系列の、直った版を書いていて、もう一方が、系列をまとめて書いているだけのものは、知らせない。
 #   (3) 版で決められないものは、直近2か月に変更されたか、KEV に載っているものだけを、すべて、「影響するかは確かめられない」として
 #       知らせる。直近2か月に変更されたのに知らせなかったものは、どれも、その版に影響が無いと、原文に書いてある。
 #       いちばん新しい版だけを書く公開元（Oracle の Java、Node.js）では、同じ系列の後の版に残っていると検索が答えるものも、すべて知らせる。
@@ -30,8 +32,9 @@ if (-not $Online) {
 . (Join-Path $PSScriptRoot 'RealCount.ps1')
 
 # 版を書くソフト: 設定に書く名前、版と、NVD の検索に使う CPE。約1年前の版と、サポートの終わった版と、2019年の版（Java の 8u202、ImageMagick の
-# 7.0.8-27）。Erlang/OTP と Vault は、系列ごとの修正版を、続けて並べて書く公開元。Later は、
-# 同じ系列の、後の版の CPE。Others は、公開元が書く、ほかの名前。Java は、NVD の CPE では、oracle の JDK、JRE、OpenJDK。
+# 7.0.8-27）。Erlang/OTP と Vault は、系列ごとの修正版を、続けて並べて書く公開元。Vault の 1.13.11 は、公開元が、直った版（1.13.12）を
+# 1.13.2 と書き間違えたもの（CVE-2023-6337）。Redis と RabbitMQ は、系列ごとの直った版を、片方（Redis は NVD、RabbitMQ は公開元）だけが
+# 書いているもの。Later は、同じ系列の、後の版の CPE。Others は、公開元が書く、ほかの名前。Java は、NVD の CPE では、oracle の JDK、JRE、OpenJDK。
 $java = @('Oracle JDK', 'Oracle JRE', 'Oracle OpenJDK')
 $javaLater = @(212, 221, 231, 241, 251, 261, 271, 281, 291, 301, 311, 321, 331, 333, 341, 345, 351, 361, 371, 381, 391, 401)
 $versioned = @(
@@ -59,7 +62,9 @@ $versioned = @(
     @{ Name = 'ImageMagick'; Version = '7.0.8-27'; Cpe = 'a:imagemagick:imagemagick:7.0.8-27:*:*:*:*:*:*:*'; Later = @('a:imagemagick:imagemagick:7.0.8-36:q16:*:*:*:*:*:*', 'a:imagemagick:imagemagick:7.0.8-50:q16:*:*:*:*:*:*') }
     @{ Name = 'Erlang'; Version = '27.3.4.8'; Cpe = 'a:erlang:erlang\/otp:27.3.4.8:*:*:*:*:*:*:*'; Others = @('Erlang OTP') }
     @{ Name = 'Vault'; Version = '1.14.7'; Cpe = 'a:hashicorp:vault:1.14.7:*:*:*:-:*:*:*' }
+    @{ Name = 'Vault'; Version = '1.13.11'; Cpe = 'a:hashicorp:vault:1.13.11:*:*:*:-:*:*:*' }
     @{ Name = 'Joomla'; Version = '5.4.1'; Cpe = 'a:joomla:joomla\!:5.4.1:*:*:*:*:*:*:*'; Others = @('Joomla! CMS') }
+    @{ Name = 'RabbitMQ'; Version = '4.1.11'; Cpe = 'a:broadcom:rabbitmq_server:4.1.11:*:*:*:*:*:*:*' }
 )
 # 後から加える版と、NVD の検索の答えにあって、知らせないもの。CVE-2020-8022 は、SUSE のパッケージの版（8.0.53-29.32.1 より前）を、Tomcat の
 # 版の範囲として書いたもの。Tomcat 8.5.100 には、影響しない。
@@ -177,15 +182,40 @@ function Compare-TestNumbers($One, $Two) {
     return 0
 }
 
-function Test-TestOlder($Version, [string]$Text) {
-    # 版が、公開元が影響ありと書いた1つの版（Text）より古い、同じ系列（初めの2つの数が同じ。数が2つまでなら、初めの数が同じ。どちらも5つなら、
-    # 初めの3つの数が同じ）の版か。
-    $edge = ConvertTo-TestNumbers $Text
-    if ($null -eq $edge -or $edge.Loose -or (Compare-TestNumbers $Version $edge) -ge 0) { return $false }
+function Test-TestSeries($One, $Two) {
+    # 2つの版が、同じ系列か。初めの2つの数が同じ。数が2つまでなら、初めの数が同じ。どちらも5つなら、初めの3つの数が同じ。
     $same = 1
-    if ([Math]::Min($Version.Count, $edge.Count) -gt 2) { $same = 2 }
-    if ([Math]::Min($Version.Count, $edge.Count) -gt 4) { $same = 3 }
-    for ($at = 0; $at -lt $same; $at++) { if ($Version.Numbers[$at] -ne $edge.Numbers[$at]) { return $false } }
+    if ([Math]::Min($One.Count, $Two.Count) -gt 2) { $same = 2 }
+    if ([Math]::Min($One.Count, $Two.Count) -gt 4) { $same = 3 }
+    for ($at = 0; $at -lt $same; $at++) { if ($One.Numbers[$at] -ne $Two.Numbers[$at]) { return $false } }
+    return $true
+}
+
+function Test-TestOlder($Version, [string]$Text) {
+    # 版が、公開元が影響ありと書いた1つの版（Text）より古い、同じ系列の版か。
+    $edge = ConvertTo-TestNumbers $Text
+    return $null -ne $edge -and -not $edge.Loose -and (Compare-TestNumbers $Version $edge) -lt 0 -and (Test-TestSeries $Version $edge)
+}
+
+function Get-TestEnd($Bound) {
+    # 範囲の終わり（@(記号, 版の文)）を、同じかどうかを比べるための文にする。「3.4.0 まで」は、「3.4.1 より前」と同じ。
+    $edge = ConvertTo-TestNumbers $Bound[1]
+    if ($null -eq $edge -or $edge.Loose) { return $Bound -join ' ' }
+    $sign = $Bound[0]
+    if ($sign -ceq '<=' -and $Bound[1] -cmatch '^v?[0-9.]+$') { $sign = '<'; $edge.Numbers[$edge.Count - 1]++ }
+    return $sign + ' ' + ($edge.Numbers -join '.')
+}
+
+function Test-TestFiner($Version, $Fine, $Coarse) {
+    # 片方（Coarse）の影響ありの範囲が、いくつもの系列をまとめて書いただけのもので、もう一方（Fine）が、この版の系列の、直った版を書いて
+    # いるか。どちらも @{ Count = 記載の数; Clear = この版に影響ありとも、読めないとも言っていない記載の数; Ends = 影響ありの範囲の
+    # 終わり（@(記号, 版の文)）; Hits = この版が入る、影響ありの範囲の終わり。終わりの無いものは、空の文 }。
+    if ($Fine.Count -eq 0 -or $Fine.Clear -ne $Fine.Count -or $Coarse.Hits.Count -eq 0) { return $false }
+    $fixed = 0
+    foreach ($end in $Fine.Ends) { $edge = ConvertTo-TestNumbers $end[1]; if ($end[0] -ceq '<' -and $null -ne $edge -and (Test-TestSeries $Version $edge) -and (Compare-TestNumbers $Version $edge) -ge 0) { $fixed++ } }
+    if ($fixed -eq 0) { return $false }
+    $ends = @(foreach ($end in $Fine.Ends) { Get-TestEnd $end })
+    foreach ($hit in $Coarse.Hits) { if (-not $hit -or $ends -cnotcontains (Get-TestEnd $hit) -or (Test-TestSeries $Version (ConvertTo-TestNumbers $hit[1]))) { return $false } }
     return $true
 }
 
@@ -260,9 +290,11 @@ function Test-TestStarts($Version, $Entries) {
 function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
     # 記録の原文のうち、名前に当たる製品の記載が、この版について言っていること。@{ In; Out; Open = 記載の数; Own = ソフトの名前と
     # 同じ名前の製品の、影響ありの記載の数; Named = 届け出た組織が、この版を影響なしと名指ししているか; Older = 同じ系列の、新しい版だけを
-    # 影響ありとした記載の数 }。
-    $said = @{ In = 0; Out = 0; Open = 0; Own = 0; Named = $false; Older = 0 }
+    # 影響ありとした記載の数; Finer = NVD と届け出た組織の、どちらかが、系列をまとめて書いただけか（Test-TestFiner） }。
+    $said = @{ In = 0; Out = 0; Open = 0; Own = 0; Named = $false; Older = 0; Finer = $false }
     $own = ConvertTo-TestNumbers $Version
+    $nvd = @{ Count = 0; Clear = 0; Ends = [Collections.Generic.List[object]]::new(); Hits = [Collections.Generic.List[object]]::new() }
+    $reporter = @{ Count = 0; Clear = 0; Ends = [Collections.Generic.List[object]]::new(); Hits = [Collections.Generic.List[object]]::new() }
     foreach ($source in $Cve['affected']) {
         foreach ($product in $source['affectedData']) {
             $parts = @(foreach ($field in @('vendor', 'product', 'packageName')) { if ($product[$field] -and $product[$field] -notmatch '^\s*n/a\s*$') { $product[$field] } })
@@ -272,8 +304,11 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
             $entries = @(foreach ($entry in $product['versions']) { if (@($entry['version'], $entry['lessThan'], $entry['lessThanOrEqual'] | Where-Object { $_ -cmatch '^[0-9a-f]{40}$' }).Count -eq 0) { $entry } })
             if ($product['versions'] -and $entries.Count -eq 0) { continue }
             $states = [Collections.Generic.List[string]]::new()
+            $ends = [Collections.Generic.List[object]]::new()
+            $hits = [Collections.Generic.List[object]]::new()
             $listed = $false
             $older = $false
+            $named = $false
             # 始めと終わりに同じ版を書いた項目（Node.js）。初めの数が同じものが1つだけなら、それより古い版にも影響がある。
             $points = @(foreach ($entry in $product['versions']) { if ($entry['status'] -ceq 'affected' -and $entry['version'] -and $entry['version'] -ceq $entry['lessThanOrEqual']) { $point = ConvertTo-TestNumbers ([string]$entry['version']); if ($null -ne $point -and $point.Numbers[0] -eq $own.Numbers[0]) { $point } } })
             $nearest = $points.Count -eq 1 -and (Compare-TestNumbers $own $points[0]) -lt 0
@@ -291,21 +326,31 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
                 }
                 elseif (@('*', 'all', 'all versions') -cnotcontains $text.Trim().ToLowerInvariant()) { $bounds.Add(@('=', $text)); if ($entry['status'] -ceq 'affected' -and (Test-TestOlder $own $text)) { $older = $true } }
                 $inside = Test-TestInside $own $bounds ($entry['status'] -cne 'unaffected')
+                # 影響ありの範囲の終わり。途中で状態が変わるもの（changes）は、終わりの無いものとして数える。
+                $end = ''
+                if ($entry['status'] -ceq 'affected' -and -not $entry['changes']) { foreach ($bound in $bounds) { if ($bound[0] -cmatch '^<') { $end = $bound; $ends.Add($bound) } } }
                 if ($null -eq $inside) { $states.Add('unknown'); continue }
                 if (-not $inside) { continue }
                 $state = [string]$entry['status']
                 foreach ($change in $entry['changes']) { $edge = Test-TestInside $own @(, @('>=', [string]$change['at'])) ($change['status'] -cne 'unaffected'); if ($null -eq $edge) { $state = 'unknown' } elseif ($edge) { $state = [string]$change['status'] } }
                 if ($entry['changes'] -and $state -ceq 'unaffected' -and (Test-TestWaiting $own $entry)) { $state = [string]$entry['status'] }
+                if ($state -ceq 'unaffected' -and $entry['status'] -ceq 'unaffected') { $named = $true }
+                if ($state -ceq 'affected') { $hits.Add($end) }
                 $states.Add($state)
             }
             if ($states.Contains('affected')) { $said.In++; if ($same) { $said.Own++ } }
-            elseif (-not $states.Contains('unaffected') -and ($nearest -or ($older -and $product['defaultStatus'] -cne 'unaffected'))) { $said.Older++ }
+            elseif (-not $states.Contains('unaffected') -and ($nearest -or ($older -and $product['defaultStatus'] -cne 'unaffected'))) { $said.Older++; $hits.Add('') }
             elseif ($states.Contains('unknown')) { $said.Open++ }
-            elseif ($states.Contains('unaffected')) { $said.Out++; $said.Named = $true }
+            elseif ($states.Contains('unaffected')) { $said.Out++; if ($named) { $said.Named = $true } }
             elseif ($product['defaultStatus'] -ceq 'unaffected' -and (Test-TestStarts $own $product['versions'])) { $said.Open++ }
             elseif ($product['defaultStatus'] -ceq 'unaffected') { $said.Out++ }
-            elseif ($product['defaultStatus'] -ceq 'affected' -and -not $listed) { $said.In++; if ($same) { $said.Own++ } }
+            elseif ($product['defaultStatus'] -ceq 'affected' -and -not $listed) { $said.In++; $hits.Add(''); if ($same) { $said.Own++ } }
             else { $said.Open++ }
+            if (-not $same) { continue }
+            $reporter.Count++
+            $reporter.Hits.AddRange($hits)
+            $reporter.Ends.AddRange($ends)
+            if ($hits.Count -eq 0 -and -not $states.Contains('unknown')) { $reporter.Clear++ }
         }
     }
     foreach ($configuration in $Cve['configurations']) {
@@ -313,6 +358,9 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
             foreach ($match in $node['cpeMatch']) {
                 $cpe = Split-TestCpe ([string]$match['criteria'])
                 if (-not $match['vulnerable'] -or -not (Test-TestName ($cpe[3] + ' ' + $cpe[4]) $Names)) { continue }
+                $side = @{ Count = 0; Clear = 0; Ends = [Collections.Generic.List[object]]::new(); Hits = [Collections.Generic.List[object]]::new() }
+                if (Test-TestSame $cpe[3] $cpe[4] $Names) { $side = $nvd }
+                $side.Count++
                 $bounds = [Collections.Generic.List[object]]::new()
                 $isJava = @('jdk', 'jre', 'openjdk', 'java_se') -ccontains $cpe[4]
                 foreach ($field in @(@('versionStartIncluding', '>='), @('versionStartExcluding', '>'), @('versionEndIncluding', '<='), @('versionEndExcluding', '<'))) {
@@ -335,10 +383,16 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
                     $bounds.Add(@('=', $text))
                 }
                 $inside = Test-TestInside $own $bounds
-                if ($null -eq $inside) { $said.Open++ } elseif ($inside) { $said.In++ } elseif ($bounds.Count -eq 1 -and $bounds[0][0] -ceq '=' -and (Test-TestOlder $own $bounds[0][1])) { $said.Older++ } else { $said.Out++ }
+                $end = ''
+                foreach ($bound in $bounds) { if ($bound[0] -cmatch '^<') { $end = $bound; $side.Ends.Add($bound) } }
+                if ($null -eq $inside) { $said.Open++ }
+                elseif ($inside) { $said.In++; $side.Hits.Add($end) }
+                elseif ($bounds.Count -eq 1 -and $bounds[0][0] -ceq '=' -and (Test-TestOlder $own $bounds[0][1])) { $said.Older++; $side.Hits.Add('') }
+                else { $said.Out++; $side.Clear++ }
             }
         }
     }
+    $said.Finer = (Test-TestFiner $own $nvd $reporter) -or (Test-TestFiner $own $reporter $nvd)
     return $said
 }
 
@@ -520,10 +574,12 @@ foreach ($name in $plain.Keys) {
 }
 if ($Part -ceq 'NoName') { Write-Output ('合格 Test-RealSoftware（確かめた部分は NoName で、使った版は ' + $PSVersionTable.PSVersion + '）'); return }
 
+function Get-TestNames($Entry) { return , [string[]]@(@($Entry.Name) + @(if ($Entry.ContainsKey('Others')) { $Entry.Others })) }
+
 function Assert-TestVersion($Entry, $Told, [string[]]$Skip) {
     # (1) から (3)。Entry の版について、知らせたもの（Told）を、NVD の検索の答えと、原文に照らす。
     $label = $Entry.Name + ' ' + $Entry.Version
-    $names = [string[]]@(@($Entry.Name) + @(if ($Entry.ContainsKey('Others')) { $Entry.Others }))
+    $names = Get-TestNames $Entry
     $in = Get-TestTold $Told $Entry.Name $label
     $unsure = Get-TestTold $Told $Entry.Name 'Unsure'
     $answer = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
@@ -535,7 +591,8 @@ function Assert-TestVersion($Entry, $Told, [string[]]$Skip) {
         [void]$answer.Add([string]$cve['id'])
         # 収集の後に変わった CVE は、比べられない。原文の一覧に無いものは、名前に当たらず、集めなかったもの。
         $id = [string]$cve['id']
-        if (-not $in.Contains($id) -and $Skip -cnotcontains $id -and (-not $script:cves.ContainsKey($id) -or [string]$cve['lastModified'] -ceq [string]$script:cves[$id]['lastModified'])) { $wrong.Add($id) }
+        if ($in.Contains($id) -or $Skip -ccontains $id) { continue }
+        if (-not $script:cves.ContainsKey($id) -or ([string]$cve['lastModified'] -ceq [string]$script:cves[$id]['lastModified'] -and -not (Get-TestSaid $cve $names $Entry.Version).Finer)) { $wrong.Add($id) }
     }
     Assert-TestNone $wrong ('(1) NVD の検索が「残っている」と答えたものを、すべて知らせる（' + $label + '）。知らせなかったもの')
     $more = 0
@@ -554,14 +611,22 @@ function Assert-TestVersion($Entry, $Told, [string[]]$Skip) {
         if ($bare.ContainsKey($id) -or -not (Test-TestWanted $cve)) { continue }
         $said = Get-TestSaid $cve $names $Entry.Version
         if ($said.In + $said.Out + $said.Open + $said.Older -eq 0) { continue }
-        # このソフトそのものに影響があると書いてあるのに、知らせていない。届け出た組織が、影響なしと名指ししたものは、除く。
-        if ($said.Own -gt 0 -and -not $said.Named) { $wrong.Add($id + '（影響があると書いてある）') }
+        # このソフトそのものに影響があると書いてあるのに、知らせていない。届け出た組織が、影響なしと名指ししたものと、系列をまとめて
+        # 書いただけのものは、除く。
+        if ($said.Own -gt 0 -and -not $said.Named -and -not $said.Finer) { $wrong.Add($id + '（影響があると書いてある）') }
         if ((Test-TestRecent $cve)) { $clear++; if ($said.Out -eq 0) { $wrong.Add($id + '（影響が無いと書いていない）') } }
     }
     Assert-TestNone $wrong ('(3) 直近2か月のもので、知らせなかったものは、どれも、この版に影響が無いと書いてある（' + $label + '）。違うもの')
     Write-Output ('確かめた: (1)(2)(3) ' + $label + ': NVD の検索の答え ' + $answer.Count + ' 件をすべて知らせた。ほかに ' + $more + ' 件。確かめられない ' + $unsure.Count + ' 件。直近2か月で、影響が無いので知らせなかったもの ' + $clear + ' 件')
 }
 
+# (2) のうち、検索の要らないもの: その版の系列の、直った版が書いてあるものを、知らせていない。
+foreach ($entry in $versioned) {
+    $label = $entry.Name + ' ' + $entry.Version
+    $wrong = [Collections.Generic.List[string]]::new()
+    foreach ($id in (Get-TestTold $told $entry.Name $label)) { if ((Get-TestSaid $script:cves[$id] (Get-TestNames $entry) $entry.Version).Finer) { $wrong.Add($id) } }
+    Assert-TestNone $wrong ('(2) もう直っているもの（' + $label + ' の系列の、直った版が書いてあるもの）を、知らせない。知らせたもの')
+}
 foreach ($entry in $versioned) { Assert-TestVersion $entry $told $explained }
 
 # (6) 版を加え、Except を外す。
