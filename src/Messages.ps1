@@ -946,7 +946,9 @@ function New-CWStartMessages {
     $first.Add('すぐに知らせるもの ' + $items.Count + '件: 更新できる ' + $states['Fixed'] + '件、' + $restart + 'まだ直せない ' + ($states['Pending'] + $states['NoPlan']) + '件（修正待ち ' + $states['Pending'] + '件、直す予定なし ' + $states['NoPlan'] + '件）、修正版の有無は不明 ' + $states['Unknown'] + '件' + $unsure)
     $top = [Collections.Generic.List[string]]::new()
     $named = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($group in $groups) {
+    # 影響するかを確かめられないものは、ほかのものより後に選ぶ。今すぐ動けるものが、外れないようにするため（5.5）。
+    $choices = @(foreach ($group in $groups) { if ([string]$group.Fix -cne 'Unsure') { $group } }) + @(foreach ($group in $groups) { if ([string]$group.Fix -ceq 'Unsure') { $group } })
+    foreach ($group in $choices) {
         if ($top.Count -ge $script:CWShownRows -or -not $named.Add($group.Package + '|' + $group.Product)) { continue }
         $text = (Get-CWShortText -Text $group.Package -Length $script:CWToastDetailLength) + '（' + $group.Product
         if ($group.Kev.Count -gt 0) { $text += '。悪用確認済み ' + $group.Kev.Count + '件' }
