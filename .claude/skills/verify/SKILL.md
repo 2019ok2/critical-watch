@@ -10,6 +10,7 @@ description: 変更が正しく動くかを、実際の取得元のデータで�
 ## 1. 動かすテストを決める
 
 ```
+git fetch origin +rebuild:refs/remotes/origin/rebuild
 python3 .github/select_tests.py --base origin/rebuild
 ```
 

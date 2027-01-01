@@ -36,7 +36,7 @@
 
 ### 直してから、入れるまで
 
-1. `rebuild` から、`claude/<作業の名前>` というブランチを作る。
+1. `git fetch origin +rebuild:refs/remotes/origin/rebuild` で最新にした `origin/rebuild` から、`claude/<作業の名前>` というブランチを作る。
 2. 設計書、コード、テストを直して、コミットし、プッシュする。`rebuild` へのプルリクエストを、下書きで出す。GitHub の Windows が、オフラインの全テストを動かす。
 3. プルリクエストを「レビューできる」（Ready for review）にする。GitHub の Windows が、変えたファイルに合う、実際のデータでのテストを選んで動かす。確かめ方と、結果の読み方は、`.claude/skills/verify/SKILL.md` に従う。
 4. 点検役（`.claude/agents/reviewer.md`）に、差分を見直してもらう。呼べないときは、別のエージェントに、その文書を読んで従うように頼む。それもできなければ、その文書に沿って、自分で見直す。直したら、3 からやり直す。
