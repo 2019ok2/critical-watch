@@ -39,6 +39,8 @@ runs:
       shell: bash
       env:
         OLD: ${{ runner.temp }}\old
+        RUN: ${{ inputs.run }}
+        PYTHONUTF8: '1'
       run: |
         mkdir -p "$RUNNER_TEMP/cw"
         export TEMP="$RUNNER_TEMP\\cw" TMP="$RUNNER_TEMP\\cw"
@@ -46,15 +48,21 @@ runs:
         powershell.exe -NoProfile -File ${{ inputs.run }} 2>&1 | tee "$RUNNER_TEMP/test.log"
         # 何も確かめずに終わったものを、合格にしない。
         grep -q '^合格' "$RUNNER_TEMP/test.log" || { echo '「合格」の行が無い'; exit 1; }
+        # 表（.github/real-tests.json）の、使う取得元に抜けが無いか。
+        python .github/select_tests.py --check "$RUN" "$RUNNER_TEMP/cw/CriticalWatchTests"
     - name: まとめ
       if: always()
       shell: bash
       run: |
         {
           echo '```'
-          grep -E '^(確かめ|合格|失敗|省)' "$RUNNER_TEMP/test.log" || tail -n 30 "$RUNNER_TEMP/test.log"
+          grep -E '^(確かめ|合格|失敗|省|注意)' "$RUNNER_TEMP/test.log" || true
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
+    - name: 失敗したときの、ログの終わり
+      if: failure()
+      shell: bash
+      run: printf '```\n%s\n```\n' "$(tail -n 40 "$RUNNER_TEMP/test.log")" >> "$GITHUB_STEP_SUMMARY"
     - name: 失敗したときの記録
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -64,7 +72,7 @@ runs:
           ${{ runner.temp }}\test.log
           ${{ runner.temp }}\cw\CriticalWatchTests
         overwrite: true
-        retention-days: 3
+        retention-days: 7
     - name: 作った記録を集める
       if: inputs.makes != ''
       shell: bash
@@ -79,7 +87,7 @@ runs:
         name: records-${{ inputs.makes }}
         path: records
         overwrite: true
-        retention-days: 1
+        retention-days: 7
     - name: 作った記録を控えておく
       if: inputs.makes != '' && inputs.keep != 'new'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -4,8 +4,10 @@
 name: 実際のデータでのテスト
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [claude/modern-dev-probe]
+    branches: [rebuild]
 
 permissions:
   contents: read
@@ -18,7 +20,7 @@ concurrency:
 jobs:
   plan:
     name: テストを選ぶ
-    if: true
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。new なら、作り直す。ほかは、作って、その名前で控えておく。
@@ -35,16 +37,7 @@ jobs:
       # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
       - name: 変えたファイルから選ぶ
         id: select
-        run: |
-          python3 .github/select_tests.py --base HEAD^1 | head -20
-          cat > "$GITHUB_OUTPUT" <<'END'
-          scores=
-          vex=vex-probe-4
-          lists=
-          tests=[{"name": "失敗するもの", "run": "tests/Probe-Use.ps1 -OldKev $OLD/none.json", "old": true}, {"name": "何もしないもの", "run": "tests/Test-RealCisaKev.ps1", "old": false}]
-          nvd=[{"name": "順番1", "run": "tests/Probe-Use.ps1 -OldKev $OLD/kev.json", "old": true}]
-          old=true
-          END
+        run: python3 .github/select_tests.py ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
       - name: 記録の控え（NVD のスコア）
         id: scores
         if: steps.select.outputs.scores != '' && steps.select.outputs.scores != 'new'
@@ -62,7 +55,7 @@ jobs:
         with: { path: 'records/*-real-installed-*', key: '${{ steps.select.outputs.lists }}', enableCrossOsArchive: true }
       - name: 控えておいた記録を、テストに渡す
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 1 }
+        with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 7 }
 
   # 前の応答からの変化を、実際のデータで確かめるため。取得元は前の応答を残していないので、Internet Archive から取る。数字は、控えられた時刻。
   old:
@@ -89,7 +82,7 @@ jobs:
           gzip cvemap.xml
           ls -l
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: old, path: old, overwrite: true, retention-days: 1 }
+        with: { name: old, path: old, overwrite: true, retention-days: 7 }
 
   scores:
     name: NVD のスコア
@@ -97,7 +90,7 @@ jobs:
     if: needs.plan.outputs.scores != ''
     runs-on: windows-2025
     timeout-minutes: 90
-    concurrency: { group: nvd-probe, queue: max }
+    concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -114,12 +107,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/real-test
-        with: { run: tests/Probe-Make.ps1, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
+        with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
 
   lists:
     name: サーバーの一覧を取る命令
     needs: [plan, scores, vex]
-    if: ${{ !failure() && !cancelled() && needs.plan.outputs.lists != '' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.outputs.lists != '' }}
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
@@ -131,7 +124,7 @@ jobs:
   test:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
-    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -148,10 +141,10 @@ jobs:
   nvd:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
-    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
-    concurrency: { group: nvd-probe, queue: max }
+    concurrency: { group: nvd, queue: max }
     strategy:
       fail-fast: false
       matrix:
