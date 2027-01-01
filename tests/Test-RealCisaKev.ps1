@@ -138,3 +138,4 @@ Write-Output ('合格 Test-RealCisaKev（PowerShell ' + $PSVersionTable.PSVersio
 # 試し
 # 試し 2
 # 試し 3
+# 試し 4
