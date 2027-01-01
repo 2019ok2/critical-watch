@@ -4,8 +4,10 @@
 name: 実際のデータでのテスト
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [claude/modern-dev-probe]
+    branches: [rebuild]
 
 permissions:
   contents: read
@@ -15,16 +17,17 @@ concurrency:
   group: real-${{ github.ref }}
   cancel-in-progress: true
 
+# 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを取り直して動かす。
+env:
+  OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+
 jobs:
   plan:
     name: テストを選ぶ
-    if: true
+    if: github.event_name == 'push' || !github.event.pull_request.draft
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
-    # 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを動かす。
-    env:
-      OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。空でなければ、作って、その名前で控えておく。
     outputs:
       scores: ${{ steps.scores.outputs.cache-hit != 'true' && steps.select.outputs.scores || '' }}
@@ -35,7 +38,7 @@ jobs:
       nvd: ${{ steps.select.outputs.nvd }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { fetch-depth: 30, persist-credentials: false }
+        with: { fetch-depth: 2, persist-credentials: false }
       # このプルリクエストで、1日のうちに合格したテストの目印。文書だけを直したときに、すべてを動かし直さないため。
       - name: 前に合格したテスト
         if: env.OWN == 'true'
@@ -44,7 +47,7 @@ jobs:
       # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
       - name: 変えたファイルから選ぶ
         id: select
-        run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" --base "$(git log -1 --format=%H --grep=^probe-base)" >> "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
       - name: 記録の控え（NVD のスコア）
         id: scores
         if: env.OWN == 'true' && steps.select.outputs.scores != ''
@@ -75,6 +78,7 @@ jobs:
     steps:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: kept
+        if: env.OWN == 'true'
         with: { path: old, key: 'old-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
       - name: Internet Archive から取る
         if: steps.kept.outputs.cache-hit != 'true'
@@ -97,7 +101,7 @@ jobs:
     if: needs.plan.outputs.scores != ''
     runs-on: windows-2025
     timeout-minutes: 90
-    concurrency: { group: nvd-probe, queue: max }
+    concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -151,7 +155,7 @@ jobs:
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
-    concurrency: { group: nvd-probe, queue: max }
+    concurrency: { group: nvd, queue: max }
     strategy:
       fail-fast: false
       matrix:
