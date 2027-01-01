@@ -406,7 +406,7 @@ function Get-CWUnsureLines {
     $lines = [Collections.Generic.List[string]]::new()
     foreach ($entry in (Get-CWItems $Product['Unfixed'])) {
         if ([string]$entry['Fix'] -cne 'Unsure') { continue }
-        if ([string]$Product['Kind'] -ceq 'Software') { $lines.Add('NVD の記載だけでは、設定の版に影響するかを決められない（この版の系列が書いてないか、別の製品についての記載か、版の範囲を比べられない）'); break }
+        if ([string]$Product['Kind'] -ceq 'Software') { $lines.Add('NVD の記載だけでは、設定の版に影響するかを決められない（この版の系列が書いてないか「不明」と書いてあるか、別の製品についての記載か、版の範囲を比べられない）'); break }
         $item = [string]$entry['Item']
         if ($item -cmatch '^MySQL Server ([0-9.]+) 系$') { $lines.Add('Oracle は、サポートの終わった ' + $Matches[1] + ' 系に影響するかを、勧告に書いていない。AWS が ' + $Matches[1] + ' 系で直せば、もう一度知らせる') }
         else { $lines.Add('Oracle は、' + $item + ' より新しい版だけを、勧告に書いている。' + $item.Split(' ')[-1] + ' に影響しないとは限らない') }

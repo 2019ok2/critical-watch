@@ -390,7 +390,8 @@ function Get-CWSoftwareRowState {
     # Older = 影響ありとしたのは、同じ系列の新しい版が影響ありだからか; Near = そのときの、新しい版とこの版で、始めから同じ数がいくつあるか;
     # Ranges = 影響ありの範囲のうち、この版が入るもの。範囲で書いていないものと、途中で状態が変わるものは、中身の無い @{}。この版について
     # 読めない項目があれば $null; Written = 影響ありの範囲のうち、この版がもう影響を受けない系列を探すのに使うもの（届け出た組織の行は、
-    # すべて。CPE の行は、この版が入らないときだけ）; Silent = 影響なしとしたのは、どの項目にも当たらないからだけか }。
+    # すべて。CPE の行は、この版が入らないときだけ）; Silent = 影響なしとしたのは、どの項目にも当たらないからだけか; Doubt = 届け出た組織が、この版を、
+    # 影響するかは不明（unknown）と書いているか }。
     param([Parameter(Mandatory = $true)]$Row, [Parameter(Mandatory = $true)][string]$Text)
     $name = [string]$Row['Name']
     $key = ConvertTo-CWSoftwareVersion $Text
@@ -403,7 +404,7 @@ function Get-CWSoftwareRowState {
         if ($script:CWSoftwareCpeStates.TryGetValue($place, [ref]$state)) { return $state }
         # NVD の CPE: 範囲があれば、範囲。無ければ、CPE にある版。「*」は、すべての版。「-」は、版が分からない。
         $parts = @(foreach ($part in (Split-CWCpe $name)) { $part.Replace('\', '') })
-        $state = @{ State = 'In'; Named = $false; Older = $false; Near = 0; Ranges = [object[]]@(@{}); Written = [object[]]@(); Silent = $false }
+        $state = @{ State = 'In'; Named = $false; Older = $false; Near = 0; Ranges = [object[]]@(@{}); Written = [object[]]@(); Silent = $false; Doubt = $false }
         $scope = [string]$Row['Scope']
         if ($scope -or $parts[5] -cne '*') {
             $stated = ''
@@ -451,6 +452,7 @@ function Get-CWSoftwareRowState {
     $entries = Get-CWItems $Row['Versions']
     $commits = 0
     $named = $false
+    $doubt = $false
     $ranges = [Collections.Generic.List[object]]::new()
     $hits = [Collections.Generic.List[object]]::new()
     $from = ''
@@ -504,10 +506,11 @@ function Get-CWSoftwareRowState {
         }
         $found.Add($status)
         if ($status -ceq 'unaffected' -and [string]$entry['status'] -ceq 'unaffected') { $named = $true }
+        if ($status -ceq 'unknown' -and [string]$entry['status'] -ceq 'unknown') { $doubt = $true }
         if ($status -ceq 'affected') { if ($changes.Length -eq 0) { $hits.Add($range) } else { $hits.Add(@{}) } }
     }
     $default = [string]$Row['Default']
-    $state = @{ State = 'Unsure'; Named = $false; Older = $false; Near = $near; Ranges = [object[]]@(); Written = $ranges.ToArray(); Silent = $false }
+    $state = @{ State = 'Unsure'; Named = $false; Older = $false; Near = $near; Ranges = [object[]]@(); Written = $ranges.ToArray(); Silent = $false; Doubt = $doubt }
     # 系列ごとの範囲を、どれも始めから書いた行で、この版の系列の直った版が書いてあるときは、影響ありと数えない。
     $inside = $hits.ToArray()
     if ($hits.Count -gt 0 -and $ranges.Count -gt $hits.Count -and -not $found.Contains('unknown')) { $inside = Select-CWSoftwareNested -Text $Text -Hits $inside -Ranges $state.Written }
@@ -530,7 +533,7 @@ function Get-CWSoftwareState {
     # まとめて書いただけで、もう一方が、この版の系列の、直った版を書いていても、影響なし（Redis、RabbitMQ）。同じ系列の新しい版だけが
     # 影響ありなら（Older）、届け出た組織の行が、すべて影響なしのときのほかは、影響あり。
     # 影響なしにするのは、どちらかの行が、すべて影響なしのときだけ。ただし、どの範囲にも入らないだけで、この版の系列が、どちらの記載にも
-    # 無ければ、影響なしの根拠にしない（Test-CWSoftwareBetween）。ほかは、決められない。
+    # 無いとき（Test-CWSoftwareBetween）と、届け出た組織が、この版を「不明」と書いているときは、影響なしの根拠にしない。ほかは、決められない。
     # 返すもの: @{ State = In、Out、Unsure; Rows = In なら、影響ありの行の番号。Unsure なら、そのソフトそのもので影響なしの行を除いた、残りの番号
     # （影響なしの根拠にしなかった行は、残す） }。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows, [Parameter(Mandatory = $true)][string[]]$Phrases, [Parameter(Mandatory = $true)][string]$Text)
@@ -549,6 +552,7 @@ function Get-CWSoftwareState {
     $silent = @{ Nvd = [Collections.Generic.List[int]]::new(); Reporter = [Collections.Generic.List[int]]::new() }
     $named = $false
     $stated = $false
+    $doubt = $false
     for ($i = 0; $i -lt $Rows.Length; $i++) {
         if (-not (Test-CWSoftwareOwn $Rows[$i] $Phrases)) { if ([string]$Rows[$i]['Status'] -cne 'NotAffected') { $rest.Add($i) }; continue }
         $side = 'Reporter'
@@ -556,6 +560,7 @@ function Get-CWSoftwareState {
         $state = Get-CWSoftwareRowState $Rows[$i] $Text
         if ($state.State -ceq 'None') { $rest.Add($i); continue }
         $count[$side]++
+        if ($state.Doubt) { $doubt = $true }
         $written[$side].AddRange($state.Written)
         if ($null -eq $state.Ranges) { $unread[$side] = $true } elseif (-not $state.Older) { $inside[$side].AddRange($state.Ranges) }
         if ($state.State -ceq 'Out') { $out[$side]++; if ($state.Silent) { $silent[$side].Add($i) }; if ($state.Named) { $named = $true }; continue }
@@ -579,7 +584,7 @@ function Get-CWSoftwareState {
     else {
         foreach ($side in @('Nvd', 'Reporter')) {
             if ($count[$side] -eq 0 -or $out[$side] -lt $count[$side]) { continue }
-            if ($silent[$side].Count -lt $count[$side] -or -not (Test-CWSoftwareBetween -Text $Text -Ranges ($written.Nvd.ToArray() + $written.Reporter.ToArray()))) { $result = 'Out' } else { $rest.AddRange($silent[$side]) }
+            if ($silent[$side].Count -lt $count[$side] -or -not ($doubt -or (Test-CWSoftwareBetween -Text $Text -Ranges ($written.Nvd.ToArray() + $written.Reporter.ToArray())))) { $result = 'Out' } else { $rest.AddRange($silent[$side]) }
         }
     }
     if ($result -ceq 'In') {

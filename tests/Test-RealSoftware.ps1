@@ -44,8 +44,11 @@ if (-not $Online) {
 # 書いたもの（Python）、1つの範囲を、2つの項目に分けて書いたもの（BIND）で、もう直っているものを、知らせないことを見る。Samba は、公開元が、
 # 範囲の終わりを書き間違えて、始めより前の版にしたもの（CVE-2025-10230 の「4.22.0 から 4.21.5 より前」）で、影響なしと決めないことを見る。
 # Keycloak の 20.0.1 は、始めと終わりに同じ版を書いたもの（CVE-2022-3782 の「20.0.2 から 20.0.2 より前」）で、その版より前に影響があると読むことを見る。
-# Tomcat の 10.0.27 は、サポートの終わった系列で、前後の系列だけに影響ありと書いたもの（CVE-2025-24813）を、影響なしと決めないことを見る。BIND の
+# Tomcat の 10.0.27 は、サポートの終わった系列で、前後の系列だけに影響ありと書いたもの（CVE-2025-24813）を、影響なしと決めないことを見る。7.0.109 は、
+# 公開元が「不明」（unknown）と書いたもの（CVE-2024-50379 の「3 から 8.5.0 より前」）を、影響なしと決めないことを見る。BIND の
 # 9.10.4 は、NVD が、その前の「9.10.3 まで」と、後の 9.10.4-P2 だけを書いたもの（CVE-2016-9131）、9.9.8-P4 は、NVD の「9.9.8 まで」に入るもの。
+# Explained は、NVD の検索の答えにあっても、原文を1件ずつ見て、影響が無いと分かったもの。CVE-2026-55276 と CVE-2026-59083 は、公開元が
+# 「8.0.0 より前は、影響なし」と書いている。NVD は、系列をまとめて「9.0.119 より前」と書くか、影響なしの範囲を「8.0.0 まで、影響あり」と写している。
 # Later は、同じ系列の、後の版の CPE。Others は、公開元が書く、ほかの名前。Java は、NVD の CPE では、oracle の JDK、JRE、OpenJDK。
 $java = @('Oracle JDK', 'Oracle JRE', 'Oracle OpenJDK')
 $javaLater = @(212, 221, 231, 241, 251, 261, 271, 281, 291, 301, 311, 321, 331, 333, 341, 345, 351, 361, 371, 381, 391, 401)
@@ -53,6 +56,7 @@ $versioned = @(
     @{ Name = 'Apache Tomcat'; Version = '9.0.113'; Cpe = 'a:apache:tomcat:9.0.113:*:*:*:*:*:*:*' }
     @{ Name = 'Apache Tomcat'; Version = '10.1.50'; Cpe = 'a:apache:tomcat:10.1.50:*:*:*:*:*:*:*' }
     @{ Name = 'Apache Tomcat'; Version = '10.0.27'; Cpe = 'a:apache:tomcat:10.0.27:*:*:*:*:*:*:*' }
+    @{ Name = 'Apache Tomcat'; Version = '7.0.109'; Cpe = 'a:apache:tomcat:7.0.109:*:*:*:*:*:*:*'; Explained = @('CVE-2026-55276', 'CVE-2026-59083') }
     @{ Name = 'Apache HTTP Server'; Version = '2.4.66'; Cpe = 'a:apache:http_server:2.4.66:*:*:*:*:*:*:*' }
     @{ Name = 'OpenSSL'; Version = '3.5.4'; Cpe = 'a:openssl:openssl:3.5.4:*:*:*:*:*:*:*'; Others = @('OpenSSL Library') }
     @{ Name = 'OpenSSL'; Version = '1.1.1w'; Cpe = 'a:openssl:openssl:1.1.1w:*:*:*:*:*:*:*'; Others = @('OpenSSL Library') }
@@ -406,7 +410,7 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
     $own = ConvertTo-TestNumbers $Version
     # NVD の範囲は、CPE の版の欄だけを比べる。修正の番号（9.9.8-P4 の P4）は、次の欄にあるので、番号を除いた版でも見る。
     $plain = ConvertTo-TestNumbers ($Version -replace '-?p[0-9]+$', '')
-    $new = { @{ Count = 0; Clear = 0; Silent = 0; Older = [Collections.Generic.List[int]]::new(); Ends = [Collections.Generic.List[object]]::new(); Hits = [Collections.Generic.List[object]]::new(); Spans = [Collections.Generic.List[object]]::new() } }
+    $new = { @{ Count = 0; Clear = 0; Silent = 0; Doubt = $false; Older = [Collections.Generic.List[int]]::new(); Ends = [Collections.Generic.List[object]]::new(); Hits = [Collections.Generic.List[object]]::new(); Spans = [Collections.Generic.List[object]]::new() } }
     $nvd = & $new
     $reporter = & $new
     foreach ($source in $Cve['affected']) {
@@ -467,6 +471,7 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
                 }
                 if (-not $inside) { continue }
                 $state = [string]$entry['status']
+                if ($same -and $state -ceq 'unknown') { $reporter.Doubt = $true }
                 foreach ($change in $entry['changes']) { $edge = Test-TestInside $own @(, @('>=', [string]$change['at'])) ($change['status'] -cne 'unaffected'); if ($null -eq $edge) { $state = 'unknown' } elseif ($edge) { $state = [string]$change['status'] } }
                 if ($entry['changes'] -and $state -ceq 'unaffected' -and (Test-TestWaiting $own $entry)) { $state = [string]$entry['status'] }
                 if ($state -ceq 'unaffected' -and $entry['status'] -ceq 'unaffected') { $named = $true }
@@ -534,12 +539,13 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
         }
     }
     # いちばん新しい版だけを書いた記載は、同じ側に、この版の系列の影響の終わりも書いてあって、この版がその後なら、数えない。どの範囲にも
-    # 入らないだけの記載は、どれもがそうで、この版の系列が、どちらの側にも書いてなければ、影響なしと数えない。
+    # 入らないだけの記載は、どれもがそうで、この版の系列が、どちらの側にも書いてないか、届け出た組織が、この版を「不明」と書いていれば、
+    # 影響なしと数えない。
     $left = 0
     $spans = [object[]]$nvd.Spans.ToArray() + [object[]]$reporter.Spans.ToArray()
     foreach ($side in @($nvd, $reporter)) {
         foreach ($near in $side.Older) { if (Test-TestEnded $own $side.Ends $near) { $said.Older--; $said.Out++; $side.Clear++; [void]$side.Hits.Remove('') } else { $left++ } }
-        if ($side.Count -gt 0 -and $side.Silent -eq $side.Count -and (Test-TestBetween $own $spans)) { $said.Out -= $side.Silent; $said.Open += $side.Silent }
+        if ($side.Count -gt 0 -and $side.Silent -eq $side.Count -and ($reporter.Doubt -or (Test-TestBetween $own $spans))) { $said.Out -= $side.Silent; $said.Open += $side.Silent }
     }
     $said.Behind = $left -gt 0 -and ($reporter.Count -eq 0 -or $reporter.Clear -lt $reporter.Count)
     $said.Finer = (Test-TestFiner $own $nvd $reporter) -or (Test-TestFiner $own $reporter $nvd)
@@ -840,7 +846,10 @@ foreach ($entry in $versioned) {
     foreach ($id in (Get-TestTold $told $entry.Name $label)) { if ((Get-TestSaid $script:cves[$id] (Get-TestNames $entry) $entry.Version).Finer) { $wrong.Add($id) } }
     Assert-TestNone $wrong ('(2) もう直っているもの（' + $label + ' の系列の、直った版が書いてあるもの）と、影響の始まりより前のものを、知らせない。知らせたもの')
 }
-foreach ($entry in $versioned) { Assert-TestVersion $entry $told $explained }
+foreach ($entry in $versioned) {
+    $unaffected = [string[]]@($explained + @(if ($entry.ContainsKey('Explained')) { $entry.Explained }))
+    Assert-TestVersion $entry $told $unaffected
+}
 
 # (6) 版を加え、Except を外す。
 $second = Invoke-TestRun 'second' (New-TestSoftware ($versioned + @($added)) ([ordered]@{ 'Docker' = @(); 'Moodle' = @() }))
