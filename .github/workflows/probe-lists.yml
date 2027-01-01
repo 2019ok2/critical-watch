@@ -45,10 +45,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-01', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 02
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -62,10 +64,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-02', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 03
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -79,10 +83,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-03', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 04
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -96,10 +102,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-04', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 05
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -113,10 +121,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-05', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 06
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -130,10 +140,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-06', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 07
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -147,10 +159,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-07', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 08
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -164,10 +178,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-08', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 09
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -181,10 +197,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-09', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 10
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -198,10 +216,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-10', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 11
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -215,10 +235,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-11', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 12
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -232,10 +254,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-12', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 13
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -249,10 +273,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-13', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 14
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -266,10 +292,12 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-14', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
       - name: 様子 15
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -283,7 +311,13 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with: { name: 'look-${{ matrix.name }}-15', path: '${{ runner.temp }}\look', retention-days: 2 }
+          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
+          $look = "$env:RUNNER_TEMP\look"
+          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
+          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+      - name: 終わりに、すべて出す
+        if: always()
+        shell: bash
+        run: cd "$RUNNER_TEMP/look"; for f in *; do echo "=== $f"; tail -c 60000 "$f"; echo; done
