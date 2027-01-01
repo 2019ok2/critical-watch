@@ -137,3 +137,4 @@ Write-Output ('確かめた: (5) Log4j と Git に当たった ' + $told.Count +
 Write-Output ('合格 Test-RealCisaKev（PowerShell ' + $PSVersionTable.PSVersion + '）')
 # 試し
 # 試し 2
+# 試し 3
