@@ -2,7 +2,10 @@
 
 サーバーに入っているものを、サーバーで人が1回だけ命令を動かして調べ、結果のファイルを1つ、Windows に持ち出す手順です。Critical Watch は、サーバーでは動きません。サーバーには、スクリプトもソフトも置きません。
 
-RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべてのサーバーで、1台に1回ずつ、混んでいない時間に行います。** ディスク全体のファイルの名前をたどるためです。2か月に1回と、パッケージを更新したとき、加えたとき、サーバーを増やしたときに、取り直します。
+RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべてのサーバーで、1台に1回ずつ、混んでいない時間に行います。** ディスク全体のファイルの名前をたどるためです。2か月に1回と、次のときに、取り直します。
+
+- パッケージを更新したとき、加えたとき、サーバーを増やしたとき
+- サーバーに機器をつないだとき、仮想マシンの種類（EC2 のインスタンスタイプ）を変えたとき、OS の新しい機能（VPN、暗号化したディスク、iSCSI など）を使い始めたとき。理由は、下の「kernel の部品」にあります
 
 ## 手順
 
@@ -23,6 +26,21 @@ RHEL 8 の部品には、Node.js 20 や Python 3.9 のように、RHEL 8 より�
 
 載ったら、サポート中の系列に替えます。替えるまでの間は、`config\settings.json` の `Software` に、名前と版（`Node.js`、`20.20.2` など）を書くと、NVD がその版に影響ありと書いたものは、届きます。
 
+## kernel の部品
+
+Linux の kernel は、1つのパッケージに、数千個の部品（モジュール）が入っています。kernel の脆弱性の多くは、どれか1つの部品のもので、その部品がサーバーに無いか、動くことが無ければ、そのサーバーには影響しません。
+
+`Servers` に一覧を書くと、**どのサーバーでも動くことの無い部品だけの脆弱性は、1件ずつは届かなくなります。** 定期報告に、件数だけが載ります。次のものは、今までどおり届きます。
+
+- 悪用が確認されたもの（CISA KEV）
+- 一覧を取ったときに動いていた部品と、kernel の本体のもの
+- 動いていなくても、一般の利用者が使おうとするだけで動き出す部品（通信の方式、ファイルシステムなど）のもの
+- どの部品のものか、決められないもの
+
+**動いていない部品は、機器をつなぐか、管理者が新しい機能を使い始めると、動き出します。** 一覧を取り直すまでは、その部品の脆弱性が届かないので、そのときは、すぐに取り直します。取り直すと、それまでに出ていたものも、まとめて届きます。夜間のバックアップのときだけ使う部品のような、一覧を取るときに動いていないものも、同じです。使っている間に取ると、載ります。
+
+定期報告に「部品の表に無い部品が動く」と出たときは、このシステムが持っている、部品とソースのファイルの対応の表（`src\KernelParts.txt`）が、古くなっています。そのままでも、見逃しにはなりません（サーバーに無い部品の分も、届くようになるだけです）。表は、開発用の PC で、`powershell.exe -NoProfile -File tests\Test-RealKernel.ps1 -Online -Write src\KernelParts.txt` を動かすと、作り直せます。
+
 ## うまくいかないとき
 
 | 起きたこと | すること |
@@ -41,7 +59,8 @@ RHEL 8 の部品には、Node.js 20 や Python 3.9 のように、RHEL 8 より�
 - 1つ目に、入っている RPM の一覧を書きます。版、元のパッケージ、入れた時刻です。
 - 2つ目に、OS の配布元のほかから入れたものを書きます。設定の `Software` に書く名前と版、`MySQL` の `Connectors` に書く接続部品の名前と版を、人が選ぶためです。種類は、下の表です。
 - 同じ所で、コンテナーのイメージと Flatpak が、どこかにあるかも調べます。**どのサーバーにも無ければ、その分の脆弱性は、届かなくなります。** `unread` の行が1つでもあるサーバーは、「無い」と言い切れないので、今までどおり届きます。
-- 3つ目に、終わりの印を書きます。サーバーが起動した時刻と、動いている kernel の版は、更新の後に再起動したかを確かめるためです。行の数は、持ち出す途中で欠けたことを、PC で見つけるためです。
+- 3つ目に、動いている kernel の部品を書きます。組み込みの機能（`option`）と、部品（`part`）の名前、動いているか、いっしょに要る部品、何を使おうとしたときに動き出すかです。上の「kernel の部品」のためです。
+- 4つ目に、終わりの印を書きます。サーバーが起動した時刻と、動いている kernel の版は、更新の後に再起動したかを確かめるためです。行の数は、持ち出す途中で欠けたことを、PC で見つけるためです。
 - 起動の引数と環境変数は、パスワードが混じることがあるので、書きません。
 
 | 種類 | 中身 |
@@ -56,6 +75,8 @@ RHEL 8 の部品には、Node.js 20 や Python 3.9 のように、RHEL 8 より�
 | `flatpak` | Flatpak で入れたもの。どの利用者のものでも出る |
 | `unread` | 調べられなかった所。読めないフォルダー、ネットワークの先のフォルダー、イメージの一覧を読めなかった `docker` か `podman` |
 | `part-unread` | 開けなかった書庫。壊れているもの、暗号化されているもの、広げると 256 MB を超えるもの。サーバーに Python が無いときも出る |
+
+`# kernel` の後に `unread` の行があれば、動いている kernel の部品の一覧を読めていません。古い kernel のパッケージを消した後に、再起動していないときに起きます。再起動して、取り直します。取り直すまでは、kernel の脆弱性が、部品で除かれずに、すべて届きます。
 
 次のものは、この命令では見つけられません。使っているかを、サーバーの担当者に確かめます。
 
@@ -72,7 +93,7 @@ RHEL 8 の部品には、Node.js 20 や Python 3.9 のように、RHEL 8 より�
 ```bash
 $([ "$(id -u)" = 0 ] || echo sudo) bash -c '
 text="$(tr -d "\r" | LC_ALL=C grep -av "^ *\(#.*\)\?$")"
-[ "$(printf "%s\n" "$text" | cksum)" = "2129855102 9011" ] || {
+[ "$(printf "%s\n" "$text" | cksum)" = "3661414840 10160" ] || {
   echo "止めました: 貼り付けた文字が、欠けたか、変わっています。何も調べていません。もう一度、全部を貼り付けてください"; exit 2; }
 nice -n 19 $(command -v ionice >/dev/null && echo ionice -c3 -t) bash -c "$text" < /dev/null' <<'CRITICAL_WATCH_END'
 export LC_ALL=C
@@ -85,7 +106,7 @@ out="$(uname -n).txt"
 stop() { echo "止めました: $1。$out は使えません" >&2; exit 2; }
 
 # 1. RPM の一覧。結果のファイルは、始めの印から書き始める
-echo '# critical-watch 3' > "$out" || stop "今のフォルダーに書けません"
+echo '# critical-watch 4' > "$out" || stop "今のフォルダーに書けません"
 rpm -qa --qf '%{NAME}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{INSTALLTIME}\t%{SUMMARY}\n' >> "$out" ||
   stop "RPM の一覧を作れません"
 echo "# software" >> "$out"
@@ -238,7 +259,21 @@ for line in sys.stdin.buffer:
       printf 'unread\t%s のイメージの一覧\t\t\n' "$tool"
   done
 } >> "$out" || stop "結果を書けません"
-# 3. 終わりの印。起動した時刻と、動いている kernel の版 (更新の後に再起動したかを確かめるため) と、ここまでの行の数
+# 3. kernel の部品。動いている kernel のものだけ。欄: option、組み込みの機能の名前。part、部品の名前、置き場所、動いていれば on、
+# いっしょに要る部品、使おうとしたときに呼ばれる名前
+echo "# kernel" >> "$out"
+kernel="/lib/modules/$(uname -r)"
+{ awk '
+  function n(x) { sub(/.*\//, "", x); sub(/[.]ko.*/, "", x); gsub(/-/, "_", x); return x }
+  FILENAME ~ /config$/ { if (/^CONFIG_[A-Za-z0-9_]+=y$/) print "option\t" substr($0, 8, length($0) - 9); next }
+  FILENAME ~ /[.]dep$/ { sub(/:$/, "", $1); m = n($1); at[m] = $1; sub(/\/.*/, "", at[m]); for (i = 2; i <= NF; i++) need[m] = need[m] " " n($i); next }
+  FILENAME ~ /softdep$/ { if ($1 == "softdep") for (i = 3; i <= NF; i++) if ($i !~ /:$/) need[n($2)] = need[n($2)] " " n($i); next }
+  FILENAME ~ /alias$/ { if ($1 == "alias" && ($2 !~ /:/ || $2 ~ /^devname:/) && !(($3, $2) in seen)) { seen[$3, $2] = 1; ask[n($3)] = ask[n($3)] " " $2 } next }
+  { on[n($1)] = "on"; at[n($1)] = at[n($1)] }
+  END { for (m in at) print "part\t" m "\t" at[m] "\t" on[m] "\t" substr(need[m], 2) "\t" substr(ask[m], 2) }
+' "$kernel/config" "$kernel/modules.dep" "$kernel/modules.softdep" "$kernel/modules.alias" /proc/modules 2>/dev/null |
+  sort; [ "${PIPESTATUS[0]}" = 0 ] || printf 'unread\t%s の中の、kernel の部品の一覧\n' "$kernel"; } >> "$out" || stop "結果を書けません"
+# 4. 終わりの印。起動した時刻と、動いている kernel の版 (更新の後に再起動したかを確かめるため) と、ここまでの行の数
 lines="$(wc -l < "$out")"
 echo "# end $(date -u +%Y-%m-%dT%H:%M:%SZ) boot=$boot kernel=$(uname -r) lines=$lines" >> "$out" || stop "結果を書けません"
 echo "できたファイル: $PWD/$out ($lines 行)"

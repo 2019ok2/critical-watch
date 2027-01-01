@@ -44,6 +44,7 @@
 | 通知の文面（Teams のカードと Windows 通知の文） | 作った |
 | Teams の Webhook の URL の保存と、Teams への送信 | 作った。実際の Teams が受け取ることは、まだ確かめていない |
 | サーバーに入っているパッケージの一覧と、入っているパッケージだけを知らせること（設定の `Servers`） | 作った。公開コンテナーから取った本物の一覧と、実際の取得元のデータで確かめた。運用中のサーバーでは、まだ動かしていない |
+| 動くことの無い kernel の部品だけの脆弱性を、1件ずつは知らせないこと | 作った。公開の kernel のパッケージと、そのうち2つを起動した kernel、実際の取得元のデータで、テストが別に数えたものと同じことを確かめた。運用中のサーバーでは、まだ動かしていない |
 | 更新済みのものを知らせないことと、再起動忘れを分けて知らせること | 作った。公開コンテナーの一覧で、`dnf` の答えと、Red Hat の公式の判定データと比べ、見逃しが無いことを確かめた。運用中のサーバー、実際の再起動忘れ、動いている本物の kernel では、確かめていない |
 | 定期報告、収集の止まりの見張り、二重に動かさない仕組み | 作った。実際の取得元のデータと、進めた時計で確かめた |
 | Windows 通知 | 作った。実際の画面に出ることは、まだ確かめていない |
@@ -183,6 +184,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 - どれか1台にでも入っていれば、対象です。入っていないと言い切れない名前も、対象に残ります。
 - **コンテナーと Flatpak の分は、どのサーバーでも使っていないと確かめられたときだけ、届かなくなります。** 1台でも使っているか、一覧に `unread`（調べられなかった所）の行があれば、今までどおり届きます。使い始めたら、一覧を取り直します。
 - ファイルが1つでも無いか、途中で切れているときは、前に使えた一覧で続け、「サーバーの一覧の問題」として知らせます。前に使えた一覧が無ければ、すべてのパッケージが対象です。
+- **どのサーバーでも動くことの無い kernel の部品（使っていない機器のドライバーなど）だけの脆弱性は、届きません。** 件数だけが、定期報告に出ます。悪用が確認されたもの、一般の利用者が使おうとするだけで動き出す部品のもの、どの部品か決められないものは、届きます。機器をつないだとき、仮想マシンの種類を変えたとき、OS の新しい機能（VPN、暗号化したディスク、iSCSI など）を使い始めたときは、一覧を取り直します。取り直すまで、動き出した部品の脆弱性は、届きません。詳しくは、[docs\server-list.md](docs/server-list.md) の「kernel の部品」にあります。
 - パッケージを更新したとき、加えたとき、サーバーを増やしたとき、2か月に1回は、一覧を取り直します。古くなっても知らせは来ないので、予定に入れます。いつの一覧かは、定期報告に出ます。加わったパッケージの、公開済みの脆弱性は、「監視の開始」の1通で届きます。
 
 #### 入っているものを、表で見る
@@ -323,6 +325,8 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\Judge.ps1` | 判定と出来事。ファイルにも通信にも触れない |
 | `src\RpmVersion.ps1` | RPM の版の比べ方。`rpm` と同じ決まり |
 | `src\InstalledList.ps1` | サーバーの一覧の読み取りと、公開元の名前の合わせ方、更新済みの判定。収集と `New-InstalledList.ps1` が使う |
+| `src\KernelParts.ps1` | サーバーの一覧の、kernel の部品の読み取りと、直したファイルが、動くことの無い部品だけのものかを決める処理 |
+| `src\KernelParts.txt` | kernel のソースのファイルと、部品の対応の表。`tests\Test-RealKernel.ps1` が作る。手で直さない |
 | `src\Messages.ps1` | Teams のカードと Windows 通知の文面 |
 | `src\Secrets.ps1` | 秘密（Teams の Webhook の URL）の、暗号化した保存と読み取り |
 | `src\Teams.ps1` | Teams への送信、送り直し、受け取られた記録 |
@@ -340,7 +344,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\investigations\RedHat.ps1` | Red Hat の調査 |
 | `src\investigations\RedHatStreams.ps1` | RHEL 8 の部品の、サポートの期限の調査。`Servers` を書いたときだけ |
 | `src\sources\Nvd.ps1` | NVD の URL と、1ページの読み取り |
-| `src\sources\NvdScores.ps1` | NVD の応答から、CVE ごとの、いちばん高いスコアだけを読む |
+| `src\sources\NvdScores.ps1` | NVD の応答から、CVE ごとの、いちばん高いスコアと、kernel の CVE の、直したファイルの名前だけを読む |
 | `src\sources\CisaKev.ps1` | CISA KEV のカタログの URL と読み取り |
 | `src\sources\Alas.ps1` | Amazon Linux 2023 の勧告の一覧（AWS の RSS）の URL と読み取り |
 | `src\sources\AlasVex.ps1` | Amazon Linux 2023 の CVE ごとの文書（VEX）の URL と読み取り |
@@ -368,7 +372,9 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
 | `tests\Test-RealStreams.ps1` | 実際の Red Hat のページから取った、RHEL 8 の部品のサポートの期限を、Red Hat の別の公開データと比べ、終わる前と終わったときに、定期報告に1回ずつ載ることを、進めた時計で確かめる。`-Online` を付けたときだけ動く |
-| `tests\Test-RealServers.ps1` | 本物の一覧と、実際の取得元のデータで、`Servers` で絞った結果、使えない一覧、古い一覧、定期報告を、テストが別に数えたものと比べる |
+| `tests\Test-RealKernel.ps1` | 公開の kernel のパッケージから、kernel のファイルと部品の対応の表（`src\KernelParts.txt`）を作り直して、今の表と比べる。`-Write` を付けると、表を作り直す。`-Online` を付けたときだけ動く |
+| `tests\KernelSource.ps1` | kernel の組み立ての決まり（Makefile）から、対応の表を作る部品 |
+| `tests\Test-RealServers.ps1` | 本物の一覧と、実際の取得元のデータで、`Servers` で絞った結果、kernel の部品で絞った結果、使えない一覧、古い一覧、定期報告を、テストが別に数えたものと比べる |
 | `tests\Test-RealUpdated.ps1` | 本物の一覧と、実際の取得元のデータで、更新済みの判定を、`dnf` と `rpm` の答えと比べる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealInstalledList.ps1` | Red Hat と AWS の公開コンテナーの端末に貼り付けた命令と、実際の取得元の記録で、パッケージの一覧を確かめる。WSL が要る。`-Online` を付けたときだけ動く |
 | `tests\SourceRules.ps1` | 規則（R1、R4、R10）を、ソースの構文から確かめる検査 |
@@ -390,6 +396,7 @@ powershell -NoProfile -File .\tests\Test-RealLevel.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealTeams.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealMonitor.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealInstalledList.ps1 -Online
+powershell -NoProfile -File .\tests\Test-RealKernel.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealServers.ps1 -Online
 powershell -NoProfile -File .\tests\Test-RealUpdated.ps1 -Online
 ```

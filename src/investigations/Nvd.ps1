@@ -133,7 +133,7 @@ function Read-CWNvdFeeds {
 function Read-CWNvdAll {
     # NVD のすべての CVE（7.1 の「NVD のすべての CVE を取る回」）。年ごとのファイルのすべてと、その後の変更（End まで。API）を取り、
     # スコアの表と、個別に入れたソフトの名前（Names）に当たる CVE の観測を、同じ応答から取り出す。
-    # 返すもの: @{ Start = API で取った範囲の始め; End; Table = CVE -> スコアの文（無ければ空）; Records = 名前に当たった CVE の観測;
+    # 返すもの: @{ Start = API で取った範囲の始め; End; Table = CVE -> スコアの文と、直したファイルの名前（Read-CWNvdScores の Table）; Records = 名前に当たった CVE の観測;
     # Unread = 読めない記録; Range = 取った範囲の説明 }。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$End, [AllowEmptyCollection()][string[]]$Names = @(), [Parameter(Mandatory = $true)][string]$Label

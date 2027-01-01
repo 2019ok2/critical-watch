@@ -408,9 +408,78 @@ function Get-TestKind($Installed, [string]$Item) {
     return $kind
 }
 
-function Read-TestRecords($Record, [AllowNull()]$Installed) {
+function Read-TestNvdFiles([string]$Folder) {
+    # NVD のスコアの調査の記録から、kernel の CVE の、直したファイルの名前。CVE -> 名前の一覧。中身は、tests\Test-RealNvdScore.ps1 が確かめる。
+    $found = [Collections.Generic.Dictionary[string, string[]]]::new([StringComparer]::Ordinal)
+    $paths = @([IO.Directory]::GetFiles((Join-Path $Folder 'sites\NVDScore'), '*.json'))
+    [Array]::Sort($paths, [StringComparer]::Ordinal)
+    foreach ($path in $paths) {
+        $record = (Read-CWJsonFile -Path $path).Value
+        if ([string]$record['Result'] -cne 'Complete') { continue }
+        if ($record['Whole']) { $found.Clear() } else { foreach ($line in ([string]$record['Table'] -split "`n")) { [void]$found.Remove($line.Split(' ')[0]) } }
+        foreach ($line in ([string]$record['Files'] -split "`n")) { $words = $line.Split(' '); if ($words.Length -gt 1) { $found[$words[0]] = [string[]]$words[1..($words.Length - 1)] } }
+    }
+    return , $found
+}
+
+function Get-TestIdle {
+    # どのサーバーでも動くことの無い kernel の部品だけを直した CVE（7.4 の「kernel の部品」）。判定のコードは使わず、先に、すべてのソースの
+    # ファイルを、動くことがあるものと無いものに分けて数える。いっしょに要る部品は、本物の modprobe の答え（.deps）を使う。Lists は、1つの
+    # 製品のサーバーごとの、@{ List = 一覧のファイル（.txt。同じ名前の .deps が隣にある）; On = 動いている部品 }。Digit は、部品の表の、
+    # kernel の系列の番号。Files は、Read-TestNvdFiles の結果。Kev は、悪用を確認済みのもの（部品では除かない）。
+    param([Parameter(Mandatory = $true)][object[]]$Lists, [Parameter(Mandatory = $true)][string]$Digit, [Parameter(Mandatory = $true)]$Files, [Parameter(Mandatory = $true)]$Kev)
+    $running = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $options = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($one in $Lists) {
+        $starts = [Collections.Generic.HashSet[string]]::new([string[]]$one.On, [StringComparer]::Ordinal)
+        foreach ($row in ((Read-CWText -Path $one.List) -split "`n# kernel`n")[1].Split("`n")) {
+            $cells = $row.Split("`t")
+            if ($cells[0] -ceq 'option') { [void]$options.Add($cells[1]) }
+            if ($cells[0] -cne 'part') { continue }
+            foreach ($name in ($cells[1] + ' ' + $cells[5].Replace('-', '_')).Split(' ')) { if ($script:CWKernelAsked.IsMatch($name)) { [void]$starts.Add($cells[1]) } }
+        }
+        foreach ($line in (Read-CWText -Path ([IO.Path]::ChangeExtension($one.List, '.deps'))).Trim().Split("`n")) {
+            $words = $line.Replace('-', '_').Trim().Split(' ')
+            if ($starts.Contains($words[0])) { foreach ($word in $words) { [void]$running.Add($word) } }
+        }
+    }
+    # ファイル（拡張子なし）-> 動くことがあるか。「フォルダー/」は、そのフォルダーの、どれかのコードが動くことがあるか。
+    $used = [Collections.Generic.Dictionary[string, bool]]::new([StringComparer]::Ordinal)
+    $folder = ''
+    foreach ($line in (Read-CWText -Path (Join-Path $script:CWRepositoryRoot 'src\KernelParts.txt')).Split("`n")) {
+        if (-not $line -or $line[0] -ceq '#') { continue }
+        if ($line[0] -cne ' ') { $folder = $line + '/'; continue }
+        $words = $line.Split(' ')
+        if (-not $words[1].Contains($Digit)) { continue }
+        $is = $false
+        foreach ($pair in $words[2].Split('|')) { if ($pair -ceq '-' -or $options.Contains($pair.Split(':')[0]) -or $running.Contains($pair.Split(':')[1])) { $is = $true } }
+        $words[2] = ''
+        for ($i = 2; $i -lt $words.Length; $i++) { $name = $folder + $words[$i]; $used[$name] = $is -or ($used.ContainsKey($name) -and $used[$name]) }
+    }
+    Assert-CWTrue ($running.Count -gt 300 -and $options.Count -gt 1000 -and $used.Count -gt 10000) ('部品と、組み込みの機能と、ソースのファイルを、テストが読めた: ' + $running.Count + '、' + $options.Count + '、' + $used.Count)
+    $idle = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($key in $Files.Keys) {
+        $code = 0
+        $is = -not $Kev.Contains($key)
+        foreach ($file in $Files[$key]) {
+            if ($file -cmatch '^(tools|samples|scripts|Documentation)/' -or $file -cnotmatch '\.(c|S|rs|h)$') { continue }
+            $header = $file.EndsWith('.h', [StringComparison]::Ordinal)
+            if (-not $header -or $file -cmatch '^arch/(?!x86/)') { $code++ }
+            if ($file -cmatch '^arch/(?!x86/)') { continue }
+            $folder = $file.Substring(0, $file.LastIndexOf('/') + 1)
+            $name = $folder
+            if (-not $header) { $name = $file.Substring(0, $file.LastIndexOf('.')); if (-not $used.ContainsKey($name)) { $name = $folder + '*' } }
+            if (-not $used.ContainsKey($name) -or $used[$name]) { $is = $false }
+        }
+        if ($is -and $code -gt 0) { [void]$idle.Add($key) }
+    }
+    return , $idle
+}
+
+function Read-TestRecords($Record, [AllowNull()]$Installed, [AllowNull()]$Idle = $null) {
     # 調査の記録から数えた、影響なしでない行のある記録の、製品ごとの結果。修正版の有無は、行の Fix から
-    # 決める。 Installed（New-TestInstalled の表）を渡すと、「入っていない」名前の行を、無いものとする。
+    # 決める。 Installed（New-TestInstalled の表）を渡すと、「入っていない」名前の行を、無いものとする。Idle（Get-TestIdle の結果）を渡すと、
+    # その CVE の、kernel の行を、無いものとする。
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($key in $Record['Records'].Keys) {
         $entry = $Record['Records'][$key]
@@ -423,6 +492,7 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
         foreach ($row in $entry['Rows']) {
             if ($row['Status'] -ceq 'NotAffected') { continue }
             if ($null -ne $Installed -and $row['Item'] -and (Get-TestKind $Installed ([string]$row['Item'])) -ceq 'Absent') { continue }
+            if ($null -ne $Idle -and $Idle.Contains([string]$key) -and [string]$row['Item'] -cmatch '^(kernel[0-9.]*|kernel-rt|kernel-livepatch-[0-9].*|kpatch-patch.*)$') { continue }
             $words.Add([string]$row['Fix'])
             [void]$names.Add([string]$row['Item'])
             if ($Record['Source'] -ceq 'AmazonLinuxVEX') { $rest[[string]$row['Item']] = [string]$row['Fix'] }
@@ -442,11 +512,11 @@ function Read-TestRecords($Record, [AllowNull()]$Installed) {
     return $found
 }
 
-function Join-TestVex($Found, [string]$Folder, [AllowNull()]$Installed) {
+function Join-TestVex($Found, [string]$Folder, [AllowNull()]$Installed, [AllowNull()]$Idle = $null) {
     # Amazon Linux 2023 の、修正版の出た CVE（Found。Read-TestAlas か Read-TestRecords の結果）に、まだ無い CVE（VEX の調査の
     # 記録）を合わせる（5.1）。一部のパッケージだけ直った CVE は、「更新できる」で、直っていないパッケージを Rest に持つ。
     # VEX の応答の読み取りは、tests\Test-RealAlasVex.ps1 が確かめる。
-    $open = Read-TestRecords (Read-TestSite $Folder 'AmazonLinuxVEX') $Installed
+    $open = Read-TestRecords (Read-TestSite $Folder 'AmazonLinuxVEX') $Installed $Idle
     foreach ($key in $open.Keys) {
         if ($Found.ContainsKey($key)) {
             foreach ($package in $Found[$key].Packages.Keys) { $open[$key].Rest.Remove($package) }

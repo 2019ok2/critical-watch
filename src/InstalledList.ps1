@@ -1,7 +1,7 @@
 ﻿# サーバーに入っているパッケージの一覧（docs/design.md 7.4）: 一覧のファイルの読み取り、公開元の名前の合わせ方、更新済みの判定。
 # 収集（設定の Servers を書いた製品の絞り込み）と、人が見る一覧の作成（New-InstalledList.ps1）が、同じ決まりを使う。
 # 足りない一覧で絞ると、入っているものを見逃す。1台分でも使えなければ、その製品の新しい一覧は使わない。
-# サーバーにはつながない。src/Store.ps1、src/Names.ps1、src/Settings.ps1、src/Judge.ps1（Test-CWKey、Get-CWItems）、src/RpmVersion.ps1 が要る。
+# サーバーにはつながない。src/Store.ps1、src/Names.ps1、src/Settings.ps1、src/Judge.ps1（Test-CWKey、Get-CWItems）、src/RpmVersion.ps1、src/KernelParts.ps1 が要る。
 
 # 一覧のファイル（<サーバーの名前>.txt）を置くフォルダー。
 $script:CWListDirectory = Join-Path (Split-Path -Parent $PSScriptRoot) 'output\サーバーの一覧'
@@ -10,9 +10,10 @@ $script:CWListSystems = @(
     [ordered]@{ Product = 'RHEL 8'; Prefix = 'RHEL8'; Release = 'redhat-release'; Version = '^8\.' }
     [ordered]@{ Product = 'Amazon Linux 2023'; Prefix = 'AmazonLinux2023'; Release = 'system-release'; Version = '^2023\.' }
 )
-# サーバーで取った結果のファイル（docs/server-list.md の命令が作る）の、始めの印と、2つ目の部分（OS の配布元のほかから入れたもの）の印。
-$script:CWListBegin = '# critical-watch 3'
+# サーバーで取った結果のファイル（docs/server-list.md の命令が作る）の、始めの印と、2つ目の部分（OS の配布元のほかから入れたもの）と、3つ目の部分（kernel の部品）の印。
+$script:CWListBegin = '# critical-watch 4'
 $script:CWListSoftware = '# software'
+$script:CWListParts = '# kernel'
 # RPM の部分の、1行の欄の数。
 $script:CWListFields = 8
 # 最後の行: 終わりの印、一覧を取った時刻、サーバーが起動した時刻（1970年からの秒数）、動いている kernel の版、その前の行の数。
@@ -36,12 +37,13 @@ $script:CWFixPackage = [regex]::new('^(.+)-([0-9]+):([^:/]+-[^:/-]+)$')
 $script:CWFixModule = [regex]::new('^([^:/]+:[^:/-]+)-([0-9]+)\.')
 
 function Read-CWServerFile {
-    # サーバー1台分のファイル。返すもの: @{ Server; Reason; System; Taken; Packages; Software; Uses; Updates }。使えなければ、
+    # サーバー1台分のファイル。返すもの: @{ Server; Reason; System; Taken; Packages; Software; Uses; Updates; Kernel }。使えなければ、
     # Reason に理由を入れる。Packages の1つは @{ Name; Version; Summary; Names = 公開元が使いうる名前 }。
     # Software は、OS の配布元のほかから入れたものの行（種類、名前、版、場所）。Uses は、コンテナーと
     # Flatpak を使っているか（None = 無い、Used = ある、Unknown = 分からない）。Updates は、更新済みの判定に使う値（Get-CWServerUpdates）。
+    # Kernel は、kernel の部品（Get-CWServerKernel）。
     param([Parameter(Mandatory = $true)][string]$Path)
-    $list = [ordered]@{ Server = [IO.Path]::GetFileNameWithoutExtension($Path); Reason = $null; System = $null; Taken = $null; Packages = [Collections.Generic.List[object]]::new(); Software = [Collections.Generic.List[object]]::new(); Uses = [ordered]@{ Container = 'None'; Flatpak = 'None' }; Updates = $null }
+    $list = [ordered]@{ Server = [IO.Path]::GetFileNameWithoutExtension($Path); Reason = $null; System = $null; Taken = $null; Packages = [Collections.Generic.List[object]]::new(); Software = [Collections.Generic.List[object]]::new(); Uses = [ordered]@{ Container = 'None'; Flatpak = 'None' }; Updates = $null; Kernel = $null }
     $lines = (Read-CWText -Path $Path).Replace("`r", '').TrimEnd("`n").Split("`n")
     $end = $script:CWListEnd.Match($lines[$lines.Length - 1])
     if (-not $end.Success) { $list.Reason = '最後の行が、終わりの印（# end）の形ではない。途中で終わったか、持ち出す途中で切れているか、前の形の一覧。docs\server-list.md の手順で取り直す'; return $list }
@@ -50,8 +52,9 @@ function Read-CWServerFile {
     $boot = [long]$end.Groups[2].Value
     $builds = [Collections.Generic.List[object]]::new()
     $software = [Array]::IndexOf($lines, $script:CWListSoftware)
-    if ($software -lt 0) { $list.Reason = 'RPM の部分の終わりの印（# software）が無い。docs\server-list.md の手順で取り直す'; return $list }
-    for ($i = $software + 1; $i -lt $lines.Length - 1; $i++) { $list.Software.Add($lines[$i].Split([char[]]"`t", 4)) }
+    $parts = [Array]::IndexOf($lines, $script:CWListParts)
+    if ($software -lt 0 -or $parts -lt $software) { $list.Reason = '2つ目の部分の印（# software）か、3つ目の部分の印（# kernel）が無い。docs\server-list.md の手順で取り直す'; return $list }
+    for ($i = $software + 1; $i -lt $parts; $i++) { $list.Software.Add($lines[$i].Split([char[]]"`t", 4)) }
     # 調べられなかった所が1つでもあれば、無いとは言えない。
     foreach ($line in $list.Software) { if ($line[0] -ceq 'unread') { $list.Uses.Container = 'Unknown'; $list.Uses.Flatpak = 'Unknown' } }
     foreach ($line in $list.Software) { if ($line[0] -ceq 'container' -or $line[0] -ceq 'container-store') { $list.Uses.Container = 'Used' } elseif ($line[0] -ceq 'flatpak') { $list.Uses.Flatpak = 'Used' } }
@@ -76,6 +79,9 @@ function Read-CWServerFile {
         $builds.Add([ordered]@{ Name = $fields[0]; Full = ($fields[2] + '.' + $fields[3]); Epoch = $fields[1]; Source = $source.Groups[1].Value; Version = $source.Groups[2].Value; Module = $module; After = $after })
     }
     $list.Updates = Get-CWServerUpdates -Builds $builds.ToArray() -Kernel $end.Groups[3].Value
+    $rows = [string[]]::new($lines.Length - $parts - 2)
+    [Array]::Copy($lines, $parts + 1, $rows, 0, $rows.Length)
+    $list.Kernel = Get-CWServerKernel -Lines $rows -Release $end.Groups[3].Value
     if ($null -eq $list.System) { $list.Reason = 'OS が決まらない。RHEL 8 の redhat-release も、Amazon Linux 2023 の system-release も入っていない' }
     return $list
 }
@@ -247,6 +253,7 @@ function Get-CWListText {
         foreach ($kind in $script:CWListOutside.Keys) { $lines.Add($kind + ' ' + [string]$Lists[$name]['Uses'][$kind]) }
         foreach ($item in (Get-CWItems $Lists[$name]['Names'])) { $lines.Add([string]$item) }
         foreach ($item in (Get-CWSortedKeys $Lists[$name]['Packages'])) { $lines.Add($item + ' = ' + ((Get-CWItems $Lists[$name]['Packages'][$item]) -join '、')) }
+        $lines.Add((Get-CWKernelText $Lists[$name]['Kernel']))
     }
     return ($lines.ToArray() -join "`n")
 }
@@ -256,7 +263,7 @@ function Read-CWServerLists {
     # Servers（製品 -> 一覧）。
     # 返すもの: Lists = 製品 -> @{ Servers = @{ Server; Taken } の一覧; Names = 入っている名前; Packages = 更新済みの
     # 判定に使う値（そろえた名前 -> 「版 エポック 状態 台数」の一覧。同じ値のサーバーは、まとめる）; Uses = コンテナーと Flatpak を
-    # 使っているか。1台でも使っていれば Used、無いと言い切れないサーバーがあれば Unknown }。使える一覧の無い製品は無い（絞らない）。Products = Servers を書いた製品の名前。Problems = 運用の問題（5.6）。
+    # 使っているか。1台でも使っていれば Used、無いと言い切れないサーバーがあれば Unknown; Kernel = kernel の部品（Join-CWServerKernels） }。使える一覧の無い製品は無い（絞らない）。Products = Servers を書いた製品の名前。Problems = 運用の問題（5.6）。
     param([Parameter(Mandatory = $true)]$Settings, [Parameter(Mandatory = $true)][string]$Directory, [AllowNull()]$Previous)
     $lists = [ordered]@{}
     $products = [Collections.Generic.List[string]]::new()
@@ -269,6 +276,7 @@ function Read-CWServerLists {
         $names = [Collections.Generic.SortedDictionary[string, string]]::new([StringComparer]::Ordinal)
         $counts = [Collections.Generic.SortedDictionary[string, object]]::new([StringComparer]::Ordinal)
         $uses = [ordered]@{ Container = 'None'; Flatpak = 'None' }
+        $kernels = [ordered]@{}
         $reasons = [Collections.Generic.List[string]]::new()
         foreach ($server in $target.Servers) {
             $reason = $null
@@ -283,6 +291,7 @@ function Read-CWServerLists {
             catch [UnauthorizedAccessException] { $reason = 'ファイルを読めない（' + $_.Exception.Message + '）' }
             if ($reason) { $reasons.Add([string]$server + '.txt: ' + $reason); continue }
             $servers.Add([ordered]@{ Server = [string]$server; Taken = (Format-CWTimeText $list.Taken) })
+            $kernels[[string]$server] = $list.Kernel
             foreach ($package in $list.Packages) { foreach ($name in $package.Names) { $words = ConvertTo-CWNameWords $name; if (-not $names.ContainsKey($words)) { $names[$words] = $name } } }
             foreach ($kind in $script:CWListOutside.Keys) { if ($uses[$kind] -cne 'Used' -and $list.Uses[$kind] -cne 'None') { $uses[$kind] = $list.Uses[$kind] } }
             foreach ($words in $list.Updates.Keys) {
@@ -294,7 +303,7 @@ function Read-CWServerLists {
         if ($reasons.Count -eq 0) {
             $packages = [ordered]@{}
             foreach ($words in $counts.Keys) { $packages[$words] = [string[]]@(foreach ($text in $counts[$words].Keys) { $text + ' ' + $counts[$words][$text] }) }
-            $lists[$product] = [ordered]@{ Servers = $servers.ToArray(); Names = [string[]]@($names.Values); Packages = $packages; Uses = $uses }
+            $lists[$product] = [ordered]@{ Servers = $servers.ToArray(); Names = [string[]]@($names.Values); Packages = $packages; Uses = $uses; Kernel = (Join-CWServerKernels $kernels) }
         }
         else {
             $continues = Test-CWKey $Previous $product

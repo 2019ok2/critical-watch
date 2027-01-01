@@ -7,7 +7,8 @@
 #   (3) 2回目: 今の時計で、その3時間の変更だけを取る。
 #   (4) 重ねた値が、テストが JSON として読んだもの（2002年と2003年のファイルと、NVD が別に配っている、直近8日の変更の
 #       ファイル）と、すべての CVE で同じ。違うものは、NVD に1件ずつ問い合わせて、今の値と比べる。悪用の状況が書かれた CVSS 4.0 の
-#       採点は、基本値で決めている。NVD が、同じ基本の指標のほかの CVE に付けた値と比べる。
+#       採点は、基本値で決めている。NVD が、同じ基本の指標のほかの CVE に付けた値と比べる。kernel の CVE の、直したファイルの
+#       名前も、同じように比べる。
 #   (5) NVD につながらない回は、「取得できず」で終わり、前の値と、続きの位置が残る。
 # 取った記録は、ほかのテストが使う（tests\RealCount.ps1 の Copy-TestNvd）。
 #   動かし方: tests\Test-RealNvdScore.ps1 -Online [-WithSoftware]
@@ -87,6 +88,23 @@ function Get-TestScore($Cve) {
     return $top.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture)
 }
 
+function Get-TestFiles($Cve) {
+    # JSON として読んだ CVE の、kernel の直したファイルの名前（無ければ空）。
+    $names = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($entry in $Cve['affected']) {
+        foreach ($item in $entry['affectedData']) { if ($item['vendor'] -ceq 'Linux' -and $item['product'] -ceq 'Linux') { foreach ($name in $item['programFiles']) { [void]$names.Add($name) } } }
+    }
+    return ($names -join ' ')
+}
+
+function Get-TestTold([string]$Key) {
+    # 収集の記録の、スコアと、直したファイルの名前。
+    $parts = @('', '')
+    if ($scores.ContainsKey($Key)) { $parts[0] = $scores[$Key].Split(' ')[0] }
+    if ($files.ContainsKey($Key)) { $parts[1] = $files[$Key] }
+    return ($parts -join '|')
+}
+
 function Read-TestFeed([byte[]]$Bytes) { return (ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip $Bytes)))) }
 
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -126,50 +144,52 @@ Assert-CWEqual 0 @($script:asked | Where-Object { $_ -clike '*.json.gz' }).Count
 $total = $next['Count']
 Write-Output ('確かめた: (3) 変更分 ' + $total + ' 件')
 
-$scores = (Read-CWNvdScoreTable -DataDirectory $data -Id $next['RunId']).Scores
+$table = Read-CWNvdScoreTable -DataDirectory $data -Id $next['RunId']
+$scores = $table.Scores
+$files = $table.Files
 $expected = @{}
+$named = 0
 $script:raised = 0
 $modified = (Invoke-CWHttpGet -Url 'https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-modified.json.gz' -Packed)['Bytes']
 Add-TestBases ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip $modified)))
-foreach ($name in @('2002', '2003')) { foreach ($item in (Read-TestFeed $script:kept[$name])['vulnerabilities']) { $expected[[string]$item['cve']['id']] = Get-TestScore $item['cve'] } }
+foreach ($name in @('2002', '2003')) { foreach ($item in (Read-TestFeed $script:kept[$name])['vulnerabilities']) { $expected[[string]$item['cve']['id']] = (Get-TestScore $item['cve']) + '|' + (Get-TestFiles $item['cve']) } }
 $recent = Read-TestFeed $modified
 $end = ConvertFrom-CWTimeText ([string]$next['End'])
 $used = 0
 foreach ($item in $recent['vulnerabilities']) {
     if ((ConvertFrom-CWTimeText ([string]$item['cve']['lastModified'])) -gt $end) { continue }
-    $expected[[string]$item['cve']['id']] = Get-TestScore $item['cve']
+    $own = Get-TestFiles $item['cve']
+    if ($own) { $named++ }
+    $expected[[string]$item['cve']['id']] = (Get-TestScore $item['cve']) + '|' + $own
     $used++
 }
 Assert-CWTrue ($used -gt 1000) '(4) 直近8日の変更がある（確かめが、意味を持つ）。'
+Assert-CWTrue ($named -gt 0 -and $files.Count -gt 15000) ('(4) 直したファイルの名前のある CVE が、直近8日の変更にある: ' + $named + ' 件。すべてで ' + $files.Count + ' 件')
 $different = [Collections.Generic.List[string]]::new()
 $unsure = 0
 foreach ($key in $expected.Keys) {
-    if ($expected[$key] -ceq '?') { $unsure++; continue }
-    $own = ''
-    if ($scores.ContainsKey($key)) { $own = $scores[$key].Split(' ')[0] }
-    if ($own -cne $expected[$key]) { $different.Add($key) }
+    if ($expected[$key].StartsWith('?')) { $unsure++; continue }
+    if ((Get-TestTold $key) -cne $expected[$key]) { $different.Add($key) }
 }
 Assert-CWTrue ($different.Count -le 40) ('(4) 違うものが、多すぎない: ' + $different.Count + ' 件')
 foreach ($key in $different) {
     # 変更のファイルが作られた後に、また変わったもの。NVD の今の値と比べる。
     Start-Sleep -Milliseconds 6500
     $cve = (ConvertFrom-CWJson -Text (Invoke-CWHttpGet -Url ('https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=' + $key))['Text'])['vulnerabilities'][0]['cve']
-    $own = ''
-    if ($scores.ContainsKey($key)) { $own = $scores[$key].Split(' ')[0] }
     if ((ConvertFrom-CWTimeText ([string]$cve['lastModified'])) -gt $end) { Write-Output ('  比べられない（調査の後に、また変わった）: ' + $key); continue }
     $now = Get-TestScore $cve
     if ($now -ceq '?') { $unsure++; continue }
-    Assert-CWEqual $now $own ('(4) NVD の今の値と同じ: ' + $key)
+    Assert-CWEqual ($now + '|' + (Get-TestFiles $cve)) (Get-TestTold $key) ('(4) NVD の今の値と同じ: ' + $key)
 }
 Assert-CWTrue ($script:raised -gt 100) '(4) 基本値が、NVD の値より高い CVSS 4.0 の採点がある（確かめが、意味を持つ）。'
-Write-Output ('確かめた: (4) ' + ($expected.Count - $unsure) + ' 件（うち、直近8日の変更 ' + $used + ' 件）のスコアが同じ。1件ずつ問い合わせたもの ' + $different.Count + ' 件。基本値が NVD の値より高い採点 ' + $script:raised + ' 件。同じ基本の指標の採点が無く、比べられないもの ' + $unsure + ' 件')
+Write-Output ('確かめた: (4) ' + ($expected.Count - $unsure) + ' 件（うち、直近8日の変更 ' + $used + ' 件。名前のあるもの ' + $named + ' 件）のスコアと、直したファイルの名前が同じ。1件ずつ問い合わせたもの ' + $different.Count + ' 件。基本値が NVD の値より高い採点 ' + $script:raised + ' 件。同じ基本の指標の採点が無く、比べられないもの ' + $unsure + ' 件')
 
 $script:cut = $true
 $script:shift = [TimeSpan]::FromHours(2)
 $failed = Invoke-TestScore
 Assert-CWEqual 'Failed' $failed['Result'] '(5) つながらなければ、取得できず。'
 Assert-CWEqual ([string]$next['Position'] + '|' + $next['Base']) ([string]$failed['Position'] + '|' + $failed['Base']) '(5) 続きの位置と、初めの回の記録は、前のまま。'
-$left = (Read-CWNvdScoreTable -DataDirectory $data -Id $failed['RunId']).Scores
-Assert-CWEqual $scores.Count $left.Count '(5) 前の値が残る。'
+$left = Read-CWNvdScoreTable -DataDirectory $data -Id $failed['RunId']
+Assert-CWEqual ([string]$scores.Count + '|' + $files.Count) ([string]$left.Scores.Count + '|' + $left.Files.Count) '(5) 前の値が残る。'
 Write-Output '確かめた: (5) つながらない回'
 Write-Output ('合格 Test-RealNvdScore（PowerShell ' + $PSVersionTable.PSVersion + '）')
