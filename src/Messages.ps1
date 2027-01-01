@@ -172,20 +172,31 @@ function Format-CWValueChange {
 function Format-CWRowText {
     # 根拠にした行（5.8）: 「Red Hat の記載: Red Hat Enterprise Linux 8（openssl）は影響あり」。
     # 関係ありの根拠の行には、設定の Except に書ける名前を、そのまま写せる形で添える。
+    # 修正版のある行の範囲は、影響のある版ではなく、直した版と勧告なので、「は影響あり」の後に、分けて書く。
     param([Parameter(Mandatory = $true)]$Row)
     $name = [string]$Row['Name']
+    $item = [string]$Row['Item']
+    $scope = [string]$Row['Scope']
+    $fixed = ''
+    if ([string]$Row['Fix'] -ceq 'Fixed' -and $item -and $scope) {
+        $parts = Get-CWFixParts $Row
+        if ($parts.Text -or $parts.Advisory) {
+            $fixed = '。直した版: ' + ((@($parts.Text, $parts.Advisory) | Where-Object { $_ }) -join '、')
+            $scope = (@($item) + @($scope.Split([char]'、') | Where-Object { $_.StartsWith('impact: ', [StringComparison]::Ordinal) })) -join '、'
+        }
+    }
     $text = (Get-CWSourceLabel ([string]$Row['Source'])) + ' の記載: '
     if ($name -ceq $script:CWDescriptionRowName) { return $text + $name }
     $shown = $name
-    if ($Row['Scope']) { $shown += '（' + [string]$Row['Scope'] + '）' }
+    if ($scope) { $shown += '（' + $scope + '）' }
     $text += Get-CWShortText -Text $shown -Length $script:CWDetailLength
     # 範囲の無い行は、製品名と「は」の間を空ける（MySQL Server は影響あり）。
-    if (-not $Row['Scope']) { $text += ' ' }
+    if (-not $scope) { $text += ' ' }
     $status = [string]$Row['Status']
     if ($script:CWKnownRowStatuses -ccontains $status) { $text += 'は' + $script:CWRowStatusLabels[$status] }
     else { $text += 'は「' + $status + '」' }
-    $item = [string]$Row['Item']
-    if ($item -and $status -cne 'NotAffected' -and $item -cne $name -and $item -cne [string]$Row['Scope']) { $text += '。除くときの名前: ' + $item }
+    if ($fixed) { return $text + (Get-CWShortText -Text $fixed -Length $script:CWDetailLength) }
+    if ($item -and $status -cne 'NotAffected' -and $item -cne $name -and $item -cne $scope) { $text += '。除くときの名前: ' + $item }
     return $text
 }
 
@@ -1055,28 +1066,38 @@ function New-CWReportMessages {
     # 定期報告（5.7、5.8）。Report:
     # Id; RunId（報告を作った収集）; Previous（前の報告を作った判定。最初の報告では、最初の判定）;
     # FinishedAt; Runs（前の報告から後の、収集の回数）;
-    # Sources: @{ Source; LastSuccess; FailedSince（最後の取得が成功なら $null）; FileTime（Red Hat のファイルの時点）};
+    # Sources: @{ Source; LastSuccess; FailedSince（最後の取得が成功なら $null）; FileTime（Red Hat のファイルの時点）; Unread = 読めない記録の数 };
     # EventReasons: 前の報告から後の、すぐに知らせた出来事の、最初の理由;
     # Important: 前の報告から後に増えた重要なもの（@{ Order; Line = 1行の文 }。監視の開始で数えたものは、Line が $null で、Item を持つ。並べ終えたもの）;
     # StandingImportant: 今も条件に当たる重要なものの数; UrgentScore: すぐに知らせるスコアの下限;
     # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Pending、NoPlan: 知らせた重大と KEV のうち、更新では直せないもののキー（修正待ちと、直す予定なし）;
     # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated: 更新済みなので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）; Unused: 使っていないコンテナーか Flatpak の分の数（同じ）;
-    # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null。
+    # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null;
+    # Sendable: Teams の送り先（Webhook の URL）を使えるか。使えなければ、未送信を数えられない。
     param([Parameter(Mandatory = $true)]$Report, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $today = ConvertTo-CWShownTime -Time $Report.RunId -Zone $Zone
     $body = [Collections.Generic.List[string]]::new()
     $headline = $today.ToString('yyyy-MM-dd', $script:CWShownInvariant) + '（' + $script:CWWeekdayLabels[[int]$today.DayOfWeek] + '）'
     $sources = Get-CWItems $Report.Sources
     $failed = [Collections.Generic.List[object]]::new()
-    foreach ($entry in $sources) { if ($entry['FailedSince']) { $failed.Add($entry) } }
+    $unreadable = [Collections.Generic.List[object]]::new()
+    foreach ($entry in $sources) { if ($entry['FailedSince']) { $failed.Add($entry) }; if ([int]$entry['Unread'] -gt 0) { $unreadable.Add($entry) } }
     $reasons = Get-CWItems $Report.EventReasons
     $important = Get-CWItems $Report.Important
-    if ($failed.Count -eq 0) { $summary = '使っている' + $sources.Count + 'つの取得元をすべて確かめた' }
+    if ($failed.Count -eq 0) {
+        $summary = '使っている' + $sources.Count + 'つの取得元をすべて確かめた'
+        if ($unreadable.Count -gt 0) { $summary = '使っている' + $sources.Count + 'つの取得元を確かめた' }
+    }
     else {
         $names = [Collections.Generic.List[string]]::new()
         foreach ($entry in $failed) { $names.Add((Get-CWSourceLabel ([string]$entry['Source']))) }
         $summary = ($sources.Count - $failed.Count).ToString() + 'つの取得元を確かめた。' + ($names.ToArray() -join '、') + ' は取得できず'
+    }
+    if ($unreadable.Count -gt 0) {
+        $names = [Collections.Generic.List[string]]::new()
+        foreach ($entry in $unreadable) { $names.Add((Get-CWSourceLabel ([string]$entry['Source']))) }
+        $summary += '。' + ($names.ToArray() -join '、') + ' に、読めない記録がある'
     }
     $body.Add($summary)
     $body.Add(('期間: ' + (Format-CWShownTime -Time $Report.Previous -Zone $Zone) + ' から。収集 ' + $Report.Runs + '回。確認を終えた時刻 ' + (Format-CWShownTime -Time $Report.FinishedAt -Zone $Zone)))
@@ -1115,9 +1136,10 @@ function New-CWReportMessages {
     }
     $body.Add(('監視製品: 基本の製品 ' + [int]$Report.Counts['Products'] + '、個別に入れたソフト ' + [int]$Report.Counts['Software'] + '。通知の範囲: ' + $range + '。すぐに知らせるスコアの下限: ' + (Format-CWScoreValue $Report.UrgentScore)))
     $unchecked = 'なし'
-    if ($failed.Count -gt 0) {
+    if ($failed.Count -gt 0 -or $unreadable.Count -gt 0) {
         $parts = [Collections.Generic.List[string]]::new()
         foreach ($entry in $failed) { $parts.Add((Get-CWSourceLabel ([string]$entry['Source'])) + ' は ' + (Format-CWShownTime -Time $entry['FailedSince'] -Zone $Zone) + ' から取得できず') }
+        foreach ($entry in $unreadable) { $parts.Add((Get-CWSourceLabel ([string]$entry['Source'])) + ' の読めない記録 ' + [int]$entry['Unread'] + '件') }
         $unchecked = $parts.ToArray() -join '、'
     }
     $body.Add(('確かめていない範囲: ' + $unchecked))
@@ -1146,6 +1168,7 @@ function New-CWReportMessages {
     }
     $body.Add(('続いている問題: ' + $open))
     $unsent = 'なし'
+    if (-not $Report.Sendable) { $unsent = '分からない。Teams の送り先（Webhook の URL）を使えないので、この回は送っていない' }
     if ($null -ne $Report.OldestUnsent) { $unsent = [string]$Report.OldestUnsent.Id + '（' + (Format-CWShownTime -Time $Report.OldestUnsent.RunId -Zone $Zone) + ' の収集）' }
     $body.Add(('いちばん古い未送信: ' + $unsent))
     # 出来事は1件1行で、監視の開始で数えたものは、パッケージごとにまとめる。

@@ -361,12 +361,12 @@ function Get-CWReport {
     # Start = その回の監視の開始（無ければ $null）。Standing = 今も条件に当たるもの（Get-CWStanding の結果）。
     # Lists = サーバーの一覧で絞る製品（Get-CWListInfo の形）。Updated = 更新済みなので知らせていないものの数。
     # Restart = 更新は入っているが、再起動が要るパッケージ。Unused = コンテナーか Flatpak の分で、使っていないので知らせていないものの数。
-    # Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
+    # Sendable = Teams の送り先を使えるか。Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
     param(
         [Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)]$Previous, [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][string]$Day,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Events, [AllowNull()]$Start, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Problems,
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Sources, [Parameter(Mandatory = $true)]$Completed,
-        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [Parameter(Mandatory = $true)]$Standing, [AllowEmptyCollection()][object[]]$Lists = @(), [int]$Updated, [AllowEmptyCollection()][string[]]$Restart = @(), [int]$Unused, [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
+        [AllowNull()]$FileTime, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$OldestUnsent, [switch]$Sendable, [Parameter(Mandatory = $true)]$Standing, [AllowEmptyCollection()][object[]]$Lists = @(), [int]$Updated, [AllowEmptyCollection()][string[]]$Restart = @(), [int]$Unused, [Parameter(Mandatory = $true)][DateTimeOffset]$Finished
     )
     $from = [string]$Previous['Judgement']
     $reasons = [Collections.Generic.List[string]]::new()
@@ -411,16 +411,17 @@ function Get-CWReport {
     foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'runs') -Extension '.json' -Pattern $script:CWRunIdPattern)) { if ([string]::CompareOrdinal($id, $from) -gt 0) { $runs++ } }
     $list = [Collections.Generic.List[object]]::new()
     foreach ($name in $Sources) {
-        $entry = [ordered]@{ Source = $name; LastSuccess = $null; FailedSince = $null; FileTime = $null }
+        $entry = [ordered]@{ Source = $name; LastSuccess = $null; FailedSince = $null; FileTime = $null; Unread = 0 }
         if (Test-CWKey $Completed $name) { $entry['LastSuccess'] = [string]$Completed[$name] }
         if ($name -ceq 'RedHat') { $entry['FileTime'] = $FileTime }
         foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceFailed' -and [string]$problem['Subject'] -ceq $name) { $entry['FailedSince'] = [string]$problem['Since'] } }
+        foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceUnread' -and [string]$problem['Subject'] -ceq $name) { $entry['Unread'] = (Get-CWItems $problem['Items']).Count } }
         $list.Add($entry)
     }
     $report = [ordered]@{
         Id = 'report_' + $Day; RunId = $RunId; Previous = $from; FinishedAt = (Format-CWTimeText $Finished); Runs = $runs; Sources = $list.ToArray()
         EventReasons = $reasons.ToArray(); Important = (Get-CWOrdered $entries.ToArray()); StandingImportant = $Standing.ImportantCount; Narrow = $narrow.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
-        Pending = $Standing.Pending; NoPlan = $Standing.NoPlan; UrgentScore = $Settings.UrgentScore; Problems = $Problems; OldestUnsent = $OldestUnsent
+        Pending = $Standing.Pending; NoPlan = $Standing.NoPlan; UrgentScore = $Settings.UrgentScore; Problems = $Problems; OldestUnsent = $OldestUnsent; Sendable = [bool]$Sendable
     }
     if ($Lists.Count -gt 0) { $report['Lists'] = $Lists; $report['Updated'] = $Updated; $report['Restart'] = $Restart; $report['Unused'] = $Unused }
     return $report
@@ -984,7 +985,8 @@ function Invoke-CWCollection {
         if (-not $Source -and $null -ne $settings) {
             if ($null -ne $reported -and [string]::CompareOrdinal($day, [string]$reported['Day']) -gt 0) {
                 $oldest = $null
-                if ($null -ne $webhook -and $webhook.Value) {
+                $sendable = $null -ne $webhook -and [bool]$webhook.Value
+                if ($sendable) {
                     $unsent = Get-CWUnsentMessages -DataDirectory $DataDirectory -Receipt $receipt.Value -First $webhook.First
                     if ($unsent.Messages.Length -gt 0) { $oldest = [ordered]@{ Id = $unsent.Messages[0].Id; RunId = $unsent.Messages[0].Judgement } }
                 }
@@ -994,7 +996,7 @@ function Invoke-CWCollection {
                 $after = $null
                 if ($null -ne $judged) { $after = $judged.State } else { $after = Read-CWJudgedRecords -DataDirectory $DataDirectory }
                 $standing = Get-CWStanding -State $after -Settings $settings -Since $since -Rds $rds -Lists $listRead.Lists
-                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Updated $updated.Length -Restart $restart -Unused $unused.Length -Finished (& $Clock)
+                $report = Get-CWReport -DataDirectory $DataDirectory -Previous $reported -RunId $runId -Day $day -Events $events -Start $start -Problems $problems.Active -Sources $use -Completed $completed -FileTime $fileTime -Settings $settings -OldestUnsent $oldest -Sendable:$sendable -Standing $standing -Lists (Get-CWListInfo -Read $listRead) -Updated $updated.Length -Restart $restart -Unused $unused.Length -Finished (& $Clock)
                 foreach ($message in (New-CWReportMessages -Report $report -Zone $Zone)) { $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text }) }
                 $reported = [ordered]@{ Day = $day; Judgement = $judgementId; First = $false }
             }
