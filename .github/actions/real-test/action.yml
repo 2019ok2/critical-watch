@@ -39,12 +39,13 @@ runs:
       shell: bash
       env:
         OLD: ${{ runner.temp }}\old
-        TEMP: ${{ runner.temp }}\cw
-        TMP: ${{ runner.temp }}\cw
       run: |
-        mkdir -p "$TEMP"
+        mkdir -p "$RUNNER_TEMP/cw"
+        export TEMP="$RUNNER_TEMP\\cw" TMP="$RUNNER_TEMP\\cw"
         powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
         powershell.exe -NoProfile -File ${{ inputs.run }} 2>&1 | tee "$RUNNER_TEMP/test.log"
+        # 何も確かめずに終わったものを、合格にしない。
+        grep -q '^合格' "$RUNNER_TEMP/test.log" || { echo '「合格」の行が無い'; exit 1; }
     - name: まとめ
       if: always()
       shell: bash
