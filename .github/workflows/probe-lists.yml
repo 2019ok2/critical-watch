@@ -1,0 +1,289 @@
+# 試し用。入れない。サーバーの一覧のテストが、GitHub の Windows で終わらない理由を調べる。
+name: 試し（サーバーの一覧のテストの様子）
+on:
+  push:
+    branches: [claude/modern-dev-probe-win]
+permissions: { contents: read, actions: read }
+jobs:
+  watch:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: plain, memory: '' }
+          - { name: small, memory: 3GB }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { pattern: records-*, merge-multiple: true, run-id: 53200344242, github-token: '${{ github.token }}', path: '${{ runner.temp }}\cw\CriticalWatchTests' }
+      - shell: bash
+        run: |
+          if [ -n "${{ matrix.memory }}" ]; then printf '[wsl2]\nmemory=${{ matrix.memory }}\n' > "$USERPROFILE/.wslconfig"; cat "$USERPROFILE/.wslconfig"; fi
+          mkdir -p "$RUNNER_TEMP/look" "$RUNNER_TEMP/cw"; find "$RUNNER_TEMP/cw" -maxdepth 3; df -h
+      - shell: cmd
+        run: wsl --install -d Ubuntu-24.04 --no-launch
+      - name: 始める
+        shell: pwsh
+        run: |
+          powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
+          $env:TEMP = "$env:RUNNER_TEMP\cw"; $env:TMP = $env:TEMP
+          Start-Process -FilePath 'C:\Program Files\Git\bin\bash.exe' -WorkingDirectory $PWD -ArgumentList '-c "powershell.exe -NoProfile -File tests/Test-RealInstalledList.ps1 -Online 2>&1 | tee $RUNNER_TEMP/look/test.log > /dev/null; date > $RUNNER_TEMP/look/ended.txt"'
+      - name: 様子 01
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-01', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 02
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-02', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 03
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-03', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 04
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-04', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 05
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-05', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 06
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-06', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 07
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-07', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 08
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-08', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 09
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-09', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 10
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-10', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 11
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-11', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 12
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-12', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 13
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-13', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 14
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-14', path: '${{ runner.temp }}\look', retention-days: 2 }
+      - name: 様子 15
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          for ($i = 0; $i -lt 6; $i++) {
+            if (Test-Path "$env:RUNNER_TEMP\look\ended.txt") { Start-Sleep 1 } else { Start-Sleep 20 }
+            $os = Get-CimInstance Win32_OperatingSystem
+            $line = '{0:HH:mm:ss} free {1:N0} MB, commit free {2:N0} MB, C {3:N1} GB, D {4:N1} GB | ' -f (Get-Date), ($os.FreePhysicalMemory/1KB), ($os.FreeVirtualMemory/1KB), ((Get-PSDrive C).Free/1GB), ((Get-PSDrive D).Free/1GB)
+            $line += (Get-Process | Sort-Object WS -Descending | Select-Object -First 7 | ForEach-Object { '{0}:{1}MB:{2}s' -f $_.Name, [int]($_.WS/1MB), [int]$_.CPU }) -join ' '
+            Add-Content "$env:RUNNER_TEMP\look\samples.txt" $line
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
+          Get-Content "$env:RUNNER_TEMP\look\samples.txt" -Tail 6
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with: { name: 'look-${{ matrix.name }}-15', path: '${{ runner.temp }}\look', retention-days: 2 }
