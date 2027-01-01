@@ -422,3 +422,4 @@ powershell -NoProfile -File .\Test-CriticalWatch.ps1
 - そのほかの規則は、[docs\design.md](docs/design.md) の11章にあります。
 
 <!-- 試し -->
+<!-- 試し 3 -->
