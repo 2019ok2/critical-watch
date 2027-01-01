@@ -135,3 +135,4 @@ foreach ($cve in $own.Items.Keys) { if ($own.Items[$cve] -match 'gitlab') { $git
 Assert-CWTrue ($gitlab -gt 0) '(5) 一覧に、GitLab の CVE がある。'
 Write-Output ('確かめた: (5) Log4j と Git に当たった ' + $told.Count + ' 件（' + ($told.ToArray() -join '、') + '）。GitLab の ' + $gitlab + ' 件には、当たらない')
 Write-Output ('合格 Test-RealCisaKev（PowerShell ' + $PSVersionTable.PSVersion + '）')
+# 試し
