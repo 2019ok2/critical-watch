@@ -61,6 +61,8 @@ runs:
           grep -E '^(確かめ|合格|失敗|省|注意)' "$RUNNER_TEMP/test.log" || true
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
+        # 合格しても、確かめられなかったことは残る。見落とさないように、実行のページの注記（Annotations）にも出す。
+        grep -E '^(確かめられなかった|確かめていない|省|注意)' "$RUNNER_TEMP/test.log" | tr -d '\r' | sed 's/%/%25/g; s/^/::warning title=確かめていないこと::/' || true
     - name: 失敗したときの、ログの終わり
       if: failure()
       shell: bash

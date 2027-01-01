@@ -265,12 +265,13 @@ exit $code
 # 対話の端末（bash）に、貼り付ける。端末のソフトと同じように、行の終わりを CR で送り、bash が求めれば、貼り付けの印で
 # 囲む。正しい貼り付け（right と、文字コードの設定が無い plain、行の終わりが CRLF の crlf）と、壊れた貼り付け（途中で切れた cut、
 # 行が落ちた drop、字が変わった garble、はじめの行が落ちた first）を行い、終了コードと、できたファイルの数を書く。
+# .screen は、画面の終わり。合わなかったときに、原因を見るため。
 $script:paste = @'
 import os, pty, re, select, sys, time
 root, out = sys.argv[1:3]
 while not os.path.exists(root + '/lists/ready'):
     time.sleep(1)
-result = open(out, 'w')
+result, screen = open(out, 'w'), open(out + '.screen', 'w', encoding='utf-8')
 os.chroot(root)
 os.chdir('/')
 right = open('/command.sh', 'rb').read()
@@ -304,8 +305,12 @@ for name in cases:
     read(rb'\$ $', 5)
     read(b'(?!)', 1)
     body = cases[name].replace(b'\n', b'\r') if name != 'crlf' else cases[name]
-    send(b'\x1b[200~' + body + b'\x1b[201~\r' if b'\x1b[?2004h' in log else body)
-    if read(b'password for op', 5):
+    marked = b'\x1b[?2004h' in log
+    send(b'\x1b[200~' + body + b'\x1b[201~\r' if marked else body)
+    if read(b'password for op', 5 if name in ('cut', 'first') else 60):
+        if name == 'crlf' and not marked:
+            # 最後の LF が、空のパスワードとして読まれて、もう一度聞かれる。その前に送ると、sudo が捨てる
+            read(b'(?s)password for op.*password for op', 30)
         send(b'Test-1234\r')
         read('(できたファイル|止めました).*\n'.encode(), 300)
     else:
@@ -315,9 +320,11 @@ for name in cases:
             read(b'(?!)', 2)
     read(b'(?!)', 1)
     send(b'echo code=$?\r')
-    code = read(rb'code=(\d+)', 5)
+    code = read(rb'code=(\d+)', 5 if name == 'first' else 30)
     result.write('%s %s %d\n' % (name, code.group(1).decode() if code else '?', len(os.listdir('/home/op/' + name))))
     result.flush()
+    screen.write('== %s\n%s\n' % (name, log[-600:].decode('utf-8', 'replace')))
+    screen.flush()
     if name == 'right':
         open('/lists/pasted', 'w').close()
     os.close(terminal)
@@ -573,7 +580,10 @@ function Assert-Refused([string]$Text, [string]$Records, [string]$Wanted, [strin
 foreach ($name in @('rhel', 'rhelold', 'amazon', 'amazonold')) {
     $wanted = "right 0 1`nplain 0 1`ncrlf 0 1`ncut 130 0`ndrop 2 0`ngarble 2 0`nfirst 0`n"
     # はじめの行が落ちると、残りは入力待ちに読まれるだけで、何も動かない。終了コードは、画面の様子で変わるので、比べない。
-    Assert-CWEqual $wanted ([regex]::Replace((Read-CWText -Path (Join-Path $wslFolder ($name + '.paste'))), 'first \S+ ', 'first ')) ('(7) 対話の端末への貼り付け（名前、終了コード、できたファイルの数）: ' + $name)
+    $told = [regex]::Replace((Read-CWText -Path (Join-Path $wslFolder ($name + '.paste'))), 'first \S+ ', 'first ')
+    $screen = Join-Path $wslFolder ($name + '.paste.screen')
+    if ($told -cne $wanted) { Write-Output ('端末の画面の終わり:' + [Environment]::NewLine + (Read-CWText -Path $screen)) }
+    Assert-CWEqual $wanted $told ('(7) 対話の端末への貼り付け（名前、終了コード、できたファイルの数）: ' + $name)
 }
 Write-Output '確かめた: (7) 対話の端末への、正しい貼り付け3通りと、壊れた貼り付け4通り。4つのコンテナーで'
 # 持ち出すときに、改行と文字コードの印が変わっても、同じに読む。

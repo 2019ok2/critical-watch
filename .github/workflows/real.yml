@@ -79,17 +79,18 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: kept
         if: env.OWN == 'true'
-        with: { path: old, key: 'old-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
+        with: { path: old, key: 'old-plain-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
+      # 取得元が圧縮して返したものは、圧縮されたまま控えられている。解いて受け取り（--compressed）、読める中身かを確かめてから、渡す。
       - name: Internet Archive から取る
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
           mkdir old
           cd old
-          get() { curl -fsS --retry 5 --retry-all-errors --retry-delay 20 -A CriticalWatch -o "$1" "https://web.archive.org/web/$2id_/$3"; sleep 5; }
-          get cvemap.xml $CVEMAP https://security.access.redhat.com/data/metrics/cvemap.xml
-          get alas.rss $ALAS https://alas.aws.amazon.com/AL2023/alas.rss
-          get rds.md $RDS https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md
-          get kev.json $KEV https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+          get() { curl -fsS --compressed --retry 5 --retry-all-errors --retry-delay 20 -A CriticalWatch -o "$1" "https://web.archive.org/web/$2id_/$3"; grep -qm1 -- "$4" "$1" || { echo "$1 の中身が違う"; exit 1; }; sleep 5; }
+          get cvemap.xml $CVEMAP https://security.access.redhat.com/data/metrics/cvemap.xml '</Vulnerability>'
+          get alas.rss $ALAS https://alas.aws.amazon.com/AL2023/alas.rss '</item>'
+          get rds.md $RDS https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md '^#### MySQL version '
+          get kev.json $KEV https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json '"cveID"'
           gzip cvemap.xml
           ls -l
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -127,7 +128,7 @@ jobs:
     needs: [plan, scores, vex]
     if: ${{ !cancelled() && needs.plan.outputs.lists != '' }}
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

@@ -82,6 +82,11 @@ function Invoke-TestCollection {
     # 収集し、その判定の記録を返す。Days = 時計を進める日数。
     param([int]$Days = 0)
     $result = Invoke-CWCollection -DataDirectory $script:data -SettingsPath $script:settingsPath -Fetch $script:fetch -Clock { [DateTimeOffset]::UtcNow.AddDays($Days) }.GetNewClosure() -Echo
+    # 前の応答が読めないと、比べるものが無いまま、合格してしまう。
+    foreach ($step in $result.Steps) {
+        $file = [string]$script:past[[string]$step['Kind']]
+        Assert-CWTrue ($file -ceq '' -or $file -ceq '404' -or [string]$step['Result'] -cne 'Failed') ('前の応答を読めた: ' + $step.Kind + '、' + $file)
+    }
     $record = (Read-CWJsonFile -Path (Join-Path $script:data ('judgements\' + $result.JudgementId + '.json'))).Value
     foreach ($message in $record['Messages']) { Assert-CWTrue ([Text.Encoding]::UTF8.GetByteCount([string]$message['Text']) -le 25600) ('メッセージの大きさが、上限までに収まる: ' + $message.Id) }
     return $record
@@ -254,6 +259,7 @@ if ($Part -ceq 'RedHat' -or ($Part -ceq 'All' -and $OldRedHat)) {
         if (-not (Test-TestProblem $old[$key] $kev $key $true) -or -not (Test-TestProblem $new[$key] $kev $key $true)) { continue }
         foreach ($package in $added) { $wanted.Add($key + '|RHEL 8|' + $package) }
     }
+    Assert-CWTrue ($wanted.Count -gt 0) ('(2) 通知の条件に当たる CVE に、後から出た修正版がある（確かめが、意味を持つ。無ければ、もっと前のファイルを渡す）。条件に当たらないものを含めて ' + $all + ' 個')
     Assert-TestSame $wanted.ToArray() (Get-TestFixes $second) '(2) 後から出た、RHEL 8 の修正版。'
     Assert-TestQuiet $second '(2)'
     $repeated = @($wanted | Where-Object { $old[$_.Split('|')[0]].Packages.Contains($_.Split('|')[2]) })
@@ -263,15 +269,12 @@ if ($Part -ceq 'RedHat' -or ($Part -ceq 'All' -and $OldRedHat)) {
     $told = Read-TestReportKeys (Read-TestLines @($report['Messages'] | Where-Object { $_['Kind'] -ceq 'Report' }))
     Assert-CWEqual $light.Count $told.New '(2) 定期報告の、新しく増えた重要なものの件数。'
     Assert-TestSame $light $told.Keys '(2) 定期報告に、名前の載ったもの。'
-    if ($wanted.Count -eq 0) { Write-Output ('確かめられなかった: (2) 2つのファイルの間に、通知の条件に当たる CVE の、RHEL 8 の修正版は1つも出ていない（条件に当たらないものを含めて、後から出た修正版は ' + $all + ' 個）') }
-    else {
-        Show-TestMessage $second 'Event' '修正版が出た'
-        $script:past['RedHat'] = [IO.Path]::GetFullPath($OldRedHat)
-        Assert-TestSame @() (Get-TestFixes (Invoke-TestCollection)) '(3) 記載が消えた回。'
-        $script:past.Clear()
-        Assert-TestSame @() (Get-TestFixes (Invoke-TestCollection)) '(3) 記載が戻った回。'
-        Write-Output ('確かめた: (2)(3) 後から出た RHEL 8 の修正版 ' + $wanted.Count + ' 個が、1回だけ届いた')
-    }
+    Show-TestMessage $second 'Event' '修正版が出た'
+    $script:past['RedHat'] = [IO.Path]::GetFullPath($OldRedHat)
+    Assert-TestSame @() (Get-TestFixes (Invoke-TestCollection)) '(3) 記載が消えた回。'
+    $script:past.Clear()
+    Assert-TestSame @() (Get-TestFixes (Invoke-TestCollection)) '(3) 記載が戻った回。'
+    Write-Output ('確かめた: (2)(3) 後から出た RHEL 8 の修正版 ' + $wanted.Count + ' 個が、1回だけ届いた')
 }
 
 if ($Part -ceq 'Rds' -or ($Part -ceq 'All' -and $OldRds)) {
