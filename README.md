@@ -334,7 +334,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\sources\Nvd.ps1` | NVD の URL と、1ページの読み取り |
 | `src\sources\NvdScores.ps1` | NVD の応答から、CVE ごとの、いちばん高いスコアだけを読む |
 | `src\sources\CisaKev.ps1` | CISA KEV のカタログの URL と読み取り |
-| `src\sources\Alas.ps1` | Amazon Linux 2023 の勧告の一覧の URL と読み取り |
+| `src\sources\Alas.ps1` | Amazon Linux 2023 の勧告の一覧（AWS の RSS）の URL と読み取り |
 | `src\sources\AlasVex.ps1` | Amazon Linux 2023 の CVE ごとの文書（VEX）の URL と読み取り |
 | `src\sources\OracleRss.ps1` | Oracle の RSS の URL と読み取り |
 | `src\sources\OracleCsaf.ps1` | Oracle の文書（CSAF）の読み取り。MySQL の製品だけを読む |
@@ -348,6 +348,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealSoftware.ps1` | 個別に入れたソフトの版の比べ方を、NVD の検索の答えと比べる。版の無いソフト、版の切り替え、製品名の書かれていない CVE も確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealNvdScore.ps1` | 実際の NVD からスコアを取って、別に読んだものと比べる。取った記録を、ほかのテストが使うので、先に動かす。`-Online` を付けたときだけ動く |
+| `tests\Test-RealAlas.ps1` | 実際の AWS の RSS から、Amazon Linux 2023 の勧告の一覧を取って、AWS の人が見るページと、すべての勧告で同じことを確かめる。取得できないときの知らせと、復旧も確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealAlasVex.ps1` | 実際の AWS から、Amazon Linux 2023 の未修正の一覧（CVE ごとの文書の約4万個）を取って、別に数えたものと比べる。取った記録を、ほかのテストが使うので、先に動かす。`-Online` を付けたときだけ動く |
 | `tests\Test-RealOracle.ps1` | 実際の Oracle から取って、読めない文書があっても、読めた文書を使うことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealRds.ps1` | 実際の AWS のページから取って、版ごとの CVE が、テストが別に数えたものと同じこと、知らせに載ること、取得できなくても MySQL の判定が進むことを確かめる。`-Online` を付けたときだけ動く |

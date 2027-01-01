@@ -13,9 +13,10 @@
 #   (4) AWS のページを初めて読めた回は、前から載っていた修正版を知らせない。
 #   (5) ページに後から載った修正版だけが届く。ページが取れない回と、前のページに戻った回は、何も知らせない。設定の版で、もう
 #       直っていたと後から分かったものは、「直した版が、もう入っている」として、条件から外れる。
-# ALAS（-Part Alas -OldAlas <前の、ALAS の一覧の HTML>）
-#   (6) 前に知らせた重大の CVE に、勧告が出たとき、重大の勧告も知らせる回は、勧告の知らせにまとまる。重大の勧告を
-#       知らせない回と、KEV の CVE は、CVE の出来事として届く。もう一度収集しても、知らせない。
+# ALAS（-Part Alas -OldAlas <前の、ALAS の RSS>）
+#   (6) 前に知らせた重大の CVE に、勧告が出たとき、重大の勧告も知らせる回は、勧告の知らせにまとまる。前から知らせて
+#       いた勧告に AWS が CVE を加えて、その勧告をもう一度知らせる回も、同じ。重大の勧告を知らせない回と、KEV の CVE は、
+#       CVE の出来事として届く。もう一度収集しても、知らせない。
 # 前の応答は、その取得元が実際に返したものを、変えずに使う。前の応答を渡さない部分は、確かめない。
 # NVD のスコアと、Amazon Linux の VEX は、tests\Test-RealNvdScore.ps1 と tests\Test-RealAlasVex.ps1 が取った
 # 調査の記録を使う（tests\RealCount.ps1）。
@@ -34,7 +35,7 @@ if (-not $Online) {
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
 . (Join-Path $PSScriptRoot 'RealCount.ps1')
 
-$script:names = @{ '*cvemap.xml' = 'RedHat'; '*alas2023.html' = 'AmazonLinux2023'; '*known_exploited_vulnerabilities.json' = 'CISAKEV'; '*MySQL.Concepts.VersionMgmt.md' = 'RdsMySQL' }
+$script:names = @{ '*cvemap.xml' = 'RedHat'; '*AL2023/alas.rss' = 'AmazonLinux2023'; '*known_exploited_vulnerabilities.json' = 'CISAKEV'; '*MySQL.Concepts.VersionMgmt.md' = 'RdsMySQL' }
 # 受け取った応答（取得元の名前か URL -> 応答）。一度受け取った応答は、同じテストの間、使い回す。取得元が途中で
 # 更新されて、比べる相手が変わらないようにするため。
 $script:kept = @{}
@@ -366,7 +367,7 @@ if ($Part -ceq 'Rds' -or ($Part -ceq 'All' -and $OldRds)) {
 }
 
 if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {
-    Assert-CWTrue ([bool]$OldAlas) '(6) には、前の ALAS の一覧（-OldAlas）が要る。'
+    Assert-CWTrue ([bool]$OldAlas) '(6) には、前の ALAS の RSS（-OldAlas）が要る。'
     New-TestData 'real-fix-alas' @('RHEL 8', 'Amazon Linux 2023')
     $script:past['AmazonLinux2023'] = [IO.Path]::GetFullPath($OldAlas)
     $record = Invoke-TestCollection
@@ -378,6 +379,12 @@ if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {
     $kev = Read-TestKev $script:kept['CISAKEV']['Text']
     # 今回、知らせる勧告。
     $advisories = @($new.Keys | Where-Object { $_.StartsWith('ALAS') -and $new[$_].Level -cne 'None' -and -not ($old.ContainsKey($_) -and $old[$_].Level -cne 'None') })
+    # 前の一覧にもあって、今回も出来事になった勧告。AWS が、後から CVE を加えるか、深刻度を変えたもの。
+    $moved = @($record['Events'] | ForEach-Object { [string]$_['Key'] } | Where-Object { $_.StartsWith('ALAS') -and $old.ContainsKey($_) })
+    Assert-TestMoved $old $new $moved '(6) 今の一覧に替わった回'
+    # CVE の修正版をまとめられる勧告 -> すぐに知らせるもの（前か今に、重大）か。
+    $bundles = @{}
+    foreach ($key in ($advisories + $moved)) { $bundles[$key] = $new[$key].Level -ceq 'Critical' -or ($old.ContainsKey($key) -and $old[$key].Level -ceq 'Critical') }
     $wanted = [Collections.Generic.List[string]]::new()
     $folded = [Collections.Generic.List[string]]::new()
     foreach ($key in $new.Keys) {
@@ -392,7 +399,7 @@ if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {
             foreach ($advisory in $new[$key].Packages[$package]) {
                 if ($old.ContainsKey($key) -and $old[$key].Packages.Contains($package) -and $old[$key].Packages[$package] -ccontains $advisory) { continue }
                 # すぐに知らせる CVE は、すぐに知らせる勧告にだけまとまる。
-                if ($isKev -or $advisories -cnotcontains $advisory -or ($heavy -and $new[$advisory].Level -cne 'Critical')) { $wanted.Add($key + '|Amazon Linux 2023|' + $package + '|' + $advisory) } else { $folded.Add($advisory + '|' + $key) }
+                if ($isKev -or -not $bundles.ContainsKey($advisory) -or ($heavy -and -not $bundles[$advisory])) { $wanted.Add($key + '|Amazon Linux 2023|' + $package + '|' + $advisory) } else { $folded.Add($advisory + '|' + $key) }
             }
         }
     }
@@ -402,7 +409,6 @@ if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {
     Assert-TestSame $folded.ToArray() $shown.ToArray() '(6) 勧告の知らせにまとまる CVE。'
     $began = [Collections.Generic.List[string]]::new()
     foreach ($event in (Get-CWItems $record['Events'])) { if (([string]$event['Key']).StartsWith('ALAS') -and [string]$event['Kind'] -ceq 'Became') { $began.Add([string]$event['Key']) } }
-    Assert-TestMoved $old $new @($record['Events'] | ForEach-Object { [string]$_['Key'] } | Where-Object { $_.StartsWith('ALAS') -and $old.ContainsKey($_) }) '(6) 今の一覧に替わった回'
     Assert-TestSame $advisories $began.ToArray() '(6) 知らせる勧告。'
     Assert-TestQuiet $record '(6)'
     if ($folded.Count -gt 0) { Show-TestMessage $record 'Event' '前に知らせた CVE: ' } else { Write-Output '確かめられなかった: (6) 勧告にまとまる CVE が、この間に無い' }

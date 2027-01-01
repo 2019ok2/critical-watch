@@ -59,7 +59,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ### 3.2 見逃しが無いかを、突き合わせる
 
-公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat は、収集が読むものとは別の入口から集めます。Amazon と CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。4分から6分かかります。
+公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat と Amazon は、収集が読むものとは別の入口から集めます（Amazon は、収集が RSS を、この突き合わせが、人が見るページを読みます）。CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。4分から6分かかります。
 
 ```powershell
 $from = (Get-Date).AddDays(-30).ToString('yyyy-MM-dd')

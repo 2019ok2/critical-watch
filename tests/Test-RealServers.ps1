@@ -10,7 +10,7 @@
 #   (3) 一覧から httpd が消えると、何も届かない。
 #   (4) 絞るのをやめると、除いていた分だけが、監視の開始として届く。
 #   (5) 前に使えた一覧が無く、一覧のファイルも無いときは、すべてを対象にし、そのことを知らせる。
-# 問題（-Part Trouble -OldAlas <前の、ALAS の一覧の HTML>）
+# 問題（-Part Trouble -OldAlas <前の、ALAS の RSS>）
 #   (6) ファイルが無い、途中で切れている、OS が違うときは、前の一覧で続け、理由を知らせる。すべて使えると、復旧を知らせる。
 #   (7) 定期報告に、一覧の時点が出る。出来事に、一覧に無いパッケージだけのものは無い。
 #   (8) 70日前の一覧でも、古いとは知らせず、絞り込みを続け、定期報告に一覧の時点を書く。
@@ -33,7 +33,7 @@ $made = @(Get-ChildItem -Path (Join-Path ([IO.Path]::GetTempPath()) 'CriticalWat
 if (-not $ListFolder -and $made.Count -gt 0) { $ListFolder = $made[0] }
 Assert-CWTrue ([bool]$ListFolder) '本物の一覧がある（無ければ、tests\Test-RealInstalledList.ps1 -Online を先に動かす）。'
 
-$script:names = @{ '*cvemap.xml' = 'RedHat'; '*alas2023.html' = 'AmazonLinux2023'; '*known_exploited_vulnerabilities.json' = 'CISAKEV' }
+$script:names = @{ '*cvemap.xml' = 'RedHat'; '*AL2023/alas.rss' = 'AmazonLinux2023'; '*known_exploited_vulnerabilities.json' = 'CISAKEV' }
 # 受け取った応答。一度受け取った応答は、同じテストの間、使い回す。取得元が途中で更新されて、比べる相手が変わらないようにするため。
 $script:kept = @{}
 $script:past = @{}

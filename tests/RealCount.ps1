@@ -1,6 +1,6 @@
 ﻿# 実際の取得元でのテスト（Test-RealLevel.ps1、Test-RealFix.ps1）が共通に使う、テストの側の数え方。
 # docs/design.md 5.1 の決まりを、収集と判定のコードを使わずに書いたもの。同じコードで2回数えても、
-# 確かめにならないため。RHEL 8 は Red Hat のファイルの、Amazon Linux 2023 は ALAS の、KEV は CISA の、
+# 確かめにならないため。RHEL 8 は Red Hat のファイルの、Amazon Linux 2023 は ALAS の RSS の、KEV は CISA の、
 # RDS は AWS のページの応答そのものから数える。MySQL の重さだけは、調査の記録から数える（Oracle の
 # 応答の読み取りは、tests\Test-RealOracle.ps1 が確かめる）。
 # 製品ごとの結果は、キー -> @{ Level = Critical、Important、None; Fix = Fixed、Pending、NoPlan、Unknown;
@@ -208,20 +208,23 @@ function Read-TestRedHat([byte[]]$Bytes) {
 }
 
 function Read-TestAlas([string]$Text) {
-    # ALAS の一覧の、勧告の行ごとに、深刻度、パッケージ、CVE を読む。勧告は深刻度で、CVE は関係だけで
-    # 決める。どちらも、勧告があるので「更新できる」。CVE の Packages は、パッケージ -> 勧告の ID の一覧。
+    # ALAS の RSS を、文字のまま勧告ごとに切り、正規表現で、深刻度、パッケージ、CVE を読む。収集は、XML として読む。勧告は
+    # 深刻度で、CVE は関係だけで決める。どちらも、勧告があるので「更新できる」。CVE の Packages は、パッケージ -> 勧告の ID の一覧。
     $found = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
-    foreach ($row in [regex]::Split($Text, "<tr id='")) {
-        if ($row -cnotmatch "^(ALAS2023[A-Z0-9]*-\d{4}-\d+)'") { continue }
+    $items = @($Text -csplit '<item>' | Select-Object -Skip 1)
+    Assert-CWTrue ($items.Count -gt 3000) ('ALAS の RSS を、テストが勧告ごとに切れた: ' + $items.Count + ' 件')
+    foreach ($item in $items) {
+        # 書き方が変わって読めなくなったら、比べずに合格にしない。
+        if ($item -cnotmatch '<title>(ALAS2023[A-Z0-9]*-\d{4}-\d+) \((\w+)\): ([^<]+)</title>') { throw ('ALAS の RSS の勧告を、テストが読めない: ' + $item) }
         $id = $Matches[1]
-        $cells = [regex]::Matches($row, '<td[^>]*>\s*(.*?)\s*</td>', [Text.RegularExpressions.RegexOptions]::Singleline)
-        $package = [regex]::Replace($cells[4].Groups[1].Value, '<[^>]+>', '').Trim()
-        # Mark = 深刻度と、載っている CVE。前の一覧と今の一覧で、勧告の中身が変わったかを比べる。
-        $cves = @([regex]::Matches($row, 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value })
-        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$cells[3].Groups[1].Value] (Get-TestTop @() $cves)); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) }; Mark = ($cells[3].Groups[1].Value + ' ' + ($cves -join ' ')) }
-        foreach ($cve in [regex]::Matches($row, 'CVE-\d{4}-\d{4,}')) {
-            if (-not $found.ContainsKey($cve.Value)) { $found[$cve.Value] = @{ Level = 'None'; Fix = 'Fixed'; Packages = [ordered]@{} } }
-            $own = $found[$cve.Value].Packages
+        $word = $Matches[2]
+        $package = $Matches[3]
+        # Mark = 深刻度と、載っている CVE。前の RSS と今の RSS で、勧告の中身が変わったかを比べる。
+        $cves = @([regex]::Matches($item, 'CVE-\d{4}-\d{4,}') | ForEach-Object { $_.Value })
+        $found[$id] = @{ Level = (Get-TestLevel $script:ranks[$word] (Get-TestTop @() $cves)); Fix = 'Fixed'; Packages = [ordered]@{ $package = @($id) }; Mark = ($word + ' ' + ($cves -join ' ')) }
+        foreach ($cve in $cves) {
+            if (-not $found.ContainsKey($cve)) { $found[$cve] = @{ Level = 'None'; Fix = 'Fixed'; Packages = [ordered]@{} } }
+            $own = $found[$cve].Packages
             if (-not $own.Contains($package)) { $own[$package] = @() }
             if ($own[$package] -cnotcontains $id) { $own[$package] += $id }
         }

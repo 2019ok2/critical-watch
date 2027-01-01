@@ -68,6 +68,7 @@ powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online -WithSoftware
 powershell.exe -NoProfile -File tests\Test-RealSoftware.ps1 -Online -OldKev <控えた、前の KEV の一覧>
+powershell.exe -NoProfile -File tests\Test-RealAlas.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealAlasVex.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealRds.ps1 -Online
@@ -87,6 +88,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealSoftware.ps1` は、個別に入れたソフトの、版の比べ方を確かめます。実際の NVD と KEV から、収集のコードで取り、知らせるものを、NVD の検索（版を書いた CPE で、影響ありのもの）の答えと比べます。もう直っている版に、知らせないことも確かめます。版の無いソフトが直近2か月だけになること、版を加える回に取り直さないこと、製品名が `n/a` だけの CVE が当たること、公開元が違う名前で書いた CVE（Node.js の `nodejs / node`、Dovecot の `OX Dovecot CE` など）が当たることも確かめます。(8) は、サーバーの一覧とソフトを両方書いた設定の、続けての収集の確かめです（先に、`tests\Test-RealInstalledList.ps1` と `tests\Test-RealNvdScore.ps1` を動かしておく）。(9) は、後から KEV に載った CVE の確かめで、`-OldKev` に、控えておいた前の KEV の一覧（CISA の公式サイトの、実際の応答）を渡したときだけ動きます。`-Part Servers` は (8) だけ、`-Part Kev` は (9) だけを動かします。1回動かした後は、`-Again <前の回の記録の場所>` で、前の回に NVD から取った記録を使って、判定からやり直せます。版の比べ方（`src\SoftwareVersion.ps1`）や判定を直している間は、これで確かめます。ソフトの名前を加えたときと、NVD の読み取り（`src\investigations\Nvd.ps1`、`src\sources\Nvd.ps1`、名前の当て方）を変えたときは、`-Again` を付けずに動かします（ほかのテストと同時で、約65分）。
 
+`tests\Test-RealAlas.ps1` は、Amazon Linux 2023 の勧告の一覧を、収集のコードで AWS の RSS から取り、テストが自分で取って読んだ、人が見るページ（`alas2023.html`）と、すべての勧告と CVE で比べます。失敗は、AWS の存在しない URL へ向けて起こします。約3分から4分かかります。`src\sources\Alas.ps1` か `src\investigations\Alas.ps1` を変えたら、動かします。
+
 `tests\Test-RealAlasVex.ps1` は、実際の AWS から、Amazon Linux 2023 の CVE ごとの文書（約4万個、約1.5 GB）を、収集のコードで取り、テストが別に取って数えたものと比べます。約14分かかります。そのうち約4分は、つながらない送り先（`127.0.0.1:9`）で、失敗と決まるのを待つ時間です。Windows の「簡易 TCP/IP サービス」が動いている PC では、つながっても答えが来ないので、60秒の待ちが4回になります。Amazon Linux 2023 を使うほかのテストは、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-alas-vex-*`）を写して使うので、先に動かしておきます。
 
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。MySQL の本体の系列（勧告が書いた `8.4`、`9.7` など）も比べます。約3分かかります。
@@ -95,15 +98,15 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealCisaKev.ps1` は、CISA KEV を、収集のコードで公式サイトから取り、テストが自分で取って読んだ一覧と、すべての項目を比べます。約25秒かかります。
 
-`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲とスコアの下限の切り替え。`-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の alas2023.html>` は、前の実際の応答から今までの変化。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。Red Hat のファイルは、1時間ごとに変わります。範囲を切り替える回は、取得元に「今から後に変わったか」を聞き、本物の 304 を受け取ります。途中で更新されると、範囲の切り替えで増えたものと、更新で増えたものを、分けられないためです。
+`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲とスコアの下限の切り替え。`-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の alas.rss>` は、前の実際の応答から今までの変化。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。Red Hat のファイルは、1時間ごとに変わります。範囲を切り替える回は、取得元に「今から後に変わったか」を聞き、本物の 304 を受け取ります。途中で更新されると、範囲の切り替えで増えたものと、更新で増えたものを、分けられないためです。
 
-`tests\Test-RealFix.ps1` は、修正版の有無（`docs/design.md` 5.1）と、後から出た修正版の知らせを確かめます。部分ごとに、同時に動かせます。`-Part Count` は、件数、監視の開始と CSV の中身、定期報告の中身。`-Part RedHat -OldRedHat <控えた cvemap.xml の gzip>`、`-Part Rds -OldRds <前のページの .md>`、`-Part Alas -OldAlas <前の alas2023.html>` は、前の実際の応答と、今の応答の順に収集します（2分から8分）。前の応答は、控えておいたものか、Internet Archive（`web.archive.org/web/<時刻>id_/<URL>`。元のままの中身）から取ります。その間に修正版が1つも出ていなければ、「確かめられなかった」と出ます。数日前の Red Hat のファイルでは、そうなることがあります。Internet Archive にある1年ほど前のもの（`web.archive.org/web/20251210143411id_/https://security.access.redhat.com/data/metrics/cvemap.xml`、21.9 MB）なら、確かめられました（15章の実験 BA）。`tests\Test-RealLevel.ps1 -Part Change` にも使えます。
+`tests\Test-RealFix.ps1` は、修正版の有無（`docs/design.md` 5.1）と、後から出た修正版の知らせを確かめます。部分ごとに、同時に動かせます。`-Part Count` は、件数、監視の開始と CSV の中身、定期報告の中身。`-Part RedHat -OldRedHat <控えた cvemap.xml の gzip>`、`-Part Rds -OldRds <前のページの .md>`、`-Part Alas -OldAlas <前の alas.rss>` は、前の実際の応答と、今の応答の順に収集します（2分から8分。1か月前の RSS からの `Alas` は、ほかのテストと同時で約30分）。前の応答は、控えておいたものか、Internet Archive（`web.archive.org/web/<時刻>id_/<URL>`。元のままの中身）から取ります。その間に修正版が1つも出ていなければ、「確かめられなかった」と出ます。数日前の Red Hat のファイルでは、そうなることがあります。Internet Archive にある1年ほど前のもの（`web.archive.org/web/20251210143411id_/https://security.access.redhat.com/data/metrics/cvemap.xml`、21.9 MB）なら、確かめられました（15章の実験 BA）。`tests\Test-RealLevel.ps1 -Part Change` にも使えます。
 
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
 `tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、`docs/server-list.md` の命令を取り出して、対話の端末（`bash`）に貼り付けて動かします。壊れた貼り付け（途中で切れた、行が落ちた、字が変わった）で、ファイルができないことも確かめます。一覧を、`dnf` で別に数えたものと比べます。本物の MySQL の接続部品を、WAR や、1つにまとめた jar の中などに置き、すべて見つけることも確かめます。約15分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
 
-`tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、上のテストを動かしておきます。`-Part Narrow` は絞り込み、`-Part Trouble -OldAlas <前の alas2023.html>` は使えない一覧、古い一覧、定期報告です。2つは、同時に動かせます。一覧の読み取り、名前の合わせ方、判定の範囲を変えたら、両方を動かします。
+`tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、上のテストを動かしておきます。`-Part Narrow` は絞り込み、`-Part Trouble -OldAlas <前の alas.rss>` は使えない一覧、古い一覧、定期報告です。2つは、同時に動かせます。一覧の読み取り、名前の合わせ方、判定の範囲を変えたら、両方を動かします。
 
 `tests\Test-RealUpdated.ps1` は、同じ本物の一覧を使って、更新済みの判定（`docs/design.md` 7.4）を、`dnf` の答えと本物の `rpm` の答えと比べます。先に、`tests\Test-RealInstalledList.ps1` を動かしておきます。版の比べ方、一覧の読み取り、判定を変えたら、動かします。
 
@@ -126,7 +129,7 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 - **変数の名前は、大文字と小文字を区別しない。** 型を付けた引数（`[string]$File`）と同じ名前の変数（`$file`）に、別の型の値を入れると、失敗する。`src\Load.ps1` は、読み込んだ側のスコープに `$file` を残すので、読み込む側で `$file` や `$File` を使わない。
 - **自動変数に代入しない。** `$input` に代入したスクリプトは、止まったままになった。`$matches`、`$args`、`$event` も同じ。
 - **数は、JSON に書く前に、`[decimal]` などに型をそろえる。**
-- **コマンドレットが返す文字列は、そのまま JSON に書けないことがある。** `ConvertFrom-SecureString` の結果を `ConvertTo-CWJson` に渡すと、「循環参照」で失敗した。`[string]( )` で、普通の文字列に直す。
+- **コマンドレットが返す文字列は、そのまま JSON に書けないことがある。** `ConvertFrom-SecureString` の結果を `ConvertTo-CWJson` に渡すと、「循環参照」で失敗した。`Sort-Object` で並べた文字列を、調査の記録に入れたときも、同じに失敗した。`[string]( )` か `[string[]]@( )` で、普通の文字列に直す。直っていない値は、`-is [psobject]` が `$true` になる。
 - **Windows PowerShell 5.1 は、JSON を読むのが遅い。** NVD の1ページ（2,000件）を読むのに、中央値で約17秒かかった。時間の見積もりは、5.1 で測る。
 - **BOM の無い `.ps1` は、手元の試しのスクリプトでも動かない。** 日本語があると、構文の誤りになる。
 - **画面に出す文に「〜」を使わない。** 5.1 の画面の文字コード（CP932）で、`?` になる。
@@ -247,6 +250,16 @@ AWS の RDS のページについて分かったことは、次のとおりで�
 - 一覧で調べることを増やしたら、始めの印（`# critical-watch 3`）の数を上げる。前の形の一覧を、「調べて、無かった」と読まないため。
 - コンテナーの中で本物の podman を動かすには、`chroot` ではなく `pivot_root` が要る。広げたイメージの `newuidmap` は権限が落ちているので、`shadow-utils` を入れ直す。
 - WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
+
+Amazon Linux の勧告の一覧について分かったことは、次のとおりです（15章の実験 BL）。
+
+- 収集は、AWS の RSS（`AL2023/alas.rss`）を読む。人が見るページ（`alas2023.html`）は、答え合わせ（`tests\Test-RealAlas.ps1` と、`docs/operation-check.md` 3.2）にだけ使う。
+- **日付だけの値で、時刻を比べない。** 日付だけの値は、その日の 0時になるので、「前の取得より後か」が、いつも「前」になる。ページの日付で決めていた「新規」は、260件のうち5件しか当たらなかった。
+- 載っている順に頼らない。ページは「新しい勧告が上」に見えるが、2つ以上の勧告に載る CVE 5,011件のうち88件で、いちばん上の勧告は、いちばん新しいものではなかった。日時があれば、日時で選ぶ。日時も同じなら、ID の順に決める。RSS は、中身が同じでも、同じ日時の勧告の並びだけが違うものに置き換わることがあり（2027-01-01 の2時間に3回）、載っている順のままだと、記録の値（`Digest`）が変わる。
+- 取得元の「変わった」という答えは、中身が変わったことを示さない。ページは、勧告が1つも変わらなくても、作り直した時刻を書き込むので、試験運用の1日では、15回のすべてで、約12 MB を受け取り直していた。何回受け取ったかは、進行ログの「受け取った」と「変わっていない」を数えると分かる。
+- 「すべてが載っている」RSS は、新しいものだけに変わっても、形は同じまま。いちばん古い日のものが、すべて載っているかで、気づけるようにする。1件の有り無しだけで見ると、同じ時刻のものの並びしだいで、気づくのが遅れる（いちばん古い日の143件のうち、番号が最初の勧告は、終わりから141番目にあった）。
+- RSS の書き方は、文書に無く、前に変わったことがある（2024年7月の控えは、番号が `ALAS-2024-649` の形で、1件も読めない）。Internet Archive の前の控えを読ませると、書き方が変わる度合いと、消えた勧告の有り無しが分かる。
+- `alas.aws.amazon.com` は、無いファイルへの要求に、404 ではなく 403 を返す。
 
 Amazon Linux の VEX について測って分かったことは、次のとおりです（15章の実験 AP）。
 

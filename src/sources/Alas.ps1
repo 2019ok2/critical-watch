@@ -1,33 +1,24 @@
-﻿# ALAS（docs/design.md 5.1、7.1）: Amazon Linux 2023 の勧告の一覧（HTML の1ページ）を読む。
-# 取得する URL: https://alas.aws.amazon.com/alas2023.html
+﻿# ALAS（docs/design.md 5.1、7.1）: Amazon Linux 2023 の勧告の一覧（AWS の RSS。すべての勧告が載っている）を読む。
+# 取得する URL: https://alas.aws.amazon.com/AL2023/alas.rss
 # 深刻度は勧告に付いていて、CVE ごとの評価ではない。そのため、勧告の記録（深刻度を持つ）と、
 # CVE の記録（Amazon Linux との関係の行だけを持つ）を作る。
 # 勧告は、修正版が出たときに公開される。どの行も、修正版の有無（Fix）は Fixed（5.1）。
-# この一覧には、修正版の版が無い。更新済みの判定（7.4）に使う版は、AWS がパッケージの置き場に置いている更新情報
+# RSS には、修正版の版が無い。更新済みの判定（7.4）に使う版は、AWS がパッケージの置き場に置いている更新情報
 # （updateinfo.xml.gz。勧告ごとの、パッケージの名前と版）から取る。
 # src/Observations.ps1 が要る。
 
-$script:CWAlasUrl = 'https://alas.aws.amazon.com/alas2023.html'
+$script:CWAlasUrl = 'https://alas.aws.amazon.com/AL2023/alas.rss'
 $script:CWAlasAdvisoryUrl = 'https://alas.aws.amazon.com/AL2023/'
 # パッケージの置き場の、今の場所を書いた1行。場所は、中身が変わると変わる。
 $script:CWAlasMirrorUrl = 'https://cdn.amazonlinux.com/al2023/core/mirrors/latest/x86_64/mirror.list'
 $script:CWAlasMirrorPattern = '^https://cdn\.amazonlinux\.com/al2023/core/guids/[0-9a-f]{64}/x86_64/?$'
 $script:CWAlasIdPattern = '^ALAS2023[A-Z0-9]*-[0-9]{4}-[0-9]+$'
-# 一覧が使う深刻度の語。知らない語は、Critical に当たる新しい語かもしれないので失敗にする。
-$script:CWAlasLevels = @('Critical', 'Important', 'Medium', 'Low')
-$script:CWAlasRegexOptions = [Text.RegularExpressions.RegexOptions]'IgnoreCase, Singleline, CultureInvariant'
-
-function ConvertFrom-CWAlasCell {
-    # 欄の HTML を、タグを除いた1行の文にする。
-    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Html)
-    $text = [Net.WebUtility]::HtmlDecode([regex]::Replace($Html, '<[^>]+>', ' '))
-    return ([regex]::Replace($text, '\s+', ' ')).Trim()
-}
-
-function Get-CWAlasCount {
-    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Html, [Parameter(Mandatory = $true)][string]$Pattern)
-    return [regex]::Matches($Html, $Pattern, $script:CWAlasRegexOptions).Count
-}
+# いちばん古い公開日と、その日の勧告の数（2027-01-01 に数えた）。RSS にこれより少なければ、古い勧告が省かれている（7.1）。
+$script:CWAlasOldestDay = 'Wed, 22 Mar 2023 '
+$script:CWAlasOldestCount = 143
+# RSS が使う深刻度の語と、記録に書く語。大文字と小文字は区別しない（「Important」と書いた勧告が、前にあった）。
+# 知らない語は、Critical に当たる新しい語かもしれないので、読めない記録にする。
+$script:CWAlasLevels = @{ critical = 'Critical'; important = 'Important'; medium = 'Medium'; low = 'Low' }
 
 function ConvertFrom-CWAlasUpdates {
     # 更新情報（gzip のままのバイト列）: 勧告の ID -> 修正版の名前（「名前-エポック:版-リリース」の、名前を除いた部分）を
@@ -90,78 +81,89 @@ function Add-CWAlasFixes {
     foreach ($record in $Records.Values) { foreach ($row in $record['Rows']) { if ($Texts.ContainsKey([string]$row['Scope'])) { $row['Scope'] = $Texts[[string]$row['Scope']] + '、' + $row['Scope'] } } }
 }
 
+function Get-CWAlasField {
+    # RSS の1つの勧告（item）の、1つの欄の文。前後の空白と改行は除く。欄が無ければ、例外を投げる。
+    param([Parameter(Mandatory = $true)]$Item, [Parameter(Mandatory = $true)][string]$Name)
+    $node = $Item.SelectSingleNode($Name)
+    if ($null -eq $node) { throw ('ALAS の RSS に、' + $Name + ' の無い勧告があります。') }
+    return $node.InnerText.Trim()
+}
+
 function ConvertFrom-CWAlasList {
-    # 勧告の一覧: @{ Advisories = 勧告の数; Records = キー -> 観測; Unread = 読めない行 }。キーは、
-    # 勧告の ID と、勧告に載っている CVE。HTML には仕様が無いので、想定した形かを確かめる。行は
-    # 1つずつ読み、読めない行は Unread に入れる。表の全体が想定した形でなければ例外を投げる（7.1）。
+    # 勧告の一覧（RSS）: @{ Advisories = 勧告の数; Records = キー -> 観測; Unread = 読めない勧告 }。キーは、
+    # 勧告の ID と、勧告に載っている CVE。AWS は RSS の書き方を公開していないので、想定した形かを確かめる。勧告は
+    # 1つずつ読み、読めない勧告は Unread に入れる。XML として読めないか、勧告が1つも無ければ、例外を投げる（7.1）。
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
-    if (-not $Text.TrimEnd().EndsWith('</html>', [StringComparison]::OrdinalIgnoreCase)) { throw 'ALAS の一覧が </html> で終わっていません。途中で切れています。' }
-    $tables = [regex]::Matches($Text, '<table\b[^>]*\bid\s*=\s*[''"]ALAStable[''"][^>]*>(.*?)</table\s*>', $script:CWAlasRegexOptions)
-    if ($tables.Count -ne 1) { throw ('ALAS の一覧に、勧告の表（ALAStable）が ' + $tables.Count + ' つあります。') }
-    $table = $tables[0].Groups[1].Value
-    $bodies = [regex]::Matches($table, '<tbody\b[^>]*>(.*?)</tbody\s*>', $script:CWAlasRegexOptions)
-    if ($bodies.Count -ne 1 -or (Get-CWAlasCount $table '<tbody\b') -ne 1) { throw 'ALAS の一覧の表に、本体（tbody）がちょうど1つありません。' }
-    $body = $bodies[0].Groups[1].Value
-    $rows = [regex]::Matches($body, '<tr\b([^>]*)>(.*?)</tr\s*>', $script:CWAlasRegexOptions)
-    if ($rows.Count -eq 0) { throw 'ALAS の一覧に、勧告の行が1つもありません。' }
-    if ((Get-CWAlasCount $body '<tr\b') -ne $rows.Count) { throw 'ALAS の一覧に、閉じていない行があります。' }
+    $settings = [Xml.XmlReaderSettings]::new()
+    # 外から受け取った XML なので、DTD と外部の参照は読まない。
+    $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $settings.XmlResolver = $null
+    $xml = [Xml.XmlDocument]::new()
+    $xml.XmlResolver = $null
+    $reader = [Xml.XmlReader]::Create([IO.StringReader]::new($Text), $settings)
+    try { $xml.Load($reader) }
+    catch [Xml.XmlException] { throw ('ALAS の RSS が、XML として読めません: ' + $_.Exception.GetBaseException().Message) }
+    finally { $reader.Dispose() }
+    $items = $xml.SelectNodes('/rss/channel/item')
+    if ($items.Count -eq 0) { throw 'ALAS の RSS に、勧告（item）が1つもありません。' }
 
     $records = [ordered]@{}
-    $cveRows = [ordered]@{}
-    $cveUrls = @{}
     $unread = [Collections.Generic.List[object]]::new()
-    foreach ($row in $rows) {
+    foreach ($item in $items) {
         $key = $null
         try {
-            $attributes = $row.Groups[1].Value
-            $inner = $row.Groups[2].Value
-            $cells = [regex]::Matches($inner, '<td\b[^>]*>(.*?)</td\s*>', $script:CWAlasRegexOptions)
-            $id = ConvertFrom-CWAlasCell $(if ($cells.Count -ge 3) { $cells[2].Groups[1].Value } else { '' })
-            if ($id -cmatch $script:CWAlasIdPattern) { $key = $id }
-            $where = 'ALAS の一覧の ' + $id
-            if ($cells.Count -ne 6 -or (Get-CWAlasCount $inner '<td\b') -ne 6) { throw ($where + ': 行の欄が6つではありません。') }
-            if ($id -cnotmatch $script:CWAlasIdPattern) { throw ('ALAS の一覧に、勧告の ID の形でない行があります: ' + $id) }
-            $rowId = [regex]::Match($attributes, '\bid\s*=\s*[''"]([^''"]*)[''"]', $script:CWAlasRegexOptions)
-            if (-not $rowId.Success -or $rowId.Groups[1].Value -cne $id) { throw ($where + ': 行の id が勧告の ID と違います。') }
+            $title = Get-CWAlasField $item 'title'
+            $id = $title.Split(' ')[0]
+            if ($id -cnotmatch $script:CWAlasIdPattern) { throw ('ALAS の RSS に、勧告の ID で始まらない題名があります: ' + $title) }
+            $key = $id
+            $where = 'ALAS の RSS の ' + $id
+            if ($title -cnotmatch '^[^ ]+ \(([^()]*)\): ([^ ].*)$') { throw ($where + ': 題名が「ID (深刻度): パッケージ」の形ではありません: ' + $title) }
+            $word = $Matches[1]
+            $package = $Matches[2]
+            if (-not $script:CWAlasLevels.ContainsKey($word)) { throw ($where + ': 知らない深刻度です: ' + $word) }
             if ($records.Contains($id)) { throw ($where + ': 同じ勧告が2回あります。') }
-            $released = ConvertFrom-CWAlasCell $cells[0].Groups[1].Value
-            if ($released -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') { throw ($where + ': 公開日が yyyy-MM-dd の形ではありません: ' + $released) }
-            $link = [regex]::Match($cells[2].Groups[1].Value, '<a\b[^>]*\bhref\s*=\s*[''"]([^''"]*)[''"]', $script:CWAlasRegexOptions)
             $url = $script:CWAlasAdvisoryUrl + $id + '.html'
-            if (-not $link.Success -or @(('AL2023/' + $id + '.html'), $url) -cnotcontains $link.Groups[1].Value) { throw ($where + ': リンクが、その勧告のページではありません。') }
-            $level = ConvertFrom-CWAlasCell $cells[3].Groups[1].Value
-            if ($script:CWAlasLevels -cnotcontains $level) { throw ($where + ': 知らない深刻度です: ' + $level) }
-            $package = ConvertFrom-CWAlasCell $cells[4].Groups[1].Value
-            $product = ('Amazon Linux 2023 ' + $package).Trim()
+            if ((Get-CWAlasField $item 'link') -cne $url) { throw ($where + ': リンクが、その勧告のページではありません。') }
+            # 公開日時は「Sat, 19 Dec 2026 19:14:00 GMT」の形（世界時）。
+            $date = Get-CWAlasField $item 'pubDate'
+            $released = [DateTimeOffset]::MinValue
+            if (-not [DateTimeOffset]::TryParseExact($date, 'r', $script:CWObservationInvariant, [Globalization.DateTimeStyles]::None, [ref]$released)) { throw ($where + ': 公開日時の形が違います: ' + $date) }
             $cves = [Collections.Generic.List[string]]::new()
-            foreach ($word in (ConvertFrom-CWAlasCell $cells[5].Groups[1].Value).Split(@(' '), [StringSplitOptions]::RemoveEmptyEntries)) {
-                if ($word -cnotmatch $script:CWCvePattern) { throw ($where + ': CVE の欄に、CVE の ID でない語があります: ' + $word) }
-                if (-not $cves.Contains($word)) { $cves.Add($word) }
+            foreach ($found in [regex]::Matches((Get-CWAlasField $item 'description'), '[^\s,]+')) {
+                if ($found.Value -cnotmatch $script:CWCvePattern) { throw ($where + ': CVE の欄に、CVE の ID でない語があります: ' + $found.Value) }
+                if (-not $cves.Contains($found.Value)) { $cves.Add($found.Value) }
             }
 
             # 勧告の記録: 深刻度は勧告のもの。
             $observation = New-CWObservation
-            $observation.Published = $released
+            $observation.Published = $released.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ', $script:CWObservationInvariant)
             $observation.Url = $url
-            $observation.Ratings = @([ordered]@{ Rater = 'Amazon Linux'; Level = $level })
-            # 除くときの名前は、勧告のパッケージの欄（7.1）。
-            $observation.Rows = @([ordered]@{ Name = $product; Item = $package; Scope = $id; Status = 'Affected'; Fix = 'Fixed' })
+            $observation.Ratings = @([ordered]@{ Rater = 'Amazon Linux'; Level = $script:CWAlasLevels[$word] })
+            # 除くときの名前は、題名のパッケージの名前（7.1）。
+            $observation.Rows = @([ordered]@{ Name = ('Amazon Linux 2023 ' + $package); Item = $package; Scope = $id; Status = 'Affected'; Fix = 'Fixed' })
             $observation.Description = $package
-            if ($cves.Count -gt 0) { $observation.Description = ($package + ': ' + ($cves.ToArray() -join ', ')).TrimStart(':', ' ') }
+            if ($cves.Count -gt 0) { $observation.Description = $package + ': ' + ($cves.ToArray() -join ', ') }
             # 勧告のスコアは、載っている CVE の NVD のスコアから決める（5.1）。
             $observation.Cves = $cves.ToArray()
             $records[$id] = $observation
-            # CVE の記録に入れる行: その勧告で、そのパッケージの修正版が出た。
-            foreach ($cve in $cves) {
-                if (-not $cveRows.Contains($cve)) {
-                    $cveRows[$cve] = [Collections.Generic.List[object]]::new()
-                    # 一覧は新しい勧告が上なので、最初に見た勧告がいちばん新しい。
-                    $cveUrls[$cve] = $url
-                }
-                $cveRows[$cve].Add([ordered]@{ Name = $product; Item = $package; Scope = $id; Status = 'Affected'; Fix = 'Fixed' })
-            }
         }
         catch { $unread.Add((New-CWUnread $key $_.Exception.Message)) }
+    }
+    $oldest = [regex]::Matches($Text, '<pubDate>\s*' + $script:CWAlasOldestDay).Count
+    if ($oldest -lt $script:CWAlasOldestCount) { $unread.Add((New-CWUnread $null ('ALAS の RSS に、2023-03-22 の勧告が ' + $oldest + ' 件しかありません（' + $script:CWAlasOldestCount + ' 件のはず）。古い勧告が省かれています。'))) }
+    # CVE の記録に入れる行（その勧告で、そのパッケージの修正版が出た）を、公開日時の新しい勧告から順に集める。リンクは、いちばん
+    # 新しい勧告のページ。公開日時が同じ勧告は、RSS が作り直されると、並びが入れ替わることがある。載っている順のままだと、
+    # 中身が同じでも「変わった」になるので、勧告の ID の順にする（7.1）。
+    $cveRows = [ordered]@{}
+    $cveUrls = @{}
+    # Sort-Object が返す文字列は、そのままでは JSON に書けない（循環参照になる）ので、普通の文字列に直す。
+    $order = [string[]]@($records.Keys | Sort-Object -Property @{ Expression = { $records[$_].Published }; Descending = $true }, @{ Expression = { $_ } })
+    foreach ($id in $order) {
+        $row = $records[$id].Rows[0]
+        foreach ($cve in $records[$id].Cves) {
+            if (-not $cveRows.Contains($cve)) { $cveRows[$cve] = [Collections.Generic.List[object]]::new(); $cveUrls[$cve] = $records[$id].Url }
+            $cveRows[$cve].Add([ordered]@{ Name = $row.Name; Item = $row.Item; Scope = $id; Status = 'Affected'; Fix = 'Fixed' })
+        }
     }
     Remove-CWUnreadRecords $records $unread.ToArray()
     $advisories = $records.Count

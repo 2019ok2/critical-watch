@@ -8,7 +8,7 @@
 #   (4) RHEL 8 の Level を消すと、「重要まで」に戻り、(3) で外れた分だけが、監視の開始として届く。
 #   (6) 下限（UrgentScore）を 9.0 から 6.5 に下げると、新しく当たったものと、定期報告に載せるものから、すぐに
 #       知らせるものに変わったものだけが、監視の開始として届く。9.0 に戻すと、何も届かない。
-# 出来事（-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の、ALAS の一覧の HTML>）: 前の実際の
+# 出来事（-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の、ALAS の RSS>）: 前の実際の
 # 応答、今の応答の順に収集し、その間に実際に起きた変化を使う。
 #   (5) 問題になったもの、問題でなくなったもの、重要から重大に上がったものが、テストが自分で決めた
 #       ものと同じ。重大の出来事は、すぐに1件に1通。重要の出来事は、すぐには届かず、次の定期報告に1回だけ載る。
@@ -47,7 +47,7 @@ $fetch = {
     if ($null -ne $quiet) { return $quiet }
     if ($script:useOld) {
         if ([string]$Request['Url'] -clike '*cvemap.xml') { return @{ Status = 200; Bytes = [IO.File]::ReadAllBytes($OldRedHat); LastModified = $null; ETag = $null } }
-        if ([string]$Request['Url'] -clike '*alas2023.html') { return @{ Status = 200; Text = [IO.File]::ReadAllText($OldAlas); LastModified = $null; ETag = $null } }
+        if ([string]$Request['Url'] -clike '*AL2023/alas.rss') { return @{ Status = 200; Text = [IO.File]::ReadAllText($OldAlas); LastModified = $null; ETag = $null } }
     }
     $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
     if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
@@ -59,7 +59,7 @@ $fetch = {
     if ([int]$response['Status'] -ne 304) {
         if ([string]$Request['Url'] -clike '*cvemap.xml') { $script:kept['RedHat'] = $response['Bytes'] }
         if ([string]$Request['Url'] -clike '*MySQL.Concepts.VersionMgmt.md') { $script:kept['RdsMySQL'] = $response['Text'] }
-        if ([string]$Request['Url'] -clike '*alas2023.html') { $script:kept['AmazonLinux2023'] = $response['Text'] }
+        if ([string]$Request['Url'] -clike '*AL2023/alas.rss') { $script:kept['AmazonLinux2023'] = $response['Text'] }
         if ([string]$Request['Url'] -clike '*known_exploited_vulnerabilities.json') { $script:kept['CISAKEV'] = $response['Text'] }
     }
     $response
