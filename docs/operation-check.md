@@ -59,7 +59,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ### 3.2 見逃しが無いかを、突き合わせる
 
-公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat と Amazon は、収集が読むものとは別の入口から集めます（Amazon は、収集が RSS を、この突き合わせが、人が見るページを読みます）。CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。4分から6分かかります。
+公開元の一覧から、最近30日の重大と重要のもの（`Level` を `Critical` にした製品は、重大だけ）を集め、収集が知らせたかを1件ずつ照らします。Red Hat と Amazon は、収集が読むものとは別の入口から集めます（Amazon は、収集が RSS を、この突き合わせが、人が見るページを読みます）。CISA は、同じ一覧を別の読み方で読みます。読むだけで、記録は変えません。2分ほどかかります。
 
 ```powershell
 $from = (Get-Date).AddDays(-30).ToString('yyyy-MM-dd')
@@ -90,8 +90,10 @@ $ids = @(
 )
 $names = @{}
 foreach ($item in $kev.vulnerabilities) { $names[$item.cveID] = $item.vendorProject + ' ' + $item.product }
-# 更新済みなので、知らせていないもの
-$updated = (Get-Content (Get-ChildItem .\records\judgements\*.json | Select-Object -Last 1).FullName -Raw -Encoding UTF8 | ConvertFrom-Json).Updated
+# 更新済みか、kernel の部品がどのサーバーでも動くことが無いので、知らせていないもの
+$last = Get-Content (Get-ChildItem .\records\judgements\*.json | Select-Object -Last 1).FullName -Raw -Encoding UTF8 | ConvertFrom-Json
+$updated = $last.Updated
+$idle = $last.Idle
 $told = Get-ChildItem .\records\judgements\*.json | ForEach-Object { $j = Get-Content $_.FullName -Raw -Encoding UTF8 | ConvertFrom-Json; $j.Start.Items.Key; $j.Events.Key }
 $absent = @{}
 foreach ($pair in @(@('RHEL 8', 'RedHat', 'RHEL8'), @('Amazon Linux 2023', 'AmazonLinux2023', 'AmazonLinux2023'))) {
@@ -110,7 +112,7 @@ $result = $ids | Select-Object -Unique | ForEach-Object {
     $where = $read | Where-Object { $_.中身.Contains('"' + $id + '":{') } | ForEach-Object 取得元
     # 影響なしでない行の名前。すべてが、サーバーに入っていない名前なら、それが理由
     $packages = foreach ($site in $read) {
-        $at = $site.中身.IndexOf('"' + $id + '":{')
+        $at = $site.中身.IndexOf('"' + $id + '":{', [StringComparison]::Ordinal)
         if ($at -ge 0 -and $absent.ContainsKey($site.取得元)) {
             $part = [regex]::Match($site.中身.Substring($at), '^.*?"Rows":\[(.*?)\]').Groups[1].Value
             foreach ($row in [regex]::Matches($part, '"Item":"([^"]+)".*?"Status":"([A-Za-z]+)"')) { if ($row.Groups[2].Value -ne 'NotAffected') { [pscustomobject]@{ 名前 = $row.Groups[1].Value; 無い = $absent[$site.取得元] -ccontains $row.Groups[1].Value } } }
@@ -118,19 +120,24 @@ $result = $ids | Select-Object -Unique | ForEach-Object {
     }
     $why = $null
     if (@($packages).Count -gt 0 -and @($packages | Where-Object { -not $_.無い }).Count -eq 0) { $why = '入っていない' }
+    if ($idle -contains $id) { $why = '動かない部品' }
     if ($updated -contains $id) { $why = '更新済み' }
     [pscustomobject]@{ ID = $id; 知らせた = $told -contains $id; 知らせない理由 = $why; 記載のある取得元 = $where -join '、'; 'KEV の製品' = $names[$id] }
 }
 $result | Group-Object 知らせた | Format-Table Name, Count
 'サーバーに入っていないので、知らせていないもの: ' + @($result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '入っていない' }).Count + ' 件'
 '更新済みなので、知らせていないもの: ' + @($result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '更新済み' }).Count + ' 件'
-$result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '更新済み' } | Select-Object -First 3 | Format-Table ID, 記載のある取得元
+'kernel の部品が、どのサーバーでも動くことが無いので、知らせていないもの: ' + @($result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -eq '動かない部品' }).Count + ' 件'
+$result | Where-Object { -not $_.知らせた -and $_.知らせない理由 -in '更新済み', '動かない部品' } | Group-Object 知らせない理由 | ForEach-Object { $_.Group | Select-Object -First 3 } | Format-Table ID, 知らせない理由, 記載のある取得元
 $result | Where-Object { -not $_.知らせた -and -not $_.知らせない理由 -and $_.記載のある取得元 -ne 'CISAKEV' } | Format-Table -AutoSize
 ```
 
 設定に `Servers` を書いたときは、先に `powershell -NoProfile -File .\New-InstalledList.ps1` を動かします。このコマンドが作る「入っていない名前」の表で、入っていないパッケージだけのものを、最後の表から外すためです。外した件数は、表の前に出ます。
 
-**更新済みのものも、外します。** 件数の下に、例が3つまで出ます。そのうち1つを選び、公開元のページにある修正版の版が、サーバーに入っている版（`output\サーバーの一覧\` のファイル）以下であることを、目で確かめます。
+**更新済みのものと、動くことの無い kernel の部品だけのものも、外します。** 件数の下に、例が3つずつまで出ます。それぞれ1つを選び、目で確かめます。
+
+- **更新済み:** 公開元のページにある修正版の版が、サーバーに入っている版（`output\サーバーの一覧\` のファイル）以下であること。
+- **動かない部品:** CVE の説明に出てくる部品（ドライバーなど）を、サーバーで使っていないこと。サーバーで `lsmod` を動かして、その部品の名前が出なければ、動いていません。
 
 はじめの表は、集めたもののうち、知らせたもの（`True`）と、知らせていないもの（`False`）の数です。`False` のほとんどは、監視製品に関係のない KEV なので、多くてもかまいません。
 
@@ -174,7 +181,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 最後に成功した時刻 | すべてが、今日の時刻 | 昨日より前の取得元は、止まっている |
 | 続いている問題 | 「なし」か、「読めない記録: Oracle」だけ | ほかの問題は、同じ名前の「発生」の知らせで理由を読む |
 | 新しく増えた重要なもの | 件数と、下に並ぶ名前。その日のうちに整理する | 一度載ったものは、次の日には載らない |
-| サーバーの一覧（`Servers` を書いたとき） | 一覧の時点が、パッケージを加えた最後の日より後 | 一覧を取り直す |
+| サーバーの一覧（`Servers` を書いたとき） | 一覧の時点が、パッケージを加えた日、機器をつないだ日、新しい機能を使い始めた日の、どれよりも後。「kernel は、部品を調べられていない」「部品の表に無い部品が動く」と書かれていない | 一覧を取り直す。表が古いときは、[server-list.md](server-list.md) の「kernel の部品」のとおりに、作り直す |
 | サポートが終わった（もうすぐ終わる）RHEL 8 の部品 | 行が無い | サポート中の系列に替える。終わった部品の脆弱性は、届かない。一度載ったものは、次の日には載らない |
 | ほかの開発元の製品 | 行が無いか、終わりに並ぶ製品名に、使っているものが無い | 使っているものがあれば、設定の `Software` に、その名前と版を書く。一度載ったものは、次の日には載らない |
 | いちばん古い未送信 | 「なし」 | 送れなかった知らせがある。次の収集で送られたかを、付録の一覧で見る |
@@ -213,7 +220,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 平日の祝日に PC を止めた | 次に動かした日に、「収集の止まり」と定期報告が届く。止めていたためなので、問題ない |
 | 設定を変えた | `Test-Settings.ps1` が通る。次の収集の後に「設定の問題」が届かない。製品かソフトを加えたときは、その分の「監視の開始」が届く |
 | 設定の `Level` を変えた | `Important` に広げたときは、増えた件数が「監視の開始」で届き、次の定期報告に名前が載る。`Critical` に狭めたときは、何も届かない。次の日の定期報告の「通知の範囲」に、狭めた製品の名前が出る |
-| 設定に `Servers` を書いた、サーバーの一覧を取り直した | 「サーバーの一覧の問題」が届かない。書いたときは、何も届かない。取り直して、パッケージが加わっていたら、その分が「監視の開始」で届く。更新してから取り直したら、何も届かず、次の定期報告の「更新済みなので知らせていないもの」が増える。「再起動が要る」と届いたら、再起動してから、もう一度取り直す |
+| 設定に `Servers` を書いた、サーバーの一覧を取り直した | 「サーバーの一覧の問題」が届かない。書いたときは、何も届かない。取り直して、パッケージが加わっていたら、その分が「監視の開始」で届く。更新してから取り直したら、何も届かず、次の定期報告の「更新済みなので知らせていないもの」が増える。「再起動が要る」と届いたら、再起動してから、もう一度取り直す。動き出した kernel の部品があれば、その部品の分も「監視の開始」で届く |
 | 新しい脆弱性の知らせが届いた | 5章の2のとおりに、公開元のページと見比べる |
 
 `Servers` と `Except` は、動かし始めて1週間たち、その間の見逃しが0件だったら書きます。書き方は、README の「4. サーバーに入っているパッケージだけにする」にあります。`Except` に書いた名前だけの脆弱性は、3.2 の最後の表に「読んだうえで、知らせなかった」として並びます。
@@ -260,7 +267,7 @@ Red Hat のものを翌朝まで待つのは、収集が読むまとめのファ
 | 月に1回 | 記録の量と、ディスクの空きを見る（下のコマンド）。1年分が空きに収まらなければ、知らせる |
 | 本番サーバーを動かせるようになったとき（確認の期間の途中でもよい） | 下の「個別に入れたソフトを調べて加える」を、サーバーごとに1回行う |
 | 配布元のほかからソフトを加えたとき | 同じ手順で調べ直し、`Software` に加える |
-| パッケージを更新したとき、加えたとき、サーバーを増やしたとき、2か月に1回 | 更新したら、サーバーを再起動する。[server-list.md](server-list.md) の手順で、サーバーの一覧を取り直す。サーバーを増やしたら、設定の `Servers` にも書く。取り直すまで、加えたパッケージの脆弱性は届かない |
+| パッケージを更新したとき、加えたとき、サーバーを増やしたとき、機器をつないだとき、仮想マシンの種類を変えたとき、OS の新しい機能（VPN、暗号化したディスク、iSCSI など）を使い始めたとき、2か月に1回 | 更新したら、サーバーを再起動する。[server-list.md](server-list.md) の手順で、サーバーの一覧を取り直す。サーバーを増やしたら、設定の `Servers` にも書く。取り直すまで、加えたパッケージと、動き出した kernel の部品の脆弱性は届かない |
 | Teams の担当者が変わるとき | ワークフローの所有者を引き継ぐ。所有者がいなくなると、投稿が止まることがある |
 
 ```powershell

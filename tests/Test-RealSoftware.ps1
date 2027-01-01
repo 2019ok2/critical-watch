@@ -141,11 +141,14 @@ $script:watching = {
     $response
 }
 
+# 収集の時計。testNow は、次の収集を始める時刻（$null なら、実際の時刻）。時計は、収集している間だけ進める。テストが比べている時間も進めると、
+# PC が混んでいるときに、NVD を取り直す間隔（約2時間）や、日付の変わり目を過ぎて、比べる相手が変わるため。
 $script:testShift = [TimeSpan]::Zero
+$script:testNow = $null
 $script:testZone = $null
 function Set-TestClock([string]$Folder) {
     # 収集の時計を、記録のフォルダーの、NVD の調査が終わった時刻の1分後まで、戻す。NVD を取り直さない収集にするため。
-    $script:testShift = [DateTimeOffset]::UtcNow - (ConvertFrom-CWTimeText ([string](Read-TestSite $Folder 'NVD')['Finished'])).AddMinutes(1)
+    $script:testNow = (ConvertFrom-CWTimeText ([string](Read-TestSite $Folder 'NVD')['Finished'])).AddMinutes(1)
 }
 
 function Copy-TestFirst([string]$From, [string]$Folder) {
@@ -166,10 +169,12 @@ function Invoke-TestRun([string]$Label, $Software, $Products = @(), [string]$Lis
             }))
     $script:asked.Clear()
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    if ($null -ne $script:testNow) { $script:testShift = [DateTimeOffset]::UtcNow - $script:testNow }
     $more = @{ Clock = { [DateTimeOffset]::UtcNow - $script:testShift } }
     if ($Lists) { $more['ListDirectory'] = $Lists }
     if ($null -ne $script:testZone) { $more['Zone'] = $script:testZone }
     $run = Invoke-CWCollection -DataDirectory $Folder -SettingsPath $path @more -Fetch $script:watching -Echo
+    $script:testNow = [DateTimeOffset]::UtcNow - $script:testShift
     foreach ($step in $run.Steps) { if ([string]$step['Kind'] -cne 'Judgement') { Assert-CWTrue (@('Complete', 'Same') -ccontains [string]$step['Result']) ('最後まで読めた: ' + $step.Kind) } }
     Write-Output ('収集（' + $Label + '）: ' + [int]$clock.Elapsed.TotalSeconds + ' 秒') | Out-Host
     return @{ Run = $run; Judgement = (Read-CWJsonFile -Path (Join-Path $Folder ('judgements\' + $run.JudgementId + '.json'))).Value }
@@ -860,10 +865,10 @@ function Assert-TestOthers($First, $Told, $Software) {
     # 次の日の定期報告。最初の収集の記録の写しで、NVD を取り直さない間に、日付を変える。後の確かめの記録と時計は、動かさない。
     $folder = Join-Path $root 'data-report'
     Copy-Item -LiteralPath $kept -Destination $folder -Recurse
-    $shift = $script:testShift
-    $script:testShift = [DateTimeOffset]::UtcNow - $script:testMidnight.AddMinutes(15)
+    $now = $script:testNow
+    $script:testNow = $script:testMidnight.AddMinutes(15)
     $next = Invoke-TestRun 'report' $Software @() '' $folder
-    $script:testShift = $shift
+    $script:testNow = $now
     Assert-CWEqual 0 @($script:asked | Where-Object { $_.Contains('nvd.nist.gov/') }).Count '(10) 定期報告を作る収集は、NVD から取り直さない。'
     $reports = @(foreach ($message in $next.Judgement['Messages']) { if ([string]$message['Kind'] -ceq 'Report') { $message } })
     Assert-CWTrue ($reports.Count -gt 0) '(10) 次の日の定期報告がある。'

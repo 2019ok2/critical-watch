@@ -23,6 +23,10 @@
 #   (11) OS の配布元が脆弱性を知らせない RPM だけが、rpm-other に出る。RHEL 8 に入れた AWS の SSM エージェントと、Amazon Linux 2023 の
 #       Red Hat の、RHEL 8 とは別の製品の RPM と、補助の置き場（SPAL）の RPM は出て、Amazon Linux 2023 の基本の置き場の SSM エージェントと Corretto は出ない。
 #       Web の公開フォルダーに置いた、本物の WordPress も出る。
+#   (12) 動いている kernel（コンテナーの中では、WSL のもの）の部品が、kernel のファイルから別に数えたものと同じ。部品の表に無い
+#       kernel なので、部品では絞らない。
+#   (13) RHEL 8 系と Amazon Linux 2023 の、本物の kernel のパッケージを入れて、それが動いているものとして取った一覧（kernel の版だけを、
+#       テストが当てはめる）で、部品と、いっしょに要る部品が、本物の modprobe の答えと同じ。この一覧は、tests\Test-RealServers.ps1 も使う。
 # WSL と、その中の curl が要る。WSL には何も入れず、使ったフォルダーは消す。
 #   動かし方: tests\Test-RealInstalledList.ps1 -Online
 param([switch]$Online)
@@ -63,8 +67,13 @@ image() { # 名前、置き場、イメージ、札、認証の見出し
     tar -xzf "$T/$1.tgz" -C "$T/$1" || return 1
   done
 }
+kernel() { # 置く場所。動いている kernel の、部品の一覧と設定を写す。コンテナーの中には、kernel が無いため
+  local own="$1/lib/modules/$(uname -r)"
+  mkdir -p "$own" && cp "/lib/modules/$(uname -r)"/modules.{dep,softdep,alias} "$own/" && zcat /proc/config.gz > "$own/config"
+}
 steps() { # 名前、手順の種類、加えるパッケージ
   local root="$T/$1"
+  kernel "$root" || return 1
   cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"; cp "$OUT/paste.py" "$T/$1.py"; mkdir -p "$root/lists" "$root/dev/pts"
   cat > "$root/steps.sh" <<'INNER'
 take() {
@@ -118,6 +127,7 @@ amazon() { # 名前、札、手順の種類、パッケージ
 uses() { # RHEL 8 に、本物の podman と flatpak を入れて、使う前、使っている間、消した後の一覧を取る
   image uses https://registry.access.redhat.com ubi8/ubi latest '' || return 1
   local root="$T/uses" top="$T/uses.top"
+  kernel "$root" || return 1
   mkdir -p "$top" "$root/lists" "$root/old"; cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"
   cat > "$root/uses.sh" <<'INNER'
 [ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
@@ -145,6 +155,7 @@ INNER
 }
 parts() { # 名前、RPM の種類（el の数）、加えるパッケージ。本物の MySQL の接続部品と Log4j を、いろいろな形で置いて、一覧を取る
   local root="$T/$1"
+  kernel "$root" || return 1
   mkdir -p "$root/lists"; cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"
   cat > "$root/parts.sh" <<'INNER'
 set -e
@@ -201,10 +212,47 @@ rhelparts() { # サポートの期限が RHEL 8 と違う部品（tests/Test-Rea
   image rhelparts https://registry.access.redhat.com ubi8/ubi latest '' && parts rhelparts 8 python39 python39-pip python3.11 java-1.8.0-openjdk-headless java-17-openjdk-headless dotnet-runtime-8.0
 }
 amazonparts() { amazonimage amazonparts 2023 && parts amazonparts 9 python3-pip; }
+running() { # 名前。本物の kernel のパッケージを入れて、uname がその版を答えるようにして、一覧を取る。.deps は、modprobe の答え
+  local root="$T/$1"
+  mkdir -p "$root/lists"; cp /etc/resolv.conf "$root/etc/resolv.conf"; cp "$COMMAND" "$root/command.sh"
+  cat > "$root/running.sh" <<'INNER'
+set -e
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+mkdir /root/kernel; cd /root/kernel
+if [ -e /etc/redhat-release ]; then
+  dnf -y -q install kmod
+  alma=https://repo.almalinux.org/almalinux/8/BaseOS/x86_64/os/Packages/
+  version=$(curl -sSfL -A CriticalWatch $alma | grep -o 'kernel-core-4[0-9.]*-[0-9]*[.][0-9][0-9.]*el8[^"<>]*x86_64[.]rpm' | sort -V | tail -n 1); version=${version#kernel-core-}
+  for part in core modules modules-extra; do curl -sSfL -A CriticalWatch -m 300 $alma/kernel-$part-$version -O; done
+else
+  dnf -y -q --releasever=latest install kmod findutils util-linux
+  dnf -y -q --releasever=latest install --downloadonly --downloaddir=. kernel kernel-modules-extra
+  mkdir own; mv kernel-[0-9]* kernel-modules-extra-[0-9]* own; rm -f *.rpm; mv own/* .
+fi
+rpm -i --nodeps --nosignature --noscripts *.rpm
+version=$(ls /lib/modules); depmod $version
+cp /usr/bin/uname own-uname
+printf '#!/bin/bash\n[ "$1" = -r ] && echo %s || exec /root/kernel/own-uname "$@"\n' $version > uname; chmod 755 uname
+mount --bind uname /usr/bin/uname
+(cd /lists && bash /command.sh)
+dnf -q --disablerepo='*' repoquery --installed --qf '%{name}|%{source_name}|%{version}-%{release}' > /lists/dnf
+find /lib/modules/$version -name '*.ko*' | sed 's/.*\///; s/[.]ko.*//' | sort -u > names
+while read -r name; do echo "$name $(modprobe --show-depends -S $version $name 2>/dev/null | sed -n 's/^insmod .*\/\([^ ]*\)[.]ko.*/\1/p' | tr '\n' ' ')"; done < names > /lists/deps
+grep -c '^CONFIG_.*=y$' /lib/modules/$version/config > /lists/options
+echo '終わり running'
+INNER
+  unshare --mount --pid --fork bash -c "mount -t proc proc '$root/proc'; for x in null zero random urandom; do touch '$root/dev/'\$x; mount --bind /dev/\$x '$root/dev/'\$x; done; chroot '$root' /bin/bash /running.sh" || return 1
+  cp "$root"/lists/*.txt "$OUT/$1.txt" || return 1
+  for name in dnf deps options; do cp "$root/lists/$name" "$OUT/$1.$name" || return 1; done
+}
+# (12) の比べる相手。部品の数、動いている部品の名前、組み込みの機能の数
+{ wc -l < "/lib/modules/$(uname -r)/modules.dep"; cut -d ' ' -f 1 /proc/modules | sort | tr '\n' ' '; echo; zcat /proc/config.gz | grep -c '^CONFIG_.*=y$'; } > "$OUT/kernel.txt"
 code=0; jobs=
 uses & jobs="$jobs $!"
 rhelparts & jobs="$jobs $!"
 amazonparts & jobs="$jobs $!"
+{ image rhelkernel https://registry.access.redhat.com ubi8/ubi latest '' && running rhelkernel; } & jobs="$jobs $!"
+{ amazonimage amazonkernel 2023 && running amazonkernel; } & jobs="$jobs $!"
 rhel & jobs="$jobs $!"
 rhelold & jobs="$jobs $!"
 amazon amazon 2023 new httpd bind-utils & jobs="$jobs $!"
@@ -568,6 +616,54 @@ foreach ($name in @('rhelparts', 'amazonparts')) {
 Write-Output ('確かめた: (10) 2つの OS で、本物の接続部品 ' + $wanted.Count + ' 個ずつと、書庫の中の Log4j')
 Write-Output '確かめた: (11) RHEL 8 に入れた AWS の RPM と Red Hat の別の製品の RPM、Amazon Linux 2023 の補助の置き場の RPM、公開フォルダーの WordPress'
 Write-Output '確かめた: (8) 改行が CRLF で、BOM の付いた一覧'
+
+# (12) 動いている kernel の部品。
+$wanted = (Read-CWText -Path (Join-Path $wslFolder 'kernel.txt')).Split("`n")
+foreach ($name in @('rhel-0', 'amazon-0', 'uses-0', 'rhelparts')) {
+    $rows = [string[]]@((Read-CWText -Path (Join-Path $wslFolder ($name + '.txt'))) -split "`n# kernel`n")[1].Split("`n")
+    $own = [string[]]@($rows | Where-Object { $_ -clike "part`t*" -and $_.Split("`t")[2] })
+    $on = [string[]]@($rows | Where-Object { $_ -clike "part`t*" -and $_.Split("`t")[3] -ceq 'on' } | ForEach-Object { $_.Split("`t")[1] })
+    Assert-CWEqual ($wanted[0].Trim() + ' と ' + $wanted[2]) ([string]$own.Length + ' と ' + @($rows | Where-Object { $_ -clike "option`t*" }).Count) ('(12) ' + $name + ': 部品と、組み込みの機能の数。')
+    Assert-TestSame $wanted[1].Trim().Split(' ') $on ('(12) ' + $name + ': 動いている部品。')
+    $kernel = (Read-CWServerFile -Path (Join-Path $wslFolder ($name + '.txt'))).Kernel
+    Assert-CWTrue ($kernel.Reason -clike '*部品の表に無い') ('(12) ' + $name + ': 表に無い kernel なので、部品では絞らない: ' + $kernel.Reason)
+}
+Write-Output ('確かめた: (12) 動いている kernel の部品 ' + $wanted[0].Trim() + ' 個（動いているもの: ' + $wanted[1].Trim() + '）、組み込みの機能 ' + $wanted[2] + ' 個')
+# (13) RHEL 8 系と Amazon Linux 2023 の kernel の部品。
+foreach ($name in @('rhelkernel', 'amazonkernel')) {
+    $list = Read-CWServerFile -Path (Join-Path $wslFolder ($name + '.txt'))
+    Assert-CWTrue (-not $list.Reason -and -not $list.Kernel.Reason -and $list.Kernel.Strange.Length -eq 0) ('(13) ' + $name + ': 使える一覧で、動くことがある部品が、どれも表にある: ' + $list.Reason + $list.Kernel.Reason + ($list.Kernel.Strange -join '、'))
+    # 大文字と小文字だけが違う部品（xt_TCPMSS と xt_tcpmss）があるので、@{ } は使わない。
+    $needs = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    $called = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
+    $options = 0
+    foreach ($row in @((Read-CWText -Path (Join-Path $wslFolder ($name + '.txt'))) -split "`n# kernel`n")[1].Split("`n")) {
+        $cells = $row.Split("`t")
+        if ($cells[0] -ceq 'option') { $options++ }
+        if ($cells[0] -cne 'part' -or -not $cells[2]) { continue }
+        $needs[$cells[1]] = $cells[4]
+        foreach ($asked in $cells[5].Replace('-', '_').Split(' ')) { $called[$asked] = $cells[1] }
+    }
+    Assert-CWEqual ([int](Read-CWText -Path (Join-Path $wslFolder ($name + '.options')))) $options ('(13) ' + $name + ': 組み込みの機能の数。')
+    $count = 0
+    foreach ($line in (Read-CWText -Path (Join-Path $wslFolder ($name + '.deps'))).Trim().Split("`n")) {
+        # modprobe の答え: その部品と、先に入れる部品のすべて。
+        $words = [string[]]@($line.Replace('-', '_').Trim().Split(' '))
+        $found = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $todo = [Collections.Generic.Stack[string]]::new()
+        $todo.Push($words[0])
+        while ($todo.Count -gt 0) {
+            $one = $todo.Pop()
+            if (-not $needs.ContainsKey($one) -and $called.ContainsKey($one)) { $one = $called[$one] }
+            if ($needs.ContainsKey($one) -and $found.Add($one) -and $needs[$one]) { foreach ($other in $needs[$one].Split(' ')) { $todo.Push($other) } }
+        }
+        Assert-CWTrue ($needs.ContainsKey($words[0]) -and @($words | Where-Object { -not $found.Contains($_) }).Count -eq 0) ('(13) ' + $name + ': 書き出した一覧で、' + $words[0] + ' と、いっしょに要る部品が分かる: ' + ($words -join ' '))
+        if ($list.Kernel.Parts.Contains($words[0])) { Assert-CWTrue (@($words | Where-Object { -not $list.Kernel.Parts.Contains($_) }).Count -eq 0) ('(13) ' + $name + ': ' + $words[0] + ' が動くことがあるので、いっしょに要る部品も、動くことがある: ' + ($words -join ' ')) }
+        $count++
+    }
+    Assert-CWTrue ($count -eq $needs.Count -and $count -gt 800) ('(13) ' + $name + ': 部品の数: ' + $count + ' と ' + $needs.Count)
+    Write-Output ('確かめた: (13) ' + $name + ': 部品 ' + $count + ' 個と、いっしょに要る部品が、modprobe の答えと同じ。動くことがある部品 ' + $list.Kernel.Parts.Count + ' 個')
+}
 $good = Read-CWText -Path (Join-Path $wslFolder 'rhel-1.txt')
 $lines = $good.TrimEnd("`n").Split("`n")
 $noEnd = ($lines[0..($lines.Length - 2)] -join "`n") + "`n"

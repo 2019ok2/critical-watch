@@ -159,11 +159,12 @@ function Get-CWVerdict {
 function Get-CWScope {
     # 設定の監視製品を、判定の範囲にする。製品ごとに、見てよい取得元（See）を持つ。基本の製品は
     # その製品の取得元（Amazon Linux 2023 は、ALAS と VEX の2つ）と NVD のスコア、個別に入れたソフトは NVD。どの製品も、CISA KEV を見る（5.1）。
-    # 返すもの: @{ Targets = @{ Name; Key; Phrases; Kind; Source; Level; ExceptKeys; Installed; Updates; See; Versions; Connectors; Since; Makers } の一覧; Kev = KEV を見るか; Urgent = すぐに知らせるスコアの下限 }。
+    # 返すもの: @{ Targets = @{ Name; Key; Phrases; Kind; Source; Level; ExceptKeys; Installed; Updates; Kernels; See; Versions; Connectors; Since; Makers } の一覧; Kev = KEV を見るか; Urgent = すぐに知らせるスコアの下限 }。
     # Phrases は、個別に入れたソフトの、当てる名前のすべて（Get-CWNamePhrases の結果）。Versions は、設定に書いた版（MySQL と、個別に入れたソフトだけ。書いていなければ空）、Connectors は、設定に書いた MySQL の接続部品。
     # Since と Makers は、個別に入れたソフトの、最近のものの始めと、開発元（7.1）。NVD で確かめていなければ、空。引数の Software は、Invoke-CWJudge と同じ。
-    # Lists は、サーバーの一覧（7.4。製品 -> @{ Servers; Names; Packages; Uses }）。Installed は、入っている名前の表の一覧。Updates は、
-    # 更新済みの判定に使う表の一覧。どれか1つの表で「入っていない」名前の行と、更新済みの行は、無いものとする。空なら絞らない。
+    # Lists は、サーバーの一覧（7.4。製品 -> @{ Servers; Names; Packages; Uses; Kernel }）。Installed は、入っている名前の表の一覧。Updates は、
+    # 更新済みの判定に使う表の一覧。Kernels は、kernel の部品の表の一覧。どれか1つの表で「入っていない」名前の行と、更新済みの行と、動くことの
+    # 無い kernel の部品だけの行は、無いものとする。空なら絞らない。
     param([AllowNull()]$Settings, [AllowNull()]$Lists, [AllowNull()]$Software)
     $targets = [Collections.Generic.List[object]]::new()
     $urgent = $script:CWDefaultUrgentScore
@@ -177,11 +178,12 @@ function Get-CWScope {
             if ($own -ceq 'AmazonLinux2023') { $see = [string[]]@($own, 'AmazonLinuxVEX', 'NVDScore', 'CISAKEV') }
             $installed = @()
             $updates = @()
+            $kernels = @()
             $recent = ''
             $makers = [string[]]@()
             if ([string]$target.Kind -ceq 'Software' -and (Test-CWKey $Software ([string]$target.Key))) { $recent = [string]$Software[[string]$target.Key]['Since']; $makers = [string[]](Get-CWItems $Software[[string]$target.Key]['Makers']) }
-            if (Test-CWKey $Lists ([string]$target.Name)) { $updates = @(New-CWUpdateTable $Lists[[string]$target.Name]); $installed = @(New-CWListIndex $Lists[[string]$target.Name]) }
-            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Phrases = (Get-CWNamePhrases ([string]$target.Key)); Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; Updates = $updates; See = $see; Versions = (New-CWVersionEntries $target.Versions); Connectors = (Get-CWTargetConnectors $target); Since = $recent; Makers = $makers })
+            if (Test-CWKey $Lists ([string]$target.Name)) { $updates = @(New-CWUpdateTable $Lists[[string]$target.Name]); $installed = @(New-CWListIndex $Lists[[string]$target.Name]); $kernels = @(New-CWKernelIndex $Lists[[string]$target.Name]['Kernel']) }
+            $targets.Add([ordered]@{ Name = [string]$target.Name; Key = [string]$target.Key; Phrases = (Get-CWNamePhrases ([string]$target.Key)); Kind = [string]$target.Kind; Source = $own; Level = [string]$target.Level; ExceptKeys = [string[]]@($target.ExceptKeys); Installed = $installed; Updates = $updates; Kernels = $kernels; See = $see; Versions = (New-CWVersionEntries $target.Versions); Connectors = (Get-CWTargetConnectors $target); Since = $recent; Makers = $makers })
         }
     }
     return [ordered]@{ Targets = $targets.ToArray(); Kev = $true; Urgent = $urgent }
@@ -330,7 +332,8 @@ function Get-CWRecordJudgment {
     # 判定する。関係、評価、スコアは、製品ごとに、その製品の取得元の値だけで決める。
     #   関係あり: その製品の行（設定の Except で除いた行と、サーバーの一覧に無い行と、すべてのサーバーで更新済みの行は、
     #             無いものとする）に、影響ありか調査中がある。更新済みで除いた行の数を、Updated に（MySQL の、設定の版で
-    #             直っているものも、1つと数える）、使っていないコンテナーか Flatpak の行を除いたかを、Unused に持つ
+    #             直っているものも、1つと数える）、使っていないコンテナーか Flatpak の行を除いたかを、Unused に、どのサーバーでも
+    #             動くことの無い kernel の部品だけなので、kernel の行を除いたかを、Idle に持つ
     #   重大、重要: 関係ありの製品で、Get-CWVerdict が決める
     #   問題:     関係ありの製品があり、そのどれかで重大か、CISA KEV に載っているか、範囲（Level）が
     #             Important の製品で重要。製品ごとの Problem は、その製品だけで見たもの
@@ -361,6 +364,9 @@ function Get-CWRecordJudgment {
             foreach ($row in (Get-CWItems $content['Rows'])) { if ($null -eq $kevName) { $kevName = [string]$row['Name'] } }
         }
     }
+    # kernel の CVE の、直したファイルの名前（7.1）。悪用を確認済みのものは、部品では除かないので、見ない（7.4）。
+    $files = ''
+    if (-not $kevAdded -and (Test-CWKey $Sources 'NVDScore')) { $files = [string]$Sources['NVDScore']['Content']['Files'] }
     # 個別に入れたソフトは、多くの CVE に当たらない。NVD と KEV の行の文（words）に名前の文字が無ければ、行をたどらずに外す。
     # 当たる行の無いソフトの結果（unmatched）は、どれも同じなので、1つを使い回す。
     $words = $null
@@ -388,6 +394,10 @@ function Get-CWRecordJudgment {
         # 修正版のある行の名前 -> その名前の修正版が、どれも更新済みか。VEX の行より先に読む、ALAS の行で決まる。
         $settled = @{}
         $unused = $false
+        $idle = $false
+        # どのサーバーでも動くことの無い kernel の部品だけのものか（7.4）。
+        $still = $false
+        if ($files) { foreach ($index in $target.Kernels) { if (Test-CWKernelIdle -Index $index -Files $files) { $still = $true } } }
         $mysql = [string]$target.Source -ceq 'OracleMySQL'
         $rdsFixed = @()
         if ($mysql -and $null -ne $Rds -and $Key -and (Test-CWKey $Rds['Records'] $Key)) { $rdsFixed = Get-CWItems $Rds['Records'][$Key]['Versions'] }
@@ -446,6 +456,8 @@ function Get-CWRecordJudgment {
                 }
                 # AWS の未修正の一覧から消えた行（Gone）は、同じパッケージの修正版が、どれも更新済みなら、同じに扱う（7.4）。
                 if ((Test-CWKey $row 'Gone') -and $row['Item'] -and $settled[[string]$row['Item']]) { $updated++; continue }
+                # どのサーバーでも動くことの無い kernel の部品だけのものなら、kernel の行も、無いものとして扱う（7.4）。
+                if ($still -and $row['Item'] -and $script:CWKernelItem.IsMatch([string]$row['Item'])) { if ($status -cne 'NotAffected') { $idle = $true }; continue }
                 $shown = [ordered]@{ Source = $source; Name = [string]$row['Name']; Item = $row['Item']; Scope = $row['Scope']; Status = $status }
                 if ((Test-CWKey $row 'Level') -and $row['Level']) { $shown['Level'] = [string]$row['Level'] }
                 if (Test-CWKey $row 'Fix') { $shown['Fix'] = [string]$row['Fix'] }
@@ -540,7 +552,7 @@ function Get-CWRecordJudgment {
         }
         $products[[string]$target.Name] = [ordered]@{
             Kind = [string]$target.Kind; Value = $value; Problem = $verdict.Problem; Critical = $verdict.Critical; Important = $verdict.Important; Rating = $rating; Rater = $rater
-            Scores = $scoreList.ToArray(); MaxScore = $top; Sources = $evidence.ToArray(); Checked = $checked; Rows = $sorted.ToArray(); Excluded = $excluded; Updated = $updated; Unused = $unused
+            Scores = $scoreList.ToArray(); MaxScore = $top; Sources = $evidence.ToArray(); Checked = $checked; Rows = $sorted.ToArray(); Excluded = $excluded; Updated = $updated; Unused = $unused; Idle = $idle
             Fix = $fix.Fix; Fixes = $fix.Fixes; Unfixed = $fix.Unfixed
         }
         # 回避策は、修正版の無い製品にだけ添える（5.8）。
@@ -618,12 +630,13 @@ function Merge-CWObservations {
     #   Red Hat:     読めない記録の無い記録の、影響なしだけの一覧にあれば、行をすべて影響なしに
     #                したものとして扱う。観測にも一覧にも無ければ、前の観測を保つ。
     #   ほかの取得元: 返されなかった記録は、前の観測を保つ。
-    #   NVD のスコア: 記録ごとに、今の値にする（NvdScores。Get-CWNvdScore）。$null なら、前の値を保つ。
+    #   NVD のスコア: 記録ごとに、今の値にする（NvdScores。Get-CWNvdScore）。$null なら、前の値を保つ。直したファイルの名前（NvdFiles。CVE ->
+    #                 空白で区切った文）も、同じ。
     # 返すもの: @{ Records; Touched = 中身が変わったかもしれない記録のキー }。変えなかった記録は、
     # 渡されたものをそのまま返す。
     param(
         [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs, [decimal]$Score = $script:CWImportantScore, [AllowNull()]$NvdScores, [string]$NvdId = ''
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Inputs, [decimal]$Score = $script:CWImportantScore, [AllowNull()]$NvdScores, [AllowNull()]$NvdFiles, [string]$NvdId = ''
     )
     $merged = [ordered]@{}
     foreach ($key in $Records.Keys) { $merged[[string]$key] = $Records[$key] }
@@ -712,13 +725,23 @@ function Merge-CWObservations {
             $content = $null
             if (Test-CWKey $sources 'AmazonLinux2023') { $content = $sources['AmazonLinux2023']['Content'] }
             $value = Get-CWNvdScore -NvdScores $NvdScores -Key $key -Content $content
+            $files = $null
+            if ($null -ne $NvdFiles) { [void]$NvdFiles.TryGetValue($key, [ref]$files) }
             $was = $null
+            $wasFiles = ''
             $firstSeen = $NvdId
-            if (Test-CWKey $sources 'NVDScore') { $was = (Get-CWItems $sources['NVDScore']['Content']['Scores'])[0]; $firstSeen = $sources['NVDScore']['FirstSeen'] }
-            if ((& $text $was) -ceq (& $text $value)) { continue }
+            if (Test-CWKey $sources 'NVDScore') {
+                foreach ($entry in (Get-CWItems $sources['NVDScore']['Content']['Scores'])) { $was = $entry }
+                $wasFiles = [string]$sources['NVDScore']['Content']['Files']
+                $firstSeen = $sources['NVDScore']['FirstSeen']
+            }
+            if ($wasFiles -ceq [string]$files -and (& $text $was) -ceq (& $text $value)) { continue }
             $record = & $own $key
-            if ($null -eq $value) { $record['Sources'].Remove('NVDScore'); continue }
-            $record['Sources']['NVDScore'] = [ordered]@{ Content = [ordered]@{ Scores = @($value) }; FirstSeen = $firstSeen; LastChecked = $NvdId; RowsChecked = $null }
+            if ($null -eq $value -and -not $files) { $record['Sources'].Remove('NVDScore'); continue }
+            $content = [ordered]@{ Scores = @() }
+            if ($null -ne $value) { $content['Scores'] = @($value) }
+            if ($files) { $content['Files'] = [string]$files }
+            $record['Sources']['NVDScore'] = [ordered]@{ Content = $content; FirstSeen = $firstSeen; LastChecked = $NvdId; RowsChecked = $null }
         }
     }
     return [ordered]@{ Records = $merged; Touched = $touched }
@@ -799,7 +822,7 @@ function Get-CWChangeReasons {
         $nowRelated = $now -ceq 'Affected' -or $now -ceq 'UnderInvestigation'
         if ($nowRelated -and -not $wasRelated) { $added.Add($name) }
         elseif ($was -ceq 'UnderInvestigation' -and $now -ceq 'Affected') { if ([string]$Before.Products[$name].Fix -cne 'Unsure' -or $After.Products[$name].Fixes.Count -eq 0) { $confirmed.Add($name) } }
-        elseif ($wasRelated -and -not $nowRelated -and [int]$After.Products[$name].Updated -eq 0) { $corrected.Add($name) }
+        elseif ($wasRelated -and -not $nowRelated -and [int]$After.Products[$name].Updated -eq 0 -and -not $After.Products[$name].Idle) { $corrected.Add($name) }
     }
     if ($added.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Target'; Products = $added.ToArray() }) }
     if ($confirmed.Count -gt 0) { $reasons.Add([ordered]@{ Name = 'Confirmed'; Products = $confirmed.ToArray() }) }
@@ -946,14 +969,15 @@ function Invoke-CWJudge {
     # Reviews:   キー -> 有効な確認状態（Unreviewed、InProgress、Done）。
     # Rds:       RDS の修正版（7.1）。@{ Records = CVE -> @{ Versions }（読めていなければ $null）; Old = 前の判定が使ったもの
     #            （無ければ $null） }。前の判定が使っていないページを、初めて読めた回は、範囲が広がったものとして扱う。
-    # Lists:     サーバーの一覧（7.4）。製品 -> @{ Servers; Names; Packages; Uses }。無い製品は、絞らない。
-    # NvdScores: CVE -> NVD のスコアの文（Read-CWNvdScoreTable の Scores）。$null なら、前の値を保つ。
+    # Lists:     サーバーの一覧（7.4）。製品 -> @{ Servers; Names; Packages; Uses; Kernel }。無い製品は、絞らない。
+    # NvdScores: CVE -> NVD のスコアの文（Read-CWNvdScoreTable の Scores）。$null なら、前の値を保つ。NvdFiles は、CVE -> 直したファイルの名前（同じ Files）。
     # 返すもの: State = 新しい状態。Touched = 中身が変わったかもしれない記録のキー。Events、Start、
     # Warnings = 判定の知らない状態名。Excluded = 製品 -> 除いた名前 -> 除いた行の数（判定した記録の
     # 中で）。Dropped = 設定か一覧の変更で、通知の対象でなくなった記録の数。Updated = すべてのサーバーで更新済みなので、
     # 知らせていない記録のキー（更新済みでなければ、通知の条件に当たるもの）。
     # Restart = 更新は入っているが、その後に再起動していないサーバーがあるパッケージ（通知の条件に当たるもの）。
     # Unused = コンテナーか Flatpak の分で、どのサーバーでも使っていないので、知らせていない記録のキー。
+    # Idle = kernel の部品が、どのサーバーでも動くことが無いので、知らせていない記録のキー。
     # Others = 個別に入れたソフトの名前の一部だけが同じ、ほかの開発元の製品だけで当たるので、1件ずつは知らせない記録のキー（7.1）。
     param(
         [Parameter(Mandatory = $true)]$Previous,
@@ -965,7 +989,8 @@ function Invoke-CWJudge {
         [Collections.IDictionary]$Reviews = @{},
         [AllowNull()]$Rds,
         [AllowNull()]$Lists,
-        [AllowNull()]$NvdScores
+        [AllowNull()]$NvdScores,
+        [AllowNull()]$NvdFiles
     )
     $scopeNew = Get-CWScope $Settings $Lists $Software
     $first = $Previous.Completed.Count -eq 0
@@ -1001,6 +1026,7 @@ function Invoke-CWJudge {
         $connectors = $target.Connectors
         $installed = @($target.Installed)
         $updates = @($target.Updates)
+        $kernels = @($target.Kernels)
         if ($isOld) {
             $old = $oldTargets[[string]$target.Key]
             # 版を変えたか、加えたか、書くのをやめた。または、MySQL の接続部品を加えた。前からの範囲は、前の版と新しい版で、
@@ -1040,21 +1066,23 @@ function Invoke-CWJudge {
             # サーバーの一覧に加わった名前の行と、一覧で絞るのをやめて戻った行は、前は除いていた。
             if (Test-CWKey $Previous.Lists ([string]$target.Name)) {
                 $wasInstalled = New-CWListIndex $Previous.Lists[[string]$target.Name]
+                # 一覧で絞るのをやめたか。installed には、この後で、前の一覧を加えるので、先に見ておく。
+                $stopped = $installed.Count -eq 0
                 # どのサーバーでも使っていなかったコンテナーか Flatpak を、使い始めたか、確かめられなくなった。
                 $opened = [string[]]@()
-                if ($installed.Count -gt 0) { $opened = [string[]]@($wasInstalled.Without | Where-Object { $installed[0].Without -cnotcontains $_ }) }
+                if (-not $stopped) { $opened = [string[]]@($wasInstalled.Without | Where-Object { $installed[0].Without -cnotcontains $_ }) }
                 $added = [Collections.Generic.List[string]]::new()
-                if ($installed.Count -gt 0) { foreach ($name in (Get-CWItems $Lists[[string]$target.Name]['Names'])) { if (-not $wasInstalled.Words.Contains((ConvertTo-CWNameWords ([string]$name)))) { $added.Add([string]$name) } } }
-                if ($installed.Count -eq 0 -or $added.Count -gt 0 -or $opened.Length -gt 0) {
-                    $grownLists.Add([ordered]@{ Product = [string]$target.Name; Stopped = ($installed.Count -eq 0); Names = $added.ToArray(); Kinds = $opened })
+                if (-not $stopped) { foreach ($name in (Get-CWItems $Lists[[string]$target.Name]['Names'])) { if (-not $wasInstalled.Words.Contains((ConvertTo-CWNameWords ([string]$name)))) { $added.Add([string]$name) } } }
+                if ($stopped -or $added.Count -gt 0 -or $opened.Length -gt 0) {
+                    $grownLists.Add([ordered]@{ Product = [string]$target.Name; Stopped = $stopped; Names = $added.ToArray(); Kinds = $opened })
                     $installed += $wasInstalled
                 }
-                # 前の一覧で更新済みだった行も、前は除いていた。一覧の版が変わったか、一覧で絞るのをやめたときに、加える。
+                # 前の一覧で更新済みだった行と、動くことの無い kernel の部品だけだった行も、前は除いていた。一覧の版か、kernel の部品が変わったか、
+                # 一覧で絞るのをやめたときに、加える。
                 $was = $Previous.Lists[[string]$target.Name]
-                if ($updates.Count -eq 0 -or (ConvertTo-CWJson $was['Packages']) -cne (ConvertTo-CWJson $Lists[[string]$target.Name]['Packages'])) {
-                    $updates += New-CWUpdateTable $was
-                    if ($installed.Count -eq $target.Installed.Count) { $changedUpdates.Add([string]$target.Name) }
-                }
+                if ($stopped -or (ConvertTo-CWJson $was['Packages']) -cne (ConvertTo-CWJson $Lists[[string]$target.Name]['Packages'])) { $updates += New-CWUpdateTable $was }
+                if ($stopped -or (Get-CWKernelText $was['Kernel']) -cne (Get-CWKernelText $Lists[[string]$target.Name]['Kernel'])) { $kernels += @(New-CWKernelIndex $was['Kernel']) }
+                if ($installed.Count -eq $target.Installed.Count -and ($updates.Count -ne $target.Updates.Count -or $kernels.Count -ne $target.Kernels.Count)) { $changedUpdates.Add([string]$target.Name) }
             }
         }
         # 監視を始める製品: その製品の取得元を、初めて確かめられた。または、加えた製品で、CISA KEV を
@@ -1062,8 +1090,8 @@ function Invoke-CWJudge {
         $ownNow = $nowCover -ccontains [string]$target.Source
         $ownBefore = $see -ccontains [string]$target.Source
         if (($ownNow -and -not $ownBefore) -or (-not $isOld -and $nowCover -ccontains 'CISAKEV')) { $startedProducts.Add([string]$target.Name) }
-        if ($see.Count -ne @($target.See).Count -or $excepts.Count -ne @($target.ExceptKeys).Count -or $level -cne [string]$target.Level -or $installed.Count -ne $target.Installed.Count -or $updates.Count -ne $target.Updates.Count) { $scopeChanged = $true }
-        $continuing.Add([ordered]@{ Name = $target.Name; Key = $target.Key; Phrases = $target.Phrases; Kind = $target.Kind; Source = $target.Source; Level = $level; ExceptKeys = $excepts.ToArray(); Installed = $installed; Updates = $updates; See = $see.ToArray(); Versions = $versions; Connectors = $connectors; Since = $target.Since; Makers = $target.Makers })
+        if ($see.Count -ne @($target.See).Count -or $excepts.Count -ne @($target.ExceptKeys).Count -or $level -cne [string]$target.Level -or $installed.Count -ne $target.Installed.Count -or $updates.Count -ne $target.Updates.Count -or $kernels.Count -ne $target.Kernels.Count) { $scopeChanged = $true }
+        $continuing.Add([ordered]@{ Name = $target.Name; Key = $target.Key; Phrases = $target.Phrases; Kind = $target.Kind; Source = $target.Source; Level = $level; ExceptKeys = $excepts.ToArray(); Installed = $installed; Updates = $updates; Kernels = $kernels; See = $see.ToArray(); Versions = $versions; Connectors = $connectors; Since = $target.Since; Makers = $target.Makers })
     }
     $kevContinues = (Test-CWKey $Completed 'CISAKEV') -and (Test-CWKey $Previous.Completed 'CISAKEV')
     if (-not $kevContinues) { $scopeChanged = $true }
@@ -1090,11 +1118,14 @@ function Invoke-CWJudge {
     # 一覧の版が変わった回と、RDS で直った版を初めて読めた回は、新しく当たったものがあるときだけ、監視の開始として知らせる（5.5）。
     $onlyUpdates = -not $starts -and ($changedUpdates.Count -gt 0 -or $rdsFirst)
     if ($onlyUpdates) { $starts = $true }
-    # 更新済みで除いたものを数えるための、除かない範囲。
-    $scopeWhole = [ordered]@{ Targets = [object[]]@(foreach ($target in $scopeNew.Targets) { $copy = [ordered]@{}; foreach ($name in $target.Keys) { $copy[$name] = $target[$name] }; $copy['Updates'] = @(); $copy }); Kev = $scopeNew.Kev; Urgent = $scopeNew.Urgent }
+    # 更新済みで除いたものを数えるための、除かない範囲。kernel の部品でも、除かない。
+    $scopeWhole = [ordered]@{ Targets = [object[]]@(foreach ($target in $scopeNew.Targets) { $copy = [ordered]@{}; foreach ($name in $target.Keys) { $copy[$name] = $target[$name] }; $copy['Updates'] = @(); $copy['Kernels'] = @(); $copy }); Kev = $scopeNew.Kev; Urgent = $scopeNew.Urgent }
     # コンテナーか Flatpak を使っていないので除いたものを数えるための、その分を除かない範囲。
     $scopeOpen = [ordered]@{ Targets = [object[]]@(foreach ($target in $scopeNew.Targets) { $copy = [ordered]@{}; foreach ($name in $target.Keys) { $copy[$name] = $target[$name] }; if ($target.Installed.Count -gt 0) { $copy['Installed'] = @(New-CWInstalledIndex -Names ([string[]](Get-CWItems $Lists[[string]$target.Name]['Names']))) }; $copy }); Kev = $scopeNew.Kev; Urgent = $scopeNew.Urgent }
+    # kernel の部品で除いたものを数えるための、その分を除かない範囲。
+    $scopeParts = [ordered]@{ Targets = [object[]]@(foreach ($target in $scopeNew.Targets) { if ($target.Kernels.Count -eq 0) { continue }; $copy = [ordered]@{}; foreach ($name in $target.Keys) { $copy[$name] = $target[$name] }; $copy['Kernels'] = @(); $copy }); Kev = $scopeNew.Kev; Urgent = $scopeNew.Urgent }
     $unusedKeys = [Collections.Generic.List[string]]::new()
+    $idleKeys = [Collections.Generic.List[string]]::new()
     $updatedKeys = [Collections.Generic.List[string]]::new()
     $otherKeys = [Collections.Generic.List[string]]::new()
     # そのうち、この回に範囲が広がって、新しく載るもの（監視の開始の知らせに、件数を書く。5.5）。
@@ -1105,7 +1136,7 @@ function Invoke-CWJudge {
     if ($null -ne $Previous.Settings -and (Get-CWSettingsText $Previous.Settings) -cne (Get-CWSettingsText $Settings)) { $scopeWas = Get-CWScope $Previous.Settings $Previous.Lists $Previous.Software }
     if ($null -ne $Previous.Settings -and (Get-CWListText $Previous.Lists) -cne (Get-CWListText $Lists)) { $scopeWas = Get-CWScope $Previous.Settings $Previous.Lists $Previous.Software }
 
-    $merge = Merge-CWObservations -Records $Previous.Records -Inputs $Inputs -Score ([Math]::Min($script:CWImportantScore, $scopeNew.Urgent)) -NvdScores $NvdScores -NvdId ([string]$Completed['NVDScore'])
+    $merge = Merge-CWObservations -Records $Previous.Records -Inputs $Inputs -Score ([Math]::Min($script:CWImportantScore, $scopeNew.Urgent)) -NvdScores $NvdScores -NvdFiles $NvdFiles -NvdId ([string]$Completed['NVDScore'])
     $current = $merge.Records
     $nothing = Get-CWRecordJudgment -Sources ([ordered]@{}) -Scope $scopeOld
     $records = [ordered]@{}
@@ -1139,9 +1170,11 @@ function Invoke-CWJudge {
         else {
             $some = $false
             $open = $false
-            foreach ($name in $now.Products.Keys) { if ($now.Products[$name].Updated -gt 0) { $some = $true }; if ($now.Products[$name].Unused) { $open = $true } }
+            $idle = $false
+            foreach ($name in $now.Products.Keys) { if ($now.Products[$name].Updated -gt 0) { $some = $true }; if ($now.Products[$name].Unused) { $open = $true }; if ($now.Products[$name].Idle) { $idle = $true } }
             if ($open -and (Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeOpen -Key $key -Rds $Rds).Problem) { $unusedKeys.Add($key) }
-            if ($some -and (Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeWhole -Key $key -Rds $Rds).Problem) { $updatedKeys.Add($key) }
+            if ($idle -and (Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeParts -Key $key -Rds $Rds).Problem) { $idleKeys.Add($key) }
+            elseif ($some -and (Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeWhole -Key $key -Rds $Rds).Problem) { $updatedKeys.Add($key) }
         }
         if (-not ($known -or $now.Problem -or $now.High -or $now.Others.Count -gt 0 -or ($now.KevAdded -and (Test-CWKey $record['Sources'] 'NVD')))) { continue }
         foreach ($item in $now.Unknown) { $warnings.Add([ordered]@{ Key = $key; Source = $item.Source; Product = $item.Product; Row = $item.Row; Status = $item.Status }) }
@@ -1154,7 +1187,16 @@ function Invoke-CWJudge {
             # 比べるのは、前から監視している範囲で見た、前回と今回（5.3）。
             if ($scopeChanged) { $nowOld = Get-CWRecordJudgment -Sources $record['Sources'] -Scope $scopeOld -Key $key -Rds $rdsScope }
             if (-not $now.Problem -and $now.Others.Count -gt 0 -and $nowOld.Others.Count -eq 0) { $startedOthers++ }
-            if ($known) { $before = Get-CWRecordJudgment -Sources $Previous.Records[$key]['Sources'] -Scope $scopeOld -Key $key -Rds $rdsBefore }
+            if ($known) {
+                $sourcesWas = $Previous.Records[$key]['Sources']
+                # NVD のスコアを初めて取れた回は、直したファイルの名前も、初めて分かる。動くことの無い部品と分かったものは、範囲の変化で、
+                # 出来事ではない。前の判定も、その名前で見る（5.5、7.4）。
+                if ($startedSources -ccontains 'NVDScore' -and (Test-CWKey $record['Sources'] 'NVDScore')) {
+                    $sourcesWas = [ordered]@{}
+                    foreach ($name in $record['Sources'].Keys) { if ($name -ceq 'NVDScore') { $sourcesWas[$name] = $record['Sources'][$name] } elseif (Test-CWKey $Previous.Records[$key]['Sources'] $name) { $sourcesWas[$name] = $Previous.Records[$key]['Sources'][$name] } }
+                }
+                $before = Get-CWRecordJudgment -Sources $sourcesWas -Scope $scopeOld -Key $key -Rds $rdsBefore
+            }
             # 新しく出た修正版。範囲が広がって見えた分は、数えない（5.3、7.1）。
             $fresh = $freshNow
             if ($scopeChanged) { $fresh = Get-CWNewFixes -Judgment $nowOld -Fixed $record['Fixed'] }
@@ -1326,6 +1368,6 @@ function Invoke-CWJudge {
     $sortedEvents = Get-CWOrdered $events.ToArray()
     return [ordered]@{
         State = [ordered]@{ Records = $records; Completed = $coveredSources; Software = $coveredNames; Settings = $Settings; Lists = $Lists }
-        Touched = $touched.ToArray(); Events = $sortedEvents; Start = $start; Warnings = $warnings.ToArray(); Excluded = $excluded; Dropped = $dropped; Updated = $updatedKeys.ToArray(); Restart = [string[]]@($restartNames); Unused = $unusedKeys.ToArray(); Others = $otherKeys.ToArray()
+        Touched = $touched.ToArray(); Events = $sortedEvents; Start = $start; Warnings = $warnings.ToArray(); Excluded = $excluded; Dropped = $dropped; Updated = $updatedKeys.ToArray(); Restart = [string[]]@($restartNames); Unused = $unusedKeys.ToArray(); Idle = $idleKeys.ToArray(); Others = $otherKeys.ToArray()
     }
 }

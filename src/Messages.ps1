@@ -382,8 +382,10 @@ function Format-CWReasonLine {
             $before = $Reason['Before']
             if ($before['KevAdded'] -and -not $Now['KevAdded']) { $parts.Add('CISA KEV の掲載が終わった') }
             $done = $false
-            foreach ($product in $Now['Products'].Keys) { if ([int]$Now['Products'][$product]['Updated'] -gt 0) { $done = $true } }
-            if ((Get-CWItems $Now['Related']).Count -eq 0 -and $done) { $parts.Add('直した版が、もう入っている（更新済み）') }
+            $idle = $false
+            foreach ($product in $Now['Products'].Keys) { if ([int]$Now['Products'][$product]['Updated'] -gt 0) { $done = $true }; if ($Now['Products'][$product]['Idle']) { $idle = $true } }
+            if ((Get-CWItems $Now['Related']).Count -eq 0 -and $idle) { $parts.Add('kernel の部品が、どのサーバーでも動くことが無いと分かった') }
+            elseif ((Get-CWItems $Now['Related']).Count -eq 0 -and $done) { $parts.Add('直した版が、もう入っている（更新済み）') }
             elseif ((Get-CWItems $Now['Related']).Count -eq 0) { $parts.Add('関係ありの監視製品が無くなった') }
             elseif ($before['Critical'] -and -not $Now['Critical']) { $parts.Add('重大の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
             elseif (-not $before['Critical'] -and -not $before['KevAdded']) { $parts.Add('重要の条件から外れた（' + (Format-CWValueChange -Before $before -After (Get-CWJudgedValues $Now)) + '）') }
@@ -803,13 +805,18 @@ function Format-CWLimitedNames {
 
 function Format-CWListLine {
     # サーバーの一覧で絞る製品の1行（5.5、5.7）。Lists は、設定に Servers を書いた製品ごとの
-    # @{ Product; Servers = 台数; Taken = いちばん古い一覧の時刻（使える一覧が無ければ $null） }。
+    # @{ Product; Servers = 台数; Taken = いちばん古い一覧の時刻（使える一覧が無ければ $null）; Unknown = kernel の部品を調べられなかった
+    # サーバーと理由; Strange = 部品の表に無い kernel の部品が動くサーバーと、部品の名前 }（7.4 の「kernel の部品」）。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Lists, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
     $parts = [Collections.Generic.List[string]]::new()
     foreach ($entry in $Lists) {
         $name = [string]$entry['Product']
         if (-not $entry['Taken']) { $parts.Add($name + ' は、使える一覧が無いので、すべてのパッケージが対象'); continue }
         $parts.Add($name + ' は ' + (ConvertTo-CWShownTime -Time $entry['Taken'] -Zone $Zone).ToString('yyyy-MM-dd', $script:CWShownInvariant) + ' の時点（' + [int]$entry['Servers'] + '台）。入っているパッケージだけが対象')
+        $unknown = Get-CWItems $entry['Unknown']
+        $strange = Get-CWItems $entry['Strange']
+        if ($unknown.Length -gt 0) { $parts.Add($name + ' の kernel は、部品を調べられていないので、すべてが対象（' + (Format-CWLimitedNames $unknown) + '）') }
+        elseif ($strange.Length -gt 0) { $parts.Add($name + ' の kernel で、部品の表に無い部品が動く（' + (Format-CWLimitedNames $strange) + '）。サーバーに無い部品も、対象に含めている。表を作り直す（docs\server-list.md の「kernel の部品」）') }
     }
     return ('サーバーの一覧: ' + ($parts.ToArray() -join '。'))
 }
@@ -920,7 +927,7 @@ function Get-CWStartScopeText {
         $kinds = [string[]]@(foreach ($kind in (Get-CWItems $entry['Kinds'])) { [string]$script:CWListOutside[[string]$kind] })
         if ($kinds.Length -gt 0) { $scopes.Add([string]$entry['Product'] + ' のサーバーに、' + ($kinds -join 'と') + 'があるか、無いと確かめられなくなった') }
     }
-    foreach ($name in (Get-CWItems $Start['Updates'])) { $scopes.Add($name + ' のサーバーの一覧が変わった（更新済みと確かめられなくなったものを知らせる）') }
+    foreach ($name in (Get-CWItems $Start['Updates'])) { $scopes.Add($name + ' のサーバーの一覧が変わった（更新済みか、動くことの無い kernel の部品だけだと、確かめられなくなったものを知らせる）') }
     if ($Start['Rds']) { $scopes.Add('RDS で直った版を、初めて読めた（Oracle が勧告に書かない系列で、関係ありと分かったものと、影響するかを確かめられないものを知らせる）') }
     if ($scopes.Count -eq 0) { return '' }
     return ($scopes.ToArray() -join '。') + '。'
@@ -1089,7 +1096,7 @@ function New-CWReportMessages {
     # StandingImportant: 今も条件に当たる重要なものの数; UrgentScore: すぐに知らせるスコアの下限;
     # Counts: @{ Products; Software }（監視製品の数）; Narrow: 通知の範囲を「重大だけ」にしている製品;
     # Pending、NoPlan: 知らせた重大と KEV のうち、更新では直せないもののキー（修正待ちと、直す予定なし）;
-    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated: 更新済みなので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）; Unused: 使っていないコンテナーか Flatpak の分の数（同じ）;
+    # Lists: サーバーの一覧で絞る製品（Format-CWListLine の形。無ければ、この項目も無い）; Updated、Unused、Idle: 更新済み、使っていないコンテナーか Flatpak、動くことの無い kernel の部品なので知らせていないものの数（Lists と一緒にある）; Restart: 再起動が要るパッケージ（同じ）;
     # Streams: 前の報告から後に、サポートがもうすぐ終わる（Soon）か、終わった（Ended）ことになった RHEL 8 の部品（@{ Name; End; Phase }。同じ）;
     # Others: 前の報告から後に増えた、ほかの開発元の製品（7.1）。@{ Number = 件数; Groups = @{ Name = ソフトの名前; Number; Products = 製品名 } の一覧 };
     # Problems: 続いている @{ Type; Subject; Since }; OldestUnsent: @{ Id; RunId } か $null;
@@ -1175,6 +1182,7 @@ function New-CWReportMessages {
         $body.Add((Format-CWListLine -Lists $lists -Zone $Zone))
         $body.Add('更新済みなので知らせていないもの: ' + [int]$Report['Updated'] + '件（どのサーバーでも、修正版が入っていて、その後に再起動している）')
         if ([int]$Report['Unused'] -gt 0) { $body.Add('コンテナーか Flatpak の分で、どのサーバーでも使っていないので知らせていないもの: ' + [int]$Report['Unused'] + '件') }
+        if ([int]$Report['Idle'] -gt 0) { $body.Add('kernel の部品が、どのサーバーでも動くことが無いので知らせていないもの: ' + [int]$Report['Idle'] + '件（機器をつなぐか、新しい機能を使い始めたら、サーバーの一覧を取り直す）') }
         $restart = Get-CWItems $Report['Restart']
         if ($restart.Length -gt 0) { $body.Add('再起動が要るもの: ' + (Format-CWShownPackages $restart) + '。更新は入っているが、その後に再起動していないので、古いものが動いているおそれがある。再起動してから、サーバーの一覧を取り直す') }
         foreach ($phase in @('Ended', 'Soon')) {

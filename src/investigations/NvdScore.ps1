@@ -1,4 +1,4 @@
-﻿# NVD のスコアの調査（docs/design.md 7.1 の「NVD のスコア」）: 基本の製品のスコアに加える、NVD に載っている値を取る。
+﻿# NVD のスコアの調査（docs/design.md 7.1 の「NVD のスコア」）: 基本の製品のスコアに加える、NVD に載っている値と、kernel の CVE の、直したファイルの名前を取る。
 # 初めの回は、NVD のすべての CVE を取って（Nvd.ps1 の Read-CWNvdAll）、その値を、1つの記録に書く（Whole）。同じ収集の NVD の調査が、
 # すべてを取っていれば、初めの回でなくても、それを使う。
 # 2回目からは、前の続きの位置から後に変更された CVE の値だけを書く。判定は、初めの回の記録に、その後の記録を重ねる。
@@ -50,8 +50,17 @@ function Invoke-CWNvdScoreInvestigation {
             $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $read.Total) + ' 件'
         }
         # すべてを書く記録では、スコアの無い CVE は書かない。変更分の記録では、無くなったことが分かるように、番号だけを書く。
+        # kernel の CVE の、直したファイルの名前は、別に書く。
         $lines = [Collections.Generic.List[string]]::new()
-        foreach ($entry in $table.GetEnumerator()) { if ($entry.Value) { $lines.Add($entry.Key + ' ' + $entry.Value) } elseif (-not $whole) { $lines.Add($entry.Key) } }
+        $named = [Collections.Generic.List[string]]::new()
+        foreach ($entry in $table.GetEnumerator()) {
+            $value = $entry.Value
+            $place = $value.IndexOf("`t")
+            if ($place -ge 0) { $named.Add($entry.Key + ' ' + $value.Substring($place + 1)); $value = $value.Substring(0, $place) }
+            if ($value) { $lines.Add($entry.Key + ' ' + $value) } elseif (-not $whole) { $lines.Add($entry.Key) }
+        }
+        # 書き方が変わって、1つも読めなくなったことに気づけるように。黙って続けると、kernel の部品で除いていたものが、すべて届く（7.1）。
+        if ($whole -and $named.Count -eq 0) { throw 'NVD の応答に、kernel の CVE の、直したファイルの名前が、1つもありません。NVD の書き方が変わったおそれがあります。' }
         $record['Result'] = 'Complete'
         $record['Start'] = Format-CWTimeText $start
         $record['End'] = Format-CWTimeText $end
@@ -62,6 +71,7 @@ function Invoke-CWNvdScoreInvestigation {
         $record['Base'] = $base
         $record['Count'] = $lines.Count
         $record['Table'] = $lines.ToArray() -join "`n"
+        $record['Files'] = $named.ToArray() -join "`n"
         $line = '最後まで読めた。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録'
     }
     catch {
