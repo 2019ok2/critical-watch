@@ -479,7 +479,8 @@ Copy-TestVex $data
 Read-TestNvd $data
 $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $script:testReceive -Echo
 Assert-CWEqual 0 $result.ExitCode '実際の取得元からの収集が、成功した。'
-Assert-CWTrue ($wsl.WaitForExit(600000)) '公開コンテナーでの一覧の取得が、10分で終わる。'
+# GitHub の Windows では、これだけを動かして7分19秒かかった（2027-01-02）。ここでは、収集と同時に動くので、もっとかかる。
+Assert-CWTrue ($wsl.WaitForExit(1800000)) '公開コンテナーでの一覧の取得が、30分で終わる。'
 Assert-CWEqual 0 $wsl.ExitCode ('公開コンテナーで、命令が動いた。ログ: ' + $wslLog)
 Write-Output ('確かめた: 公開コンテナーで、サーバーに貼り付ける命令を、そのまま動かした。' + (Read-CWText -Path $wslLog).Trim().Split("`n")[-1])
 
