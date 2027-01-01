@@ -55,12 +55,18 @@
       "Bash(git push *--force*)",
       "Bash(git push -f*)",
       "Bash(git push * -f*)",
+      "Bash(gh pr merge*--merge*)",
+      "Bash(gh pr merge* -m*)",
+      "Bash(gh api*/merge*)",
       "PowerShell(git push* main*)",
       "PowerShell(git push*:main*)",
       "PowerShell(git push*/main*)",
       "PowerShell(git push *--force*)",
       "PowerShell(git push -f*)",
-      "PowerShell(git push * -f*)"
+      "PowerShell(git push * -f*)",
+      "PowerShell(gh pr merge*--merge*)",
+      "PowerShell(gh pr merge* -m*)",
+      "PowerShell(gh api*/merge*)"
     ]
   }
 }
