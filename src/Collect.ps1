@@ -912,7 +912,7 @@ function Invoke-CWCollection {
                 $used = Read-CWUsedNvd -DataDirectory $DataDirectory -Until ([string]$previousInputs['NVD']) -Keys $added.ToArray()
                 if ($used.Length -gt 0) { $inputs['NVD'] = [object[]]@(foreach ($read in $used) { $read }; if ($inputs.Contains('NVD')) { foreach ($read in $inputs['NVD']) { $read } }) }
             }
-            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Software $software -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores -NvdFiles $nvdFiles
+            $judged = Invoke-CWJudge -Previous $state -Inputs $inputs -Settings $settings -Completed $completed -Software $software -RunId $judgementId -Rds $rds -Lists $listRead.Lists -NvdScores $nvdScores -NvdFiles $nvdFiles -Zone $Zone
             $updated = $judged.Updated
             $restart = $judged.Restart
             $unused = $judged.Unused

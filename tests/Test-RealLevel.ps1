@@ -12,7 +12,7 @@
 # 応答、今の応答の順に収集し、その間に実際に起きた変化を使う。
 #   (5) 問題になったもの、問題でなくなったもの、重要から重大に上がったものが、テストが自分で決めた
 #       ものと同じ。重大の出来事は、すぐに1件に1通。重要の出来事は、すぐには届かず、次の定期報告に1回だけ載る。
-#       出来事の行には、理由の言葉がある。次の日の前に MySQL の範囲を狭めて外れたものは、定期報告に載らない。
+#       出来事の行には、理由の言葉がある。「新規」と「既公開・今回初検知」は、公開日から10日目までかで分かれている。次の日の前に MySQL の範囲を狭めて外れたものは、定期報告に載らない。
 # どちらも、テストは、5.1 の決まりを、判定のコードを使わずに書いたもの（tests\RealCount.ps1）で数える。RHEL 8 は Red Hat の
 # ファイルの、Amazon Linux 2023 は ALAS の、KEV は CISA の応答そのものから数える。応答は、実際の通信の
 # 部品で受け取って控えるだけで、変えない。MySQL は、調査の記録から数える（Oracle の応答の読み取りは、
@@ -144,6 +144,7 @@ if ($Part -cne 'Change') {
     $read = Read-TestRecords (Read-TestSite $data 'RedHat')
     $rhel = $products['RHEL 8']
     Assert-TestSame @($rhel.Keys) @($read.Keys) '(1) RHEL 8 に関係ありの CVE が、テストの数えたものと同じ。'
+    Assert-CWEqual '' (@($read.Keys | Where-Object { -not $rhel[$_].Published -or $read[$_].Published -cne $rhel[$_].Published }) -join '、') '(1) 公開日が、Red Hat のファイルの PublicDate と同じ。'
     foreach ($key in $read.Keys) { if ($read[$key].Level -cne $rhel[$key].Level -or $read[$key].Fix -cne $rhel[$key].Fix) { throw ('失敗: (1) 重さか、修正版の有無が違う: ' + $key + ' は、収集の記録では ' + $read[$key].Level + '・' + $read[$key].Fix + '、テストでは ' + $rhel[$key].Level + '・' + $rhel[$key].Fix) } }
 
     Assert-TestStart $record $narrow @($narrow.Keys) '初めての収集で ' '(1)'
@@ -236,6 +237,26 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     Assert-CWTrue ($null -eq $record['Start']) '(5) 範囲は同じなので、監視の開始は知らせない。'
     Assert-TestSame $became @($events | Where-Object { $_['Kind'] -ceq 'Became' } | ForEach-Object { [string]$_['Key'] }) '(5) 知らせるものになったもの。'
     Assert-TestSame $ended @($events | Where-Object { $_['Kind'] -ceq 'Ended' } | ForEach-Object { [string]$_['Key'] }) '(5) 問題でなくなったもの。'
+    # 初めて知らせるものの、「新規」と「既公開・今回初検知」の分け方。公開日は、その CVE か勧告に関係ありの製品の取得元のもの。
+    # 収集の日は、判定の実行ID から読む。テストの途中で日付が変わっても、ずれないように。
+    $dated = [ordered]@{ 'RHEL 8' = (Read-TestSite $data 'RedHat'); 'Amazon Linux 2023' = (Read-TestSite $data 'AmazonLinux2023'); 'VEX' = (Read-TestSite $data 'AmazonLinuxVEX'); 'MySQL' = (Read-TestSite $data 'OracleMySQL') }
+    $since = (ConvertFrom-CWTimeId $result.JudgementId).LocalDateTime.Date.AddDays(-10)
+    $ages = @{ New = 0; FirstSeen = 0 }
+    foreach ($event in $events) {
+        foreach ($reason in $event['Reasons']) {
+            $name = [string]$reason['Name']
+            if (-not $ages.ContainsKey($name)) { continue }
+            $key = [string]$event['Key']
+            $published = [string]$reason['Published']
+            $dates = @(foreach ($site in $dated.Values) { if (Test-CWKey $site['Records'] $key) { [string]$site['Records'][$key]['Published'] } })
+            Assert-CWTrue ($dates -ccontains $published) ('(5) 知らせに書く公開日が、取得元の公開日: ' + $key)
+            Assert-CWEqual (Get-TestAgeLabel $published $since) $name ('(5) 新規か、既公開か: ' + $key + '（公開日 ' + $published + '）')
+            $ages[$name]++
+        }
+    }
+    $newCount = $ages['New']
+    $oldCount = $ages['FirstSeen']
+    Assert-CWTrue ($newCount -gt 0 -and $oldCount -gt 0) '(5) 新規と、既公開・今回初検知の、どちらもある（確かめが、意味を持つ）。'
     $lifted = @($events | Where-Object { $_['Kind'] -ceq 'Changed' -and @($_['Reasons'] | ForEach-Object { [string]$_['Name'] }) -ccontains 'Critical' } | ForEach-Object { [string]$_['Key'] })
     Assert-TestSame $raised $lifted '(5) 重要（か KEV だけ）から、重大に上がったもの。'
     # 重要だけの記録で、「対象に加わった」と知らせる製品は、前はその製品の条件に当たらず、今は当たる製品と同じ。
@@ -300,7 +321,7 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     Assert-CWTrue ($events.Count -gt $heavy) '(5) 重要の出来事が、実際に起きていた（確かめが、意味を持つ）。'
     foreach ($id in $texts.Keys) { Assert-CWTrue ([Text.Encoding]::UTF8.GetByteCount($texts[$id]) -le $script:limit) ('(5) メッセージの大きさが、上限までに収まる: ' + $id) }
     $changed = $events.Count - $became.Count - $ended.Count
-    Write-Output ('確かめた: (5) 出来事 ' + $events.Count + ' 件（重大 ' + $heavy + ' 件、重要 ' + ($events.Count - $heavy) + ' 件）。知らせるものになった ' + $became.Count + ' 件、問題でなくなった ' + $ended.Count + ' 件、中身が変わった ' + $changed + ' 件（うち、重大に上がった ' + $raised.Count + ' 件）。定期報告の、理由を確かめた行 ' + $latest.Count + ' 行、範囲を狭めて載らなくなったもの ' + $dropped.Count + ' 件。定期報告に載る重要なもの ' + $waits.Count + ' 件（初めての収集の分を含む）')
+    Write-Output ('確かめた: (5) 出来事 ' + $events.Count + ' 件（重大 ' + $heavy + ' 件、重要 ' + ($events.Count - $heavy) + ' 件）。知らせるものになった ' + $became.Count + ' 件、問題でなくなった ' + $ended.Count + ' 件、中身が変わった ' + $changed + ' 件（うち、重大に上がった ' + $raised.Count + ' 件）。新規 ' + $newCount + ' 件、既公開・今回初検知 ' + $oldCount + ' 件。定期報告の、理由を確かめた行 ' + $latest.Count + ' 行、範囲を狭めて載らなくなったもの ' + $dropped.Count + ' 件。定期報告に載る重要なもの ' + $waits.Count + ' 件（初めての収集の分を含む）')
 }
 elseif ($Part -ceq 'All') { Write-Output '省いた: (5) 出来事（前の応答を -OldRedHat と -OldAlas で渡すと確かめる）' }
 Write-Output ('合格 Test-RealLevel（確かめた部分は ' + $Part + ' で、使った版は ' + $PSVersionTable.PSVersion + '）')
