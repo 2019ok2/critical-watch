@@ -11,8 +11,8 @@
 
 $script:CWHttpUserAgent = 'CriticalWatch'
 $script:CWHttpClient = $null
-# Invoke-CWHttpGetMany が、1つの取得元に、同時につなぐ数。
-$script:CWHttpParallel = 8
+# Invoke-CWHttpGetMany が、1つの取得元に、同時につなぐ数（docs/design.md 7.1、15章の実験 BK）。
+$script:CWHttpParallel = 16
 
 Add-Type -AssemblyName System.Net.Http
 # Windows PowerShell 5.1 は、構成によっては TLS 1.2 を使わない。使うものに加える。
