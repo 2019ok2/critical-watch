@@ -1,0 +1,145 @@
+# 実際のデータでのテストを、GitHub の Windows で動かす。人のパソコンを使わず、並べて確かめるため。
+# プルリクエストを「レビューできる」にしたら、変えたファイルに合うものを選んで動かす（選び方は .github/select_tests.py）。下書きの間は動かさない。
+# main に入れるプルリクエストでは、すべてを動かす。rebuild に入れた後は、ほかのテストが使う記録の控えだけを作る（取得元から取り直す回数を減らすため）。
+name: 実際のデータでのテスト
+
+on:
+  push:
+    branches: [claude/modern-dev-probe]
+
+permissions:
+  contents: read
+
+# 同じプルリクエストに続けてプッシュしたら、古いほうを止める。
+concurrency:
+  group: real-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: テストを選ぶ
+    if: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      scores: ${{ steps.select.outputs.scores }}
+      vex: ${{ steps.select.outputs.vex }}
+      lists: ${{ steps.select.outputs.lists }}
+      tests: ${{ steps.select.outputs.tests }}
+      nvd: ${{ steps.select.outputs.nvd }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
+      - name: 変えたファイルから選ぶ
+        id: select
+        run: |
+          python3 .github/select_tests.py --base HEAD^1 >> "$GITHUB_STEP_SUMMARY"
+          cat >> "$GITHUB_OUTPUT" <<'END'
+          scores=
+          vex=vex-probe-2
+          lists=
+          tests=[{"name": "CISA KEV", "run": "tests/Test-RealCisaKev.ps1 -Online", "old": true}, {"name": "RHEL 8 の部品の期限: 表", "run": "tests/Test-RealStreams.ps1 -Online -Part Table", "old": false}]
+          nvd=[{"name": "順番1", "run": "tests/Test-RealStreams.ps1 -Online -Part Table", "old": false}, {"name": "順番2", "run": "tests/Test-RealStreams.ps1 -Online -Part Table", "old": false}, {"name": "順番3", "run": "tests/Test-RealStreams.ps1 -Online -Part Table", "old": false}]
+          old=true
+          END
+      - name: 取得元が前に返した応答の控え
+        id: old
+        if: steps.select.outputs.old == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/old
+          key: old-${{ hashFiles('.github/workflows/real.yml') }}
+      # 前の応答からの変化を、実際のデータで確かめるため。取得元は前の応答を残していないので、Internet Archive から取る。数字は、控えられた時刻。
+      - name: 取得元が前に返した応答を取る
+        if: steps.select.outputs.old == 'true' && steps.old.outputs.cache-hit != 'true'
+        run: |
+          mkdir "$RUNNER_TEMP/old"
+          cd "$RUNNER_TEMP/old"
+          get() { curl -fsS --retry 5 --retry-all-errors --retry-delay 20 -A CriticalWatch -o "$1" "https://web.archive.org/web/$2id_/$3"; sleep 5; }
+          get cvemap.xml 20251210143411 https://security.access.redhat.com/data/metrics/cvemap.xml
+          get alas.rss 20261128141351 https://alas.aws.amazon.com/AL2023/alas.rss
+          get rds.md 20260825163225 https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md
+          get kev.json 20261202095309 https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+          gzip cvemap.xml
+          ls -l
+      - if: steps.select.outputs.old == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: old
+          path: ${{ runner.temp }}/old
+          overwrite: true
+          retention-days: 1
+
+  scores:
+    name: NVD のスコア
+    needs: plan
+    if: needs.plan.outputs.scores != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    concurrency: { group: nvd-probe, queue: max }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealNvdScore.ps1 -Online, makes: scores, folder: '*-real-nvd-score-*\data\sites\NVDScore', keep: '${{ needs.plan.outputs.scores }}' }
+
+  vex:
+    name: Amazon Linux の、CVE ごとの文書
+    needs: plan
+    if: needs.plan.outputs.vex != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*\data\sites\AmazonLinuxVEX', keep: '${{ needs.plan.outputs.vex }}' }
+
+  lists:
+    name: サーバーの一覧を取る命令
+    needs: [plan, scores, vex]
+    if: needs.plan.outputs.lists != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealInstalledList.ps1 -Online, makes: lists, folder: '*-real-installed-*\wsl', keep: '${{ needs.plan.outputs.lists }}' }
+
+  test:
+    name: ${{ matrix.name }}
+    needs: [plan, scores, vex, lists]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }
+
+  # NVD の API をくり返し使うテスト。同時に2つ動かさない（取得元への負荷を守る決まり）。
+  nvd:
+    name: ${{ matrix.name }}
+    needs: [plan, scores, vex, lists]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    concurrency: { group: nvd-probe, queue: max }
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.nvd) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }

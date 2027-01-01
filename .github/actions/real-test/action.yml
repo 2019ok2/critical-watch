@@ -1,0 +1,83 @@
+# 実際のデータでのテストを1つ動かす。.github/workflows/real.yml が使う。
+name: 実際のデータでのテスト
+description: 実際のデータでのテストを1つ、Windows PowerShell 5.1 で動かす
+inputs:
+  run:
+    description: テストのファイルと引数。$OLD は、取得元が前に返した応答を置いたフォルダー
+    required: true
+  old:
+    description: 取得元が前に返した応答を使うなら true
+  makes:
+    description: ほかのテストが使う記録を作るテストなら、その名前（scores、vex、lists）
+  folder:
+    description: その記録ができる場所（テストの記録の場所からの相対パス）
+  keep:
+    description: 控えの名前。控えがあれば、テストを動かさない。new なら、控えを使わずに動かす
+    default: new
+runs:
+  using: composite
+  steps:
+    - name: 前に作った記録の控え
+      id: kept
+      if: inputs.keep != 'new'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}\cw\CriticalWatchTests\${{ inputs.folder }}
+        key: ${{ inputs.keep }}
+    - name: ほかのテストが作った記録
+      if: steps.kept.outputs.cache-hit != 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: records-*
+        merge-multiple: true
+        path: ${{ runner.temp }}\cw\CriticalWatchTests
+    - name: 取得元が前に返した応答
+      if: inputs.old == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: old
+        path: ${{ runner.temp }}\old
+    - name: サーバーの代わりに使う Linux（WSL）
+      if: inputs.makes == 'lists' && steps.kept.outputs.cache-hit != 'true'
+      shell: cmd
+      run: wsl --install -d Ubuntu-24.04 --no-launch
+    # 時刻の地域は、人のパソコンと同じにする。テストの記録は、1つの場所（TEMP）にまとめる。
+    - name: テスト
+      if: steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        OLD: ${{ runner.temp }}\old
+        TEMP: ${{ runner.temp }}\cw
+        TMP: ${{ runner.temp }}\cw
+      run: |
+        tzutil.exe //s "Tokyo Standard Time"
+        mkdir -p "$TEMP"
+        powershell.exe -NoProfile -File ${{ inputs.run }} 2>&1 | tee "$RUNNER_TEMP/test.log"
+    - name: まとめ
+      if: always() && steps.kept.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        {
+          echo '```'
+          grep -E '^(確かめ|合格|失敗|省)' "$RUNNER_TEMP/test.log" || tail -n 30 "$RUNNER_TEMP/test.log"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+    - name: 作った記録を、ほかのテストに渡す
+      if: inputs.makes != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: records-${{ inputs.makes }}
+        path: ${{ runner.temp }}\cw\CriticalWatchTests\${{ inputs.folder }}
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 1
+    - name: 失敗したときの記録
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: failed-${{ github.job }}-${{ strategy.job-index }}
+        path: |
+          ${{ runner.temp }}\test.log
+          ${{ runner.temp }}\cw\CriticalWatchTests
+        overwrite: true
+        retention-days: 3
