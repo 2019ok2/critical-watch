@@ -34,18 +34,3 @@ jobs:
       - name: オフラインの全テスト
         shell: cmd
         run: powershell.exe -NoProfile -File Test-CriticalWatch.ps1
-
-  probe:
-    name: 取得元につながるか
-    runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: 時刻の地域を日本にする
-        shell: cmd
-        run: tzutil /s "Tokyo Standard Time"
-      - name: CISA KEV の実際のデータでのテスト
-        shell: cmd
-        run: powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online

@@ -1,0 +1,95 @@
+# 試し: 実際の取得元でのテストが、GitHub の Windows で動くか（NVD は、ほかのテストと重ねないので、ここでは動かさない）。
+name: 実際のデータでのテスト
+
+on:
+  push:
+    branches: [claude/modern-dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Amazon Linux の勧告, run: 'tests\Test-RealAlas.ps1 -Online' }
+          - { name: Amazon Linux の文書, run: 'tests\Test-RealAlasVex.ps1 -Online', save: vex }
+          - { name: MySQL の勧告, run: 'tests\Test-RealOracle.ps1 -Online' }
+          - { name: RHEL 8 の部品の期限, run: 'tests\Test-RealStreams.ps1 -Online -Part Table' }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 人のパソコンと同じ時刻の地域にする。テストの記録は、1つの場所にまとめる。
+      - name: 支度
+        shell: cmd
+        run: |
+          tzutil /s "Tokyo Standard Time"
+          mkdir "%RUNNER_TEMP%\cw"
+          echo TEMP=%RUNNER_TEMP%\cw>>"%GITHUB_ENV%"
+          echo TMP=%RUNNER_TEMP%\cw>>"%GITHUB_ENV%"
+      - name: テスト
+        shell: cmd
+        run: powershell.exe -NoProfile -File ${{ matrix.run }}
+      - name: 記録の大きさ
+        if: always()
+        shell: bash
+        run: du -sh "$RUNNER_TEMP"/cw/CriticalWatchTests/* ; find "$RUNNER_TEMP"/cw/CriticalWatchTests -type f -size +1M -printf '%s %p\n' | sort -rn | head -20
+      - name: 文書の記録を残す
+        if: matrix.save == 'vex'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ${{ runner.temp }}\cw\CriticalWatchTests\*-real-alas-vex-*\data\sites\AmazonLinuxVEX
+          key: vex-probe-1
+
+  wsl:
+    name: WSL が動くか
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: WSL の版
+        shell: cmd
+        run: |
+          set WSL_UTF8=1
+          wsl --version
+          wsl --status
+          wsl --list --verbose
+          wsl --list --online
+        continue-on-error: true
+      - name: Ubuntu を入れる
+        shell: cmd
+        run: |
+          set WSL_UTF8=1
+          wsl --install -d Ubuntu-24.04 --no-launch
+          wsl --list --verbose
+        continue-on-error: true
+      - name: root で動くか
+        shell: cmd
+        run: |
+          set WSL_UTF8=1
+          wsl -d Ubuntu-24.04 -u root -- bash -c "id; uname -a; which curl python3 unshare tar; df -h / /mnt/c /mnt/d; free -m; unshare --mount --pid --fork bash -c 'mount -t proc proc /proc && ls /proc | head -3'; curl -sS -o /dev/null -w '%%{http_code}\n' https://registry.access.redhat.com/v2/ubi8/ubi/manifests/latest"
+        continue-on-error: true
+
+  archive:
+    name: 前の応答の控えがあるか
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Internet Archive の控え
+        shell: bash
+        run: |
+          for url in alas.aws.amazon.com/AL2023/alas.rss security.access.redhat.com/data/metrics/cvemap.xml docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json; do
+            echo "== $url"
+            curl -sS -m 120 -A CriticalWatch "https://web.archive.org/cdx/search/cdx?url=$url&from=2025&filter=statuscode:200&collapse=timestamp:6&fl=timestamp,original,mimetype,length,digest" | tail -24 || true
+          done
+          echo "== NVD のファイルの情報（1回だけ）"
+          curl -sS -m 60 -A CriticalWatch -w '\n%{http_code}\n' https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2002.meta || true
