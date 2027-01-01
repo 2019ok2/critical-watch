@@ -275,7 +275,10 @@ if ($more -gt 0) {
     Assert-CWEqual 'Failed' $outcome '(3) 総件数が途中で増えた回は、「取得できず」で終わる。'
     Assert-CWTrue ($failure.Contains('増えました')) ('(3) 失敗の理由が、総件数が増えたこと。実際: ' + $failure)
     Assert-CWTrue (-not (Test-CWKey $site 'Position')) '(3) 続きの位置を進めない。'
-    Write-Output ('合格 Test-RealNvd（PowerShell ' + $PSVersionTable.PSVersion + '）: 総件数が増えた回。「取得できず」で終わり、続きの位置を進めない。(4) と (5) は、確かめていない。理由: ' + $failure)
+    # 時計を進めていない回は、(4) から後を確かめるためのもの。確かめずに終わったので、合格とは書かない。
+    $word = '終わり'
+    if ($ClockAheadMinute -gt 0) { $word = '合格' }
+    Write-Output ($word + ' Test-RealNvd（PowerShell ' + $PSVersionTable.PSVersion + '）: 総件数が増えた回。「取得できず」で終わり、続きの位置を進めない。(4) と (5) は、確かめていない。理由: ' + $failure)
     return
 }
 Assert-CWEqual 'Complete' $outcome ('(3) NVD の調査が、最後まで読めた。失敗の理由: ' + $failure)

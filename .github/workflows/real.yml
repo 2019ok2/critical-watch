@@ -24,6 +24,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
+    # 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを動かす。
+    env:
+      OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
     # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。空でなければ、作って、その名前で控えておく。
     outputs:
       scores: ${{ steps.scores.outputs.cache-hit != 'true' && steps.select.outputs.scores || '' }}
@@ -37,25 +40,26 @@ jobs:
         with: { fetch-depth: 2, persist-credentials: false }
       # このプルリクエストで、1日のうちに合格したテストの目印。文書だけを直したときに、すべてを動かし直さないため。
       - name: 前に合格したテスト
+        if: env.OWN == 'true'
         env: { GH_TOKEN: '${{ github.token }}' }
-        run: gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=pass-&per_page=100" --jq '.actions_caches[] | select(now - (.created_at | sub("\\..*"; "Z") | fromdate) < 86400) | .key' > "$RUNNER_TEMP/passed"
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=pass-&sort=created_at&direction=desc&per_page=100" --jq '.actions_caches[] | select(now - (.created_at | sub("\\..*"; "Z") | fromdate) < 86400) | .key' > "$RUNNER_TEMP/passed"
       # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
       - name: 変えたファイルから選ぶ
         id: select
         run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
       - name: 記録の控え（NVD のスコア）
         id: scores
-        if: steps.select.outputs.scores != ''
+        if: env.OWN == 'true' && steps.select.outputs.scores != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: { path: 'records/*-real-nvd-score-*', key: '${{ steps.select.outputs.scores }}', enableCrossOsArchive: true }
       - name: 記録の控え（Amazon Linux の、CVE ごとの文書）
         id: vex
-        if: steps.select.outputs.vex != ''
+        if: env.OWN == 'true' && steps.select.outputs.vex != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: { path: 'records/*-real-alas-vex-*', key: '${{ steps.select.outputs.vex }}', enableCrossOsArchive: true }
       - name: 記録の控え（サーバーの一覧）
         id: lists
-        if: steps.select.outputs.lists != ''
+        if: env.OWN == 'true' && steps.select.outputs.lists != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: { path: 'records/*-real-installed-*', key: '${{ steps.select.outputs.lists }}', enableCrossOsArchive: true }
       - name: 控えておいた記録を、テストに渡す

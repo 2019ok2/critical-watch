@@ -22,6 +22,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import subprocess
 from datetime import datetime, timezone
 
@@ -67,7 +68,7 @@ def select(table, paths, before):
 
 
 def digest(table, test):
-    """このテストの結果を決めるファイル（先に要る記録を作るものも含む）の、中身の目印。同じなら、動かし直さなくてよい。"""
+    """このテストの結果を決めるファイル（先に要る記録を作るものも含む）の、名前と中身の目印。同じなら、動かし直さなくてよい。"""
     using = [test]
     for one in using:
         using += [other for other in table['tests'] if other.get('makes') in one.get('needs', []) and other not in using]
@@ -76,7 +77,7 @@ def digest(table, test):
     for path in git('ls-files').splitlines():
         if matched(path, patterns) or unknown(table, path):
             with open(os.path.join(ROOT, path), 'rb') as source:
-                mark.update(source.read())
+                mark.update(path.encode('utf-8') + b'\0' + source.read())
     return mark.hexdigest()[:16]
 
 
@@ -99,7 +100,7 @@ def main():
     parser.add_argument('--base', help='比べる相手。分かれた所からの違いを見る（コミットしていないものも含む）')
     parser.add_argument('--every', action='store_true', help='すべてのテスト')
     parser.add_argument('--records', action='store_true', help='ほかのテストが使う記録だけ')
-    parser.add_argument('--passed', metavar='FILE', help='前に合格したテストの目印（pass-…）を並べたファイル。同じ中身で合格したものは、選ばない')
+    parser.add_argument('--passed', metavar='FILE', help='前に合格したテストの目印（pass-<目印>-<実行の番号>-<何回目か>）を並べたファイル。同じ中身で合格したものは、選ばない')
     parser.add_argument('--check', nargs=2, metavar=('RUN', 'FOLDER'), help='動かしたテストの記録（FOLDER）を見て、表の sources に抜けが無いかを確かめる')
     options = parser.parse_args()
     with open(os.path.join(ROOT, TABLE), encoding='utf-8') as source:
@@ -117,10 +118,11 @@ def main():
     reasons = {i: ['すべて'] for i in range(len(tests))} if options.every else select(table, paths, before)
 
     # 前に、同じ中身で合格したテストは、動かさない。文書だけを直したときに、すべてを動かし直さないため。
-    passed = set()
-    if options.passed:
+    passed = {}
+    if options.passed and os.path.exists(options.passed):
         with open(options.passed, encoding='utf-8') as source:
-            passed = set(source.read().split())
+            for mark, run in re.findall(r'^(pass-[0-9a-f]+)-(\d+)-\d+$', source.read(), re.M):
+                passed[mark] = max(int(run), passed.get(mark, 0))
     marks = {i: 'pass-' + digest(table, tests[i]) for i in reasons if 'makes' not in tests[i]}
     skipped = [i for i in sorted(marks) if marks[i] in passed]
     for i in skipped:
@@ -149,9 +151,12 @@ def main():
         print('| テスト | 動かし方 | 理由 |\n|---|---|---|')
         for i in sorted(reasons):
             print('| %s | `%s` | %s |' % (tests[i]['name'], tests[i]['run'], '、'.join(reasons[i][:3]) + (' など' if len(reasons[i]) > 3 else '')))
-    for found, label in ((sorted(wanted - set(reasons)), 'ほかのテストが使う記録（控えがあれば、それを使う）'), (skipped, '1日のうちに、同じ中身で合格しているので、動かさない')):
-        if found:
-            print('\n' + label + ': ' + ''.join('「%s」' % tests[i]['name'] for i in found))
+    if wanted - set(reasons):
+        print('\nほかのテストが使う記録（控えがあれば、それを使う）: ' + ''.join('「%s」' % tests[i]['name'] for i in sorted(wanted - set(reasons))))
+    if skipped:
+        print('\n1日のうちに、同じ中身で合格しているので、動かさない。「確かめていない」の行は、合格した実行の「まとめ」で読む:\n')
+        for i in skipped:
+            print('- [%s](%s/%s/actions/runs/%d)' % (tests[i]['name'], os.environ.get('GITHUB_SERVER_URL', ''), os.environ.get('GITHUB_REPOSITORY', ''), passed[marks[i]]))
     for patterns, text in (('pc', '**パソコンで動かす: `tests\\Test-RealTeams.ps1 -Online`**（送り先が、パソコンに保存してあるため）'), ('untested', '**動かすテストが無い。実際の運用で確かめる**')):
         found = [path for path in paths if matched(path, table[patterns])]
         if found:
