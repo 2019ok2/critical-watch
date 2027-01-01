@@ -406,6 +406,7 @@ if ($Part -ceq 'Alas' -or ($Part -ceq 'All' -and $OldAlas)) {
             }
         }
     }
+    Assert-CWTrue ($wanted.Count + $folded.Count -gt 0) '(6) 通知の条件に当たる CVE に、後から出た修正版がある（確かめが、意味を持つ。無ければ、もっと前の RSS を渡す）。'
     Assert-TestSame $wanted.ToArray() (Get-TestFixes $record) '(6) CVE の出来事として届く修正版。'
     $shown = [Collections.Generic.List[string]]::new()
     foreach ($event in (Get-CWItems $record['Events'])) { if ($event.ContainsKey('Told')) { foreach ($cve in (Get-CWItems $event['Told'])) { $shown.Add([string]$event['Key'] + '|' + [string]$cve) } } }
