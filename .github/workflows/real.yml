@@ -4,10 +4,8 @@
 name: 実際のデータでのテスト
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [rebuild]
+    branches: [claude/modern-dev-probe]
 
 permissions:
   contents: read
@@ -20,7 +18,7 @@ concurrency:
 jobs:
   plan:
     name: テストを選ぶ
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+    if: true
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。new なら、作り直す。ほかは、作って、その名前で控えておく。
@@ -37,7 +35,15 @@ jobs:
       # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
       - name: 変えたファイルから選ぶ
         id: select
-        run: python3 .github/select_tests.py ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          cat > "$GITHUB_OUTPUT" <<'END'
+          scores=
+          vex=vex-probe-slow
+          lists=
+          tests=[{"name": "動かないはず", "run": "tests/Probe-Use.ps1", "old": false}]
+          nvd=[{"name": "これも動かないはず", "run": "tests/Probe-Use.ps1", "old": false}]
+          old=false
+          END
       - name: 記録の控え（NVD のスコア）
         id: scores
         if: steps.select.outputs.scores != '' && steps.select.outputs.scores != 'new'
@@ -90,7 +96,7 @@ jobs:
     if: needs.plan.outputs.scores != ''
     runs-on: windows-2025
     timeout-minutes: 90
-    concurrency: { group: nvd, queue: max }
+    concurrency: { group: nvd-probe, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -102,12 +108,12 @@ jobs:
     needs: plan
     if: needs.plan.outputs.vex != ''
     runs-on: windows-2025
-    timeout-minutes: 90
+    timeout-minutes: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - uses: ./.github/actions/real-test
-        with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
+        with: { run: tests/Probe-Slow.ps1, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
 
   lists:
     name: サーバーの一覧を取る命令
@@ -144,7 +150,7 @@ jobs:
     if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
-    concurrency: { group: nvd, queue: max }
+    concurrency: { group: nvd-probe, queue: max }
     strategy:
       fail-fast: false
       matrix:
