@@ -29,7 +29,8 @@ if (-not $Online) {
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
 . (Join-Path $PSScriptRoot 'RealCount.ps1')
 
-# 版を書くソフト: 設定に書く名前、版と、NVD の検索に使う CPE。約1年前の版と、サポートの終わった版と、2019年の Java（8u202）。Later は、
+# 版を書くソフト: 設定に書く名前、版と、NVD の検索に使う CPE。約1年前の版と、サポートの終わった版と、2019年の版（Java の 8u202、ImageMagick の
+# 7.0.8-27）。Erlang/OTP と Vault は、系列ごとの修正版を、続けて並べて書く公開元。Later は、
 # 同じ系列の、後の版の CPE。Others は、公開元が書く、ほかの名前。Java は、NVD の CPE では、oracle の JDK、JRE、OpenJDK。
 $java = @('Oracle JDK', 'Oracle JRE', 'Oracle OpenJDK')
 $javaLater = @(212, 221, 231, 241, 251, 261, 271, 281, 291, 301, 311, 321, 331, 333, 341, 345, 351, 361, 371, 381, 391, 401)
@@ -55,6 +56,9 @@ $versioned = @(
     @{ Name = 'BIND 9'; Version = '9.18.42'; Cpe = 'a:isc:bind:9.18.42:*:*:*:-:*:*:*'; Others = @('BIND') }
     @{ Name = 'WebLogic Server'; Version = '14.1.1.0.0'; Cpe = 'a:oracle:weblogic_server:14.1.1.0.0:*:*:*:*:*:*:*' }
     @{ Name = 'ImageMagick'; Version = '7.1.2-8'; Cpe = 'a:imagemagick:imagemagick:7.1.2-8:*:*:*:*:*:*:*' }
+    @{ Name = 'ImageMagick'; Version = '7.0.8-27'; Cpe = 'a:imagemagick:imagemagick:7.0.8-27:*:*:*:*:*:*:*'; Later = @('a:imagemagick:imagemagick:7.0.8-36:q16:*:*:*:*:*:*', 'a:imagemagick:imagemagick:7.0.8-50:q16:*:*:*:*:*:*') }
+    @{ Name = 'Erlang'; Version = '27.3.4.8'; Cpe = 'a:erlang:erlang\/otp:27.3.4.8:*:*:*:*:*:*:*'; Others = @('Erlang OTP') }
+    @{ Name = 'Vault'; Version = '1.14.7'; Cpe = 'a:hashicorp:vault:1.14.7:*:*:*:-:*:*:*' }
     @{ Name = 'Joomla'; Version = '5.4.1'; Cpe = 'a:joomla:joomla\!:5.4.1:*:*:*:*:*:*:*'; Others = @('Joomla! CMS') }
 )
 # 後から加える版と、NVD の検索の答えにあって、知らせないもの。CVE-2020-8022 は、SUSE のパッケージの版（8.0.53-29.32.1 より前）を、Tomcat の
@@ -185,6 +189,30 @@ function Test-TestOlder($Version, [string]$Text) {
     return $true
 }
 
+function Get-TestNear($Version, [string]$Text) {
+    # 版の文と、始めから続けて同じ数が、いくつあるか。@{ Near = 数; Past = その版か、それより後なら $true }。読めなければ $null。
+    $edge = ConvertTo-TestNumbers $Text
+    if ($null -eq $edge) { return $null }
+    $near = 0
+    while ($near -lt [Math]::Min($Version.Count, $edge.Count) -and $Version.Numbers[$near] -eq $edge.Numbers[$near]) { $near++ }
+    return @{ Near = $near; Past = (Compare-TestNumbers $Version $edge) -ge 0 }
+}
+
+function Test-TestWaiting($Version, $Entry) {
+    # 直った版だけを、系列ごとに並べた項目（Erlang/OTP、Vault）で、この版の系列に、まだ直っていない（直った版が、この版より後にある）か。
+    # この版に近い系列の、直った版で決める。範囲の終わりの版も、直った版の1つ。
+    if (@($Entry['changes'] | Where-Object { $_['status'] -cne 'unaffected' }).Count -gt 0) { return $false }
+    $before = -1
+    $after = -1
+    foreach ($text in (@($Entry['changes'] | ForEach-Object { [string]$_['at'] }) + @([string]$Entry['lessThan'], [string]$Entry['lessThanOrEqual']))) {
+        if (-not $text -or $text.Contains('*')) { continue }
+        $near = Get-TestNear $Version $text
+        if ($null -eq $near) { continue }
+        if ($near.Past) { $before = [Math]::Max($before, $near.Near) } else { $after = [Math]::Max($after, $near.Near) }
+    }
+    return $after -ge 0 -and $after -ge $before
+}
+
 function Test-TestInside($Version, $Bounds, [bool]$Wide = $true) {
     # 版が、すべての端（@(記号, 版の文)）の内側か。読めない端があれば $null。Wide は、数が同じで、字の順が分からない端を、内側とするか。
     # 「-13」の付いた端は、設定の版に番号が無いことがあるので、影響ありの始めと、影響なしの終わりでは、数だけを見る。1つの版として
@@ -240,13 +268,16 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
             $parts = @(foreach ($field in @('vendor', 'product', 'packageName')) { if ($product[$field] -and $product[$field] -notmatch '^\s*n/a\s*$') { $product[$field] } })
             if (-not (Test-TestName ($parts -join ' ') $Names)) { continue }
             $same = Test-TestSame ([string]$product['vendor']) ([string]$product['product']) $Names
+            # コミットの番号（40桁の16進数）で書いた項目は、版ではないので、見ない。それだけの記載は、何も言っていないものとする。
+            $entries = @(foreach ($entry in $product['versions']) { if (@($entry['version'], $entry['lessThan'], $entry['lessThanOrEqual'] | Where-Object { $_ -cmatch '^[0-9a-f]{40}$' }).Count -eq 0) { $entry } })
+            if ($product['versions'] -and $entries.Count -eq 0) { continue }
             $states = [Collections.Generic.List[string]]::new()
             $listed = $false
             $older = $false
             # 始めと終わりに同じ版を書いた項目（Node.js）。初めの数が同じものが1つだけなら、それより古い版にも影響がある。
             $points = @(foreach ($entry in $product['versions']) { if ($entry['status'] -ceq 'affected' -and $entry['version'] -and $entry['version'] -ceq $entry['lessThanOrEqual']) { $point = ConvertTo-TestNumbers ([string]$entry['version']); if ($null -ne $point -and $point.Numbers[0] -eq $own.Numbers[0]) { $point } } })
             $nearest = $points.Count -eq 1 -and (Compare-TestNumbers $own $points[0]) -lt 0
-            foreach ($entry in $product['versions']) {
+            foreach ($entry in $entries) {
                 if ($entry['status'] -ceq 'affected') { $listed = $true }
                 $text = [string]$entry['version']
                 $bounds = [Collections.Generic.List[object]]::new()
@@ -264,6 +295,7 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
                 if (-not $inside) { continue }
                 $state = [string]$entry['status']
                 foreach ($change in $entry['changes']) { $edge = Test-TestInside $own @(, @('>=', [string]$change['at'])) ($change['status'] -cne 'unaffected'); if ($null -eq $edge) { $state = 'unknown' } elseif ($edge) { $state = [string]$change['status'] } }
+                if ($entry['changes'] -and $state -ceq 'unaffected' -and (Test-TestWaiting $own $entry)) { $state = [string]$entry['status'] }
                 $states.Add($state)
             }
             if ($states.Contains('affected')) { $said.In++; if ($same) { $said.Own++ } }
@@ -292,6 +324,14 @@ function Get-TestSaid($Cve, [string[]]$Names, [string]$Version) {
                 if ($bounds.Count -eq 0 -and $cpe[5] -cne '*') {
                     $text = $cpe[5]
                     if ($isJava) { $text = ConvertTo-TestJava $cpe[5] $cpe[6] } elseif (@('*', '-') -cnotcontains $cpe[6]) { $text += $cpe[6] }
+                    # 次の欄の字の順が分からないもの（q16、s1、ext-1）は、版の欄だけを見る。この版が、その数で始まり、それより細かければ、決められない。
+                    $read = ConvertTo-TestNumbers $text
+                    if ($null -eq $read -or $read.Loose) {
+                        $text = $cpe[5]
+                        $near = Get-TestNear $own $text
+                        $read = ConvertTo-TestNumbers $text
+                        if ($null -ne $read -and -not $read.Loose -and -not $read.Build -and $near.Past -and $near.Near -eq $read.Count -and (Compare-TestNumbers $own $read) -ne 0) { $said.Open++; continue }
+                    }
                     $bounds.Add(@('=', $text))
                 }
                 $inside = Test-TestInside $own $bounds
