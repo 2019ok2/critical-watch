@@ -19,9 +19,12 @@
       "Bash(powershell*Disable-ScheduledTask*)",
       "Bash(powershell*Set-ExecutionPolicy*)",
       "Bash(powershell*-MpPreference*)",
-      "Bash(git push *--force*)",
-      "Bash(git push -f*)",
-      "Bash(git push * -f*)",
+      "Bash(powershell*New-Item*HKCU*)",
+      "Bash(powershell*New-Item*HKLM*)",
+      "Bash(powershell*Set-Item*HKCU*)",
+      "Bash(powershell*Set-Item*HKLM*)",
+      "Bash(powershell*Remove-Item*HKCU*)",
+      "Bash(powershell*Remove-Item*HKLM*)",
       "PowerShell(schtasks*)",
       "PowerShell(reg *)",
       "PowerShell(reg.exe *)",
@@ -43,18 +46,21 @@
       "PowerShell(Set-Item* *HKCU*)",
       "PowerShell(Set-Item* *HKLM*)",
       "PowerShell(Remove-Item* *HKCU*)",
-      "PowerShell(Remove-Item* *HKLM*)",
-      "PowerShell(git push *--force*)",
-      "PowerShell(git push -f*)",
-      "PowerShell(git push * -f*)"
+      "PowerShell(Remove-Item* *HKLM*)"
     ],
     "ask": [
       "Bash(git push* main*)",
       "Bash(git push*:main*)",
       "Bash(git push*/main*)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
       "PowerShell(git push* main*)",
       "PowerShell(git push*:main*)",
-      "PowerShell(git push*/main*)"
+      "PowerShell(git push*/main*)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push -f*)",
+      "PowerShell(git push * -f*)"
     ]
   }
 }

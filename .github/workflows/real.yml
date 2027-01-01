@@ -55,7 +55,7 @@ jobs:
         with: { path: 'records/*-real-installed-*', key: '${{ steps.select.outputs.lists }}', enableCrossOsArchive: true }
       - name: 控えておいた記録を、テストに渡す
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 1 }
+        with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 7 }
 
   # 前の応答からの変化を、実際のデータで確かめるため。取得元は前の応答を残していないので、Internet Archive から取る。数字は、控えられた時刻。
   old:
@@ -82,7 +82,7 @@ jobs:
           gzip cvemap.xml
           ls -l
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: { name: old, path: old, overwrite: true, retention-days: 1 }
+        with: { name: old, path: old, overwrite: true, retention-days: 7 }
 
   scores:
     name: NVD のスコア
@@ -112,7 +112,7 @@ jobs:
   lists:
     name: サーバーの一覧を取る命令
     needs: [plan, scores, vex]
-    if: ${{ !failure() && !cancelled() && needs.plan.outputs.lists != '' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.outputs.lists != '' }}
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
@@ -124,7 +124,7 @@ jobs:
   test:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
-    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -141,7 +141,7 @@ jobs:
   nvd:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
-    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
     concurrency: { group: nvd, queue: max }

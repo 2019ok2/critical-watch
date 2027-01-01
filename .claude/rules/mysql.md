@@ -3,6 +3,8 @@ paths:
   - "src/**/Oracle*.ps1"
   - "src/**/RdsMySql.ps1"
   - "src/MySqlVersion.ps1"
+  - "src/Judge.ps1"
+  - "src/Collect.ps1"
   - "tests/Test-RealOracle.ps1"
   - "tests/Test-RealRds.ps1"
 ---

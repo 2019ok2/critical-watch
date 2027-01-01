@@ -2,6 +2,8 @@
 paths:
   - "src/InstalledList.ps1"
   - "src/RpmVersion.ps1"
+  - "src/Judge.ps1"
+  - "src/Collect.ps1"
   - "New-InstalledList.ps1"
   - "docs/server-list.md"
   - "tests/Test-RealInstalledList.ps1"
