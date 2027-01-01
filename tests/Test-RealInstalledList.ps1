@@ -581,7 +581,8 @@ foreach ($name in @('rhel', 'rhelold', 'amazon', 'amazonold')) {
     $wanted = "right 0 1`nplain 0 1`ncrlf 0 1`ncut 130 0`ndrop 2 0`ngarble 2 0`nfirst 0`n"
     # はじめの行が落ちると、残りは入力待ちに読まれるだけで、何も動かない。終了コードは、画面の様子で変わるので、比べない。
     $told = [regex]::Replace((Read-CWText -Path (Join-Path $wslFolder ($name + '.paste'))), 'first \S+ ', 'first ')
-    if ($told -cne $wanted) { Write-Output (Read-CWText -Path (Join-Path $wslFolder ($name + '.paste.screen'))) }
+    $screen = Join-Path $wslFolder ($name + '.paste.screen')
+    if ($told -cne $wanted) { Write-Output ('端末の画面の終わり:' + [Environment]::NewLine + (Read-CWText -Path $screen)) }
     Assert-CWEqual $wanted $told ('(7) 対話の端末への貼り付け（名前、終了コード、できたファイルの数）: ' + $name)
 }
 Write-Output '確かめた: (7) 対話の端末への、正しい貼り付け3通りと、壊れた貼り付け4通り。4つのコンテナーで'
