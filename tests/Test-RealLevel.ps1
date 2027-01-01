@@ -256,13 +256,24 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     $next = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value
     $message = @($next['Messages'] | Where-Object { $_['Kind'] -ceq 'Report' })
     Assert-CWTrue ($message.Count -gt 0) '(5) 次の日に、定期報告ができる。'
-    $report = Read-TestReportKeys (Read-TestLines $message)
+    $lines = Read-TestLines $message
+    $report = Read-TestReportKeys $lines
     # 定期報告に載るはずのもの。後の回が前の回を置き換え、すぐに知らせたものは除く。
     $waits = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($item in $begun['Start']['Items']) { if ([string]$item['Level'] -ceq 'Important') { [void]$waits.Add([string]$item['Key']) } }
     foreach ($event in (@($record['Events']) + @($next['Events']))) { if ([string]$event['Level'] -ceq 'Important') { [void]$waits.Add([string]$event['Key']) } else { [void]$waits.Remove([string]$event['Key']) } }
     Assert-CWEqual $waits.Count $report.New '(5) 定期報告の、新しく増えた重要なものの件数。'
     Assert-TestSame @($waits) $report.Keys '(5) 定期報告に、名前の載ったもの。'
+    # 出来事の行は、記録の名前の次に、理由を書く（5.3、5.8）。「更新できる」などの状態は、行の終わりにある。
+    $words = @{ New = '新規'; FirstSeen = '既公開・今回初検知'; Target = '対象に該当'; Confirmed = '影響の確定'; Fix = '修正版が出た'; Score = 'スコアの変化'; Ended = '条件から外れた'; Corrected = '製品との関係の訂正'; Matched = '通知の条件に当たった' }
+    $latest = @{}
+    foreach ($one in (@($record['Events']) + @($next['Events']))) { if ([string]$one['Level'] -ceq 'Important') { $latest[[string]$one['Key']] = $one } else { $latest.Remove([string]$one['Key']) } }
+    foreach ($key in $latest.Keys) {
+        $names = @($latest[$key]['Reasons'] | ForEach-Object { [string]$_['Name'] })
+        if ($names -ccontains 'Ended') { $head = $key + '  ' + $words['Ended'] + ': ' } else { $head = $key + '  ' + (@($names | ForEach-Object { $words[$_] }) -join '・') + '  ' }
+        $line = @($lines | Where-Object { $_.StartsWith($key + '  ', [StringComparison]::Ordinal) })
+        Assert-CWTrue ($line.Count -eq 1 -and $line[0].StartsWith($head, [StringComparison]::Ordinal)) ('(5) 定期報告の行に、出来事の理由がある。正しい始まり: ' + $head + ' 実際の行: ' + ($line -join ' / '))
+    }
     $heavy = 0
     foreach ($event in $events) {
         $key = [string]$event['Key']
@@ -281,7 +292,7 @@ if ($Part -ceq 'Change' -or ($Part -ceq 'All' -and $hasOld)) {
     Assert-CWTrue ($events.Count -gt $heavy) '(5) 重要の出来事が、実際に起きていた（確かめが、意味を持つ）。'
     foreach ($id in $texts.Keys) { Assert-CWTrue ([Text.Encoding]::UTF8.GetByteCount($texts[$id]) -le $script:limit) ('(5) メッセージの大きさが、上限までに収まる: ' + $id) }
     $changed = $events.Count - $became.Count - $ended.Count
-    Write-Output ('確かめた: (5) 出来事 ' + $events.Count + ' 件（重大 ' + $heavy + ' 件、重要 ' + ($events.Count - $heavy) + ' 件）。知らせるものになった ' + $became.Count + ' 件、問題でなくなった ' + $ended.Count + ' 件、中身が変わった ' + $changed + ' 件（うち、重大に上がった ' + $raised.Count + ' 件）。定期報告に載る重要なもの ' + $waits.Count + ' 件（初めての収集の分を含む）')
+    Write-Output ('確かめた: (5) 出来事 ' + $events.Count + ' 件（重大 ' + $heavy + ' 件、重要 ' + ($events.Count - $heavy) + ' 件）。知らせるものになった ' + $became.Count + ' 件、問題でなくなった ' + $ended.Count + ' 件、中身が変わった ' + $changed + ' 件（うち、重大に上がった ' + $raised.Count + ' 件）。定期報告の、理由を確かめた行 ' + $latest.Count + ' 行。定期報告に載る重要なもの ' + $waits.Count + ' 件（初めての収集の分を含む）')
 }
 elseif ($Part -ceq 'All') { Write-Output '省いた: (5) 出来事（前の応答を -OldRedHat と -OldAlas で渡すと確かめる）' }
 Write-Output ('合格 Test-RealLevel（確かめた部分は ' + $Part + ' で、使った版は ' + $PSVersionTable.PSVersion + '）')

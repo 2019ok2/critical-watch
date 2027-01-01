@@ -749,13 +749,13 @@ function Get-CWStartItemLine {
     $fixes = [Collections.Generic.List[string]]::new()
     $each = [Collections.Generic.List[string]]::new()
     foreach ($name in $Item['Products'].Keys) {
-        $label = $script:CWFixLabels[[string]$Item['Products'][$name]['Fix']]
+        $fix = $script:CWFixLabels[[string]$Item['Products'][$name]['Fix']]
         $unfixed = Format-CWUnfixed $Item['Products'][$name]
-        if ($unfixed -and [string]$Item['Products'][$name]['Fix'] -ceq 'Fixed') { $label = '一部だけ更新できる（' + $unfixed + '）' }
-        elseif ($unfixed -and [string]$Item['Products'][$name]['Fix'] -ceq 'Restart') { $label += '（' + $unfixed + '）' }
-        elseif ([string]$Item['Products'][$name]['Fix'] -ceq 'Unknown') { $unsure = Format-CWUnfixed $Item['Products'][$name] -Unsure; if ($unsure) { $label += '（' + $unsure + '）' } }
-        if (-not $fixes.Contains($label)) { $fixes.Add($label) }
-        $each.Add($name + ' は' + $label)
+        if ($unfixed -and [string]$Item['Products'][$name]['Fix'] -ceq 'Fixed') { $fix = '一部だけ更新できる（' + $unfixed + '）' }
+        elseif ($unfixed -and [string]$Item['Products'][$name]['Fix'] -ceq 'Restart') { $fix += '（' + $unfixed + '）' }
+        elseif ([string]$Item['Products'][$name]['Fix'] -ceq 'Unknown') { $unsure = Format-CWUnfixed $Item['Products'][$name] -Unsure; if ($unsure) { $fix += '（' + $unsure + '）' } }
+        if (-not $fixes.Contains($fix)) { $fixes.Add($fix) }
+        $each.Add($name + ' は' + $fix)
     }
     if ($fixes.Count -eq 1) { $parts.Add($fixes[0]) } else { $parts.Add(($each.ToArray() -join '、')) }
     $head = [string]$Item['Key'] + '  '
