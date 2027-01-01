@@ -4,7 +4,7 @@
 # RDS は AWS のページの応答そのものから数える。MySQL の重さだけは、調査の記録から数える（Oracle の
 # 応答の読み取りは、tests\Test-RealOracle.ps1 が確かめる）。
 # 製品ごとの結果は、キー -> @{ Level = Critical、Important、None; Fix = Fixed、Pending、NoPlan、Unknown;
-# Packages = 修正版の出ているパッケージの名前 -> 勧告の ID（RDS では版）の一覧 }。RHEL 8 には、Rest = 修正版の無い
+# Packages = 修正版の出ているパッケージの名前 -> 勧告の ID（RDS では版）の一覧 }。RHEL 8 には、Published = 公開日と、Rest = 修正版の無い
 # パッケージの名前 -> Pending か NoPlan も付ける。MySQL では、Fix が Unsure（影響するかは確かめられない）のこともあり、
 # Names = 知らせに書く名前 -> Sure か Unsure も付ける。
 # NVD のスコアは、調査の記録から読む（NVD の応答の読み取りは、tests\Test-RealNvdScore.ps1 が確かめる）。
@@ -139,6 +139,7 @@ function Read-TestRedHat([byte[]]$Bytes) {
     $nameless = [regex]::new('<(AffectedRelease|PackageState)\b([^>]*cpe="cpe:/[ao]:redhat:(?:enterprise_linux|rhel_[a-z0-9_]+):8[.:"][^>]*)>\s*(?:<ProductName\s*/>|<ProductName>\s*</ProductName>)()(.*?)</\1>', $options)
     $score = [regex]::new('<CVSS([34]?)BaseScore>\s*([0-9.]+)\s*<', $options)
     $severity = [regex]::new('<ThreatSeverity>\s*([A-Za-z]+)\s*<', $options)
+    $public = [regex]::new('<PublicDate>\s*([^<\s]+)\s*</PublicDate>', $options)
     $gzip = [IO.Compression.GZipStream]::new([IO.MemoryStream]::new($Bytes, $false), [IO.Compression.CompressionMode]::Decompress)
     $reader = [IO.StreamReader]::new($gzip, [Text.Encoding]::UTF8)
     try {
@@ -195,7 +196,7 @@ function Read-TestRedHat([byte[]]$Bytes) {
                         foreach ($name in $packages.Keys) { $rest8.Remove($name) }
                         $fix = 'Pending'
                         if ($packages.Count -gt 0) { $fix = 'Fixed' } elseif ($noPlan -eq $rows) { $fix = 'NoPlan' }
-                        $found[[regex]::Match($block, '<Vulnerability name="([^"]+)"').Groups[1].Value] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = $packages; Rest = $rest8; Top = $top; Rank = $rank; OldOnly = ($score.Matches($block).Count -gt 0 -and $block -cnotmatch '<CVSS[34]BaseScore>') }
+                        $found[[regex]::Match($block, '<Vulnerability name="([^"]+)"').Groups[1].Value] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = $packages; Rest = $rest8; Published = $public.Match($block).Groups[1].Value; Top = $top; Rank = $rank; OldOnly = ($score.Matches($block).Count -gt 0 -and $block -cnotmatch '<CVSS[34]BaseScore>') }
                     }
                 }
                 $from = $end + 16
@@ -349,6 +350,14 @@ function Read-TestMySql($Record, [AllowNull()]$Fixed, [string]$Version = $script
         $found[[string]$key] = @{ Level = (Get-TestLevel 0 $top); Fix = $fix; Packages = $packages; Server = $server; Names = $names }
     }
     return , $found
+}
+
+function Get-TestAgeLabel([string]$Published, [DateTime]$Since) {
+    # 5.3 の「新規」と「既公開・今回初検知」の分け方を、判定のコードを使わずに書いたもの。Since は、この日に公開されたものからを
+    # 「新規」とする日。どちらも、この PC の日付で比べる。
+    $shown = [DateTimeOffset]::Parse($Published, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal).LocalDateTime
+    if ([int]($shown.Date - $Since.Date).TotalDays -ge 0) { return 'New' }
+    return 'FirstSeen'
 }
 
 function New-TestProduct([string]$Name) {
@@ -507,7 +516,7 @@ function Read-TestRecords($Record, [AllowNull()]$Installed, [AllowNull()]$Idle =
         $top = Get-TestTop $entry['Scores'] $keys
         $fix = 'NoPlan'
         foreach ($word in @('Pending', 'Fixed')) { if ($words -ccontains $word) { $fix = $word } }
-        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{}; Rest = $rest; Names = $names }
+        $found[[string]$key] = @{ Level = (Get-TestLevel $rank $top); Fix = $fix; Packages = [ordered]@{}; Rest = $rest; Names = $names; Published = [string]$entry['Published'] }
     }
     return $found
 }
