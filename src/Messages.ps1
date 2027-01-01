@@ -1023,15 +1023,14 @@ function New-CWProblemMessage {
 }
 
 function Get-CWReportEntry {
-    # 定期報告に載せる、重要なものの1件（5.7）。Event = 重要の出来事。返すもの: @{ Order; Line }。
-    param([Parameter(Mandatory = $true)]$Event)
-    $now = $Event['Now']
+    # 定期報告に載せる、重要なものの1件（5.7）。Event = 重要の出来事。Now = 行に書く値（今の判定）。返すもの: @{ Order; Line }。
+    param([Parameter(Mandatory = $true)]$Event, [Parameter(Mandatory = $true)]$Now)
     $labels = [Collections.Generic.List[string]]::new()
     $fixes = [Collections.Generic.List[string]]::new()
     $ended = $null
     foreach ($reason in (Get-CWItems $Event['Reasons'])) {
         $labels.Add($script:CWReasonLabels[[string]$reason['Name']])
-        if ([string]$reason['Name'] -ceq 'Ended') { $ended = Format-CWReasonLine -Reason $reason -Now $now -Zone ([TimeZoneInfo]::Utc) }
+        if ([string]$reason['Name'] -ceq 'Ended') { $ended = Format-CWReasonLine -Reason $reason -Now $Now -Zone ([TimeZoneInfo]::Utc) }
         if ([string]$reason['Name'] -cne 'Fix') { continue }
         foreach ($fix in (Get-CWItems $reason['Items'])) {
             if ($fix['Advisory']) { $text = [string]$fix['Advisory'] } else { $text = [string]$fix['Text'] }
@@ -1039,12 +1038,17 @@ function Get-CWReportEntry {
         }
     }
     $label = $labels.ToArray() -join '・'
+    $order = [string]$Event['Order']
     if ($null -ne $ended) { $line = [string]$Event['Key'] + '  ' + $ended }
-    else { $line = Get-CWStartItemLine -Item (New-CWStartItem -Key ([string]$Event['Key']) -Now $now) -Label $label }
+    else {
+        $item = New-CWStartItem -Key ([string]$Event['Key']) -Now $Now
+        $order = $item.Order
+        $line = Get-CWStartItemLine -Item $item -Label $label
+    }
     if ($fixes.Count -gt 0) { $line += '。出た修正版: ' + (Format-CWShownPackages $fixes.ToArray()) }
     $told = Get-CWItems $Event['Told']
     if ($told.Length -gt 0) { $line += '。前に知らせた CVE: ' + (Format-CWShownKeys $told) }
-    return [ordered]@{ Order = [string]$Event['Order']; Line = $line }
+    return [ordered]@{ Order = $order; Line = $line }
 }
 
 function New-CWReportMessages {

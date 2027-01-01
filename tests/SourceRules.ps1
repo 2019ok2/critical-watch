@@ -12,6 +12,8 @@
 #     だけで確かめの文として扱う。#Requires は指定なので、
 #     # だけの空の行は区切りなので数えない。そのほかの文字列は、コードの値やテストのデータ
 #     なので数えない。
+# R11 引数の名前を、大文字と小文字を変えて書かない（Get-CWNameRuleViolations）。PowerShell では同じ変数なので、
+#     別の変数のつもりで値を入れると、引数の値が消える。
 function Get-CWRuleViolations {
     param([Parameter(Mandatory = $true)][string]$Path)
     $isStore = [IO.Path]::GetFileName($Path) -ceq 'Store.ps1'
@@ -68,6 +70,27 @@ function Get-CWRuleViolations {
         if ($memberName -eq 'Open' -and $type -match 'File$' -and $member -is [Management.Automation.Language.InvokeMemberExpressionAst]) {
             $arguments = ($member.Arguments | ForEach-Object { $_.Extent.Text }) -join ','
             if ($arguments -match 'FileMode\]::Open\b' -and $arguments -match 'FileAccess\]::(Write|ReadWrite)\b') { & $report $member 'R1 書き込みのために開いた既存のファイル' }
+        }
+    }
+    return , $found.ToArray()
+}
+
+function Get-CWNameRuleViolations {
+    # R11 を確かめる。関数の中の関数は、別の変数を持つので、外の関数の引数とは比べない。
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $tokens = $null
+    $parseErrors = $null
+    $ast = [Management.Automation.Language.Parser]::ParseFile($Path, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) { throw ('構文として読めません: ' + $Path + ': ' + $parseErrors[0].Message) }
+    $found = [Collections.Generic.List[string]]::new()
+    $owner = { param($Node) $up = $Node.Parent; while ($null -ne $up -and $up -isnot [Management.Automation.Language.FunctionDefinitionAst]) { $up = $up.Parent }; $up }
+    foreach ($parameter in $ast.FindAll({ param($node) $node -is [Management.Automation.Language.ParameterAst] }, $true)) {
+        if ($parameter.Parent -is [Management.Automation.Language.ParamBlockAst]) { $scope = $parameter.Parent.Parent } else { $scope = $parameter.Parent.Body }
+        $name = $parameter.Name.VariablePath.UserPath
+        foreach ($variable in $scope.FindAll({ param($node) $node -is [Management.Automation.Language.VariableExpressionAst] }, $true)) {
+            $used = $variable.VariablePath.UserPath
+            if ($used -ine $name -or $used -ceq $name -or (& $owner $variable) -ne (& $owner $parameter)) { continue }
+            $found.Add(('{0}:{1} R11 引数 ${2} と、大文字と小文字だけが違う変数: ${3}' -f [IO.Path]::GetFileName($Path), $variable.Extent.StartLineNumber, $name, $used))
         }
     }
     return , $found.ToArray()

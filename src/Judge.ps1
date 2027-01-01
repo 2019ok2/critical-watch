@@ -304,20 +304,22 @@ function Get-CWNewFixes {
 function Get-CWStanding {
     # 定期報告に書く、今の件数（5.7）。State は、判定の後の状態。Since、Rds、Lists は、Invoke-CWJudge と同じ。
     # 返すもの: @{ Pending、NoPlan = 重大か悪用の確認で、更新では直せない製品のある記録のキー（修正待ちと、直す予定なし。
-    # 両方の製品があれば、修正待ち）; ImportantCount = 今も条件に当たる重要な記録の数 }。
+    # 両方の製品があれば、修正待ち）; ImportantCount = 今も条件に当たる重要な記録の数; Current = 今も条件に当たる記録のキー -> 今の判定 }。
     param([Parameter(Mandatory = $true)]$State, [Parameter(Mandatory = $true)]$Settings, [AllowNull()]$Since, [AllowNull()]$Rds, [AllowNull()]$Lists)
     $scope = Get-CWScope $Settings $Lists $Since
     $keys = @{ Pending = [Collections.Generic.List[string]]::new(); NoPlan = [Collections.Generic.List[string]]::new() }
     $important = 0
+    $current = [ordered]@{}
     foreach ($key in (Get-CWSortedKeys $State.Records)) {
         $now = Get-CWRecordJudgment -Sources $State.Records[$key]['Sources'] -Scope $scope -Key $key -Rds $Rds
         if (-not $now.Problem) { continue }
+        $current[$key] = $now
         if ((Get-CWNoticeLevel -Now $now) -ceq 'Important') { $important++; continue }
         $states = [Collections.Generic.List[string]]::new()
         foreach ($name in $now.Related) { if ($now.Products[$name].Critical -or $now.KevAdded) { $states.Add([string]$now.Products[$name].Fix) } }
         foreach ($word in @('Pending', 'NoPlan')) { if ($states.Contains($word)) { $keys[$word].Add($key); break } }
     }
-    return [ordered]@{ Pending = $keys['Pending'].ToArray(); NoPlan = $keys['NoPlan'].ToArray(); ImportantCount = $important }
+    return [ordered]@{ Pending = $keys['Pending'].ToArray(); NoPlan = $keys['NoPlan'].ToArray(); ImportantCount = $important; Current = $current }
 }
 
 function Get-CWRecordJudgment {

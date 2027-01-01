@@ -328,7 +328,7 @@ function Assert-CWNoRunningCollection {
 
 function Get-CWReport {
     # 定期報告の内容（5.7）。Previous = 前の判定の記録の Report。Events = その回の出来事。
-    # Start = その回の監視の開始（無ければ $null）。Standing = 今の件数（Get-CWStanding の結果）。
+    # Start = その回の監視の開始（無ければ $null）。Standing = 今も条件に当たるもの（Get-CWStanding の結果）。
     # Lists = サーバーの一覧で絞る製品（Get-CWListInfo の形）。Updated = 更新済みなので知らせていないものの数。
     # Restart = 更新は入っているが、再起動が要るパッケージ。Unused = コンテナーか Flatpak の分で、使っていないので知らせていないものの数。
     # Problems = その判定の後に続いている問題。Completed = 取得元 -> 最後まで取れた最後の調査の ID。
@@ -340,19 +340,19 @@ function Get-CWReport {
     )
     $from = [string]$Previous['Judgement']
     $reasons = [Collections.Generic.List[string]]::new()
-    # 重要なもの。同じキーは、いちばん新しい値の1つにする。後ですぐに知らせたものは、除く。
+    # 重要なもの: キー -> いちばん新しい出来事（監視の開始で数えたものは $null）。後ですぐに知らせたものは、除く。
     $important = [ordered]@{}
     $take = {
         param($Items, $Begun)
         foreach ($event in (Get-CWItems $Items)) {
             $key = [string]$event['Key']
-            if ([string]$event['Level'] -ceq 'Important') { $important[$key] = Get-CWReportEntry $event }
+            if ([string]$event['Level'] -ceq 'Important') { $important[$key] = $event }
             else { $important.Remove($key); $reasons.Add([string](Get-CWItems $event['Reasons'])[0]['Name']) }
         }
         if ($null -eq $Begun) { return }
         foreach ($item in (Get-CWItems $Begun['Items'])) {
             $key = [string]$item['Key']
-            if ([string]$item['Level'] -ceq 'Important') { $important[$key] = [ordered]@{ Order = [string]$item['Order']; Line = $null; Item = $item } }
+            if ([string]$item['Level'] -ceq 'Important') { $important[$key] = $null }
             else { $important.Remove($key) }
         }
     }
@@ -364,6 +364,16 @@ function Get-CWReport {
         & $take $read.Value['Events'] $read.Value['Start']
     }
     & $take $Events $Start
+    # 載せるのは、今の値（5.7）。設定を変えて対象から外れたものは、出来事にならない（5.5）ので、ここで除く。条件から外れた出来事は、そのまま載せる。
+    $entries = [Collections.Generic.List[object]]::new()
+    foreach ($key in $important.Keys) {
+        $latest = $important[$key]
+        if ($null -ne $latest -and [string]$latest['Kind'] -ceq 'Ended') { $entries.Add((Get-CWReportEntry -Event $latest -Now $latest['Now'])); continue }
+        if (-not $Standing.Current.Contains($key)) { continue }
+        if ($null -ne $latest) { $entries.Add((Get-CWReportEntry -Event $latest -Now $Standing.Current[$key])); continue }
+        $item = New-CWStartItem -Key $key -Now $Standing.Current[$key]
+        $entries.Add([ordered]@{ Order = $item.Order; Line = $null; Item = $item })
+    }
     $narrow = [Collections.Generic.List[string]]::new()
     foreach ($target in $Settings.Targets) { if ([string]$target.Level -ceq 'Critical') { $narrow.Add([string]$target.Name) } }
     # この収集の記録は、まだ無いので、1つ加える。
@@ -379,7 +389,7 @@ function Get-CWReport {
     }
     $report = [ordered]@{
         Id = 'report_' + $Day; RunId = $RunId; Previous = $from; FinishedAt = (Format-CWTimeText $Finished); Runs = $runs; Sources = $list.ToArray()
-        EventReasons = $reasons.ToArray(); Important = (Get-CWOrdered ([object[]]@($important.Values))); StandingImportant = $Standing.ImportantCount; Narrow = $narrow.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
+        EventReasons = $reasons.ToArray(); Important = (Get-CWOrdered $entries.ToArray()); StandingImportant = $Standing.ImportantCount; Narrow = $narrow.ToArray(); Counts = [ordered]@{ Products = @($Settings.Products).Count; Software = @($Settings.Software).Count }
         Pending = $Standing.Pending; NoPlan = $Standing.NoPlan; UrgentScore = $Settings.UrgentScore; Problems = $Problems; OldestUnsent = $OldestUnsent
     }
     if ($Lists.Count -gt 0) { $report['Lists'] = $Lists; $report['Updated'] = $Updated; $report['Restart'] = $Restart; $report['Unused'] = $Unused }

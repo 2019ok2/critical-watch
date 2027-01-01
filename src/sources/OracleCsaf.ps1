@@ -56,19 +56,19 @@ function Get-CWCsafProducts {
     # ときの、部品の ID と製品の ID（そうでなければ $null）。ID は、大文字と小文字を区別する。
     param([Parameter(Mandatory = $true)][Collections.IDictionary]$Document, [Parameter(Mandatory = $true)][string]$Where)
     $tree = Get-CWJsonValue $Document 'product_tree' Object $Where
-    $where = $Where + ': product_tree'
+    $place = $Where + ': product_tree'
     $products = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    $branches = Get-CWJsonValue $tree 'branches' List $where -Optional -Minimum 1
-    if ($null -ne $branches) { Add-CWCsafBranches -Branches $branches -Path @() -Products $products -Where $where }
-    $named = Get-CWJsonValue $tree 'full_product_names' List $where -Optional -Minimum 1
-    foreach ($product in $named) { Add-CWCsafProduct -Product (Get-CWJsonObject $product ($where + ': full_product_names の項目')) -Path @() -Products $products -Where $where }
-    $relationships = Get-CWJsonValue $tree 'relationships' List $where -Optional -Minimum 1
+    $branches = Get-CWJsonValue $tree 'branches' List $place -Optional -Minimum 1
+    if ($null -ne $branches) { Add-CWCsafBranches -Branches $branches -Path @() -Products $products -Where $place }
+    $named = Get-CWJsonValue $tree 'full_product_names' List $place -Optional -Minimum 1
+    foreach ($product in $named) { Add-CWCsafProduct -Product (Get-CWJsonObject $product ($place + ': full_product_names の項目')) -Path @() -Products $products -Where $place }
+    $relationships = Get-CWJsonValue $tree 'relationships' List $place -Optional -Minimum 1
     foreach ($relationship in $relationships) {
-        $relationship = Get-CWJsonObject $relationship ($where + ': relationships の項目')
-        $component = Get-CWJsonValue $relationship 'product_reference' Text ($where + ': relationships の項目')
-        $parent = Get-CWJsonValue $relationship 'relates_to_product_reference' Text ($where + ': relationships の項目')
-        $product = Get-CWJsonValue $relationship 'full_product_name' Object ($where + ': relationships の項目')
-        Add-CWCsafProduct -Product $product -Path @() -Products $products -Where $where -Component $component -Parent $parent
+        $relationship = Get-CWJsonObject $relationship ($place + ': relationships の項目')
+        $component = Get-CWJsonValue $relationship 'product_reference' Text ($place + ': relationships の項目')
+        $parent = Get-CWJsonValue $relationship 'relates_to_product_reference' Text ($place + ': relationships の項目')
+        $product = Get-CWJsonValue $relationship 'full_product_name' Object ($place + ': relationships の項目')
+        Add-CWCsafProduct -Product $product -Path @() -Products $products -Where $place -Component $component -Parent $parent
     }
     return , $products
 }
@@ -223,11 +223,11 @@ function ConvertFrom-CWOracleCsaf {
             foreach ($note in (Get-CWJsonValue $vulnerability 'notes' List ($where + ': ' + $cve) -Optional -Minimum 1)) {
                 $note = Get-CWJsonObject $note ($where + ': ' + $cve + ' の notes の項目')
                 if ((Get-CWJsonValue $note 'category' Text ($where + ': ' + $cve + ' の notes の項目')) -cne 'description') { continue }
-                $text = Get-CWJsonValue $note 'text' Text ($where + ': ' + $cve + ' の notes の項目')
-                if (-not $text) { continue }
-                if ($null -eq $first) { $first = $text }
+                $description = Get-CWJsonValue $note 'text' Text ($where + ': ' + $cve + ' の notes の項目')
+                if (-not $description) { continue }
+                if ($null -eq $first) { $first = $description }
                 # 説明は製品ごとに書かれている。MySQL のものを選ぶ。
-                if ($text.IndexOf('MySQL', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $observation.Description = $text; break }
+                if ($description.IndexOf('MySQL', [StringComparison]::OrdinalIgnoreCase) -ge 0) { $observation.Description = $description; break }
             }
             if ($null -eq $observation.Description) { $observation.Description = $first }
             $records[$cve] = $observation
