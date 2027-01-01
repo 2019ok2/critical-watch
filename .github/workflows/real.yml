@@ -1,95 +1,156 @@
-# 試し: 実際の取得元でのテストが、GitHub の Windows で動くか（NVD は、ほかのテストと重ねないので、ここでは動かさない）。
+# 実際のデータでのテストを、GitHub の Windows で動かす。人のパソコンを使わず、並べて確かめるため。
+# プルリクエストを「レビューできる」にしたら、変えたファイルに合うものを選んで動かす（選び方は .github/select_tests.py）。下書きの間は動かさない。
+# main に入れるプルリクエストでは、すべてを動かす。rebuild に入れた後は、ほかのテストが使う記録だけを控えておく（取得元から取り直す回数を減らすため）。
 name: 実際のデータでのテスト
 
 on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
-    branches: [claude/modern-dev]
+    branches: [rebuild]
 
 permissions:
   contents: read
 
+# 同じプルリクエストに続けてプッシュしたら、古いほうを止める。
 concurrency:
   group: real-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: ${{ matrix.name }}
+  plan:
+    name: テストを選ぶ
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。new なら、作り直す。ほかは、作って、その名前で控えておく。
+    outputs:
+      scores: ${{ steps.scores.outputs.cache-hit != 'true' && steps.select.outputs.scores || '' }}
+      vex: ${{ steps.vex.outputs.cache-hit != 'true' && steps.select.outputs.vex || '' }}
+      lists: ${{ steps.lists.outputs.cache-hit != 'true' && steps.select.outputs.lists || '' }}
+      old: ${{ steps.select.outputs.old }}
+      tests: ${{ steps.select.outputs.tests }}
+      nvd: ${{ steps.select.outputs.nvd }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2, persist-credentials: false }
+      # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
+      - name: 変えたファイルから選ぶ
+        id: select
+        run: python3 .github/select_tests.py ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
+      - name: 記録の控え（NVD のスコア）
+        id: scores
+        if: steps.select.outputs.scores != '' && steps.select.outputs.scores != 'new'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: 'records/*-real-nvd-score-*', key: '${{ steps.select.outputs.scores }}', enableCrossOsArchive: true }
+      - name: 記録の控え（Amazon Linux の、CVE ごとの文書）
+        id: vex
+        if: steps.select.outputs.vex != '' && steps.select.outputs.vex != 'new'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: 'records/*-real-alas-vex-*', key: '${{ steps.select.outputs.vex }}', enableCrossOsArchive: true }
+      - name: 記録の控え（サーバーの一覧）
+        id: lists
+        if: steps.select.outputs.lists != '' && steps.select.outputs.lists != 'new'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: 'records/*-real-installed-*', key: '${{ steps.select.outputs.lists }}', enableCrossOsArchive: true }
+      - name: 控えておいた記録を、テストに渡す
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 1 }
+
+  # 前の応答からの変化を、実際のデータで確かめるため。取得元は前の応答を残していないので、Internet Archive から取る。数字は、控えられた時刻。
+  old:
+    name: 取得元が前に返した応答
+    needs: plan
+    if: needs.plan.outputs.old == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { CVEMAP: '20251210143411', ALAS: '20261128141351', RDS: '20260825163225', KEV: '20261202095309' }
+    steps:
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
+        with: { path: old, key: 'old-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
+      - name: Internet Archive から取る
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          mkdir old
+          cd old
+          get() { curl -fsS --retry 5 --retry-all-errors --retry-delay 20 -A CriticalWatch -o "$1" "https://web.archive.org/web/$2id_/$3"; sleep 5; }
+          get cvemap.xml $CVEMAP https://security.access.redhat.com/data/metrics/cvemap.xml
+          get alas.rss $ALAS https://alas.aws.amazon.com/AL2023/alas.rss
+          get rds.md $RDS https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md
+          get kev.json $KEV https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+          gzip cvemap.xml
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: old, path: old, overwrite: true, retention-days: 1 }
+
+  scores:
+    name: NVD のスコア
+    needs: plan
+    if: needs.plan.outputs.scores != ''
     runs-on: windows-2025
     timeout-minutes: 90
+    concurrency: { group: nvd, queue: max }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealNvdScore.ps1 -Online, makes: scores, folder: '*-real-nvd-score-*/data/sites/NVDScore', cache: 'records/*-real-nvd-score-*', keep: '${{ needs.plan.outputs.scores }}' }
+
+  vex:
+    name: Amazon Linux の、CVE ごとの文書
+    needs: plan
+    if: needs.plan.outputs.vex != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
+
+  lists:
+    name: サーバーの一覧を取る命令
+    needs: [plan, scores, vex]
+    if: ${{ !failure() && !cancelled() && needs.plan.outputs.lists != '' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealInstalledList.ps1 -Online, makes: lists, folder: '*-real-installed-*/wsl', cache: 'records/*-real-installed-*', keep: '${{ needs.plan.outputs.lists }}' }
+
+  test:
+    name: ${{ matrix.name }}
+    needs: [plan, old, scores, vex, lists]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: Amazon Linux の勧告, run: 'tests\Test-RealAlas.ps1 -Online' }
-          - { name: Amazon Linux の文書, run: 'tests\Test-RealAlasVex.ps1 -Online', save: vex }
-          - { name: MySQL の勧告, run: 'tests\Test-RealOracle.ps1 -Online' }
-          - { name: RHEL 8 の部品の期限, run: 'tests\Test-RealStreams.ps1 -Online -Part Table' }
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      # 人のパソコンと同じ時刻の地域にする。テストの記録は、1つの場所にまとめる。
-      - name: 支度
-        shell: cmd
-        run: |
-          tzutil /s "Tokyo Standard Time"
-          mkdir "%RUNNER_TEMP%\cw"
-          echo TEMP=%RUNNER_TEMP%\cw>>"%GITHUB_ENV%"
-          echo TMP=%RUNNER_TEMP%\cw>>"%GITHUB_ENV%"
-      - name: テスト
-        shell: cmd
-        run: powershell.exe -NoProfile -File ${{ matrix.run }}
-      - name: 記録の大きさ
-        if: always()
-        shell: bash
-        run: du -sh "$RUNNER_TEMP"/cw/CriticalWatchTests/* ; find "$RUNNER_TEMP"/cw/CriticalWatchTests -type f -size +1M -printf '%s %p\n' | sort -rn | head -20
-      - name: 文書の記録を残す
-        if: matrix.save == 'vex'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: ${{ runner.temp }}\cw\CriticalWatchTests\*-real-alas-vex-*\data\sites\AmazonLinuxVEX
-          key: vex-probe-1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }
 
-  wsl:
-    name: WSL が動くか
+  # NVD の API をくり返し使うテスト。同時に2つ動かさない（取得元への負荷を守る決まり）。
+  nvd:
+    name: ${{ matrix.name }}
+    needs: [plan, old, scores, vex, lists]
+    if: ${{ !failure() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 120
+    concurrency: { group: nvd, queue: max }
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.nvd) }}
     steps:
-      - name: WSL の版
-        shell: cmd
-        run: |
-          set WSL_UTF8=1
-          wsl --version
-          wsl --status
-          wsl --list --verbose
-          wsl --list --online
-        continue-on-error: true
-      - name: Ubuntu を入れる
-        shell: cmd
-        run: |
-          set WSL_UTF8=1
-          wsl --install -d Ubuntu-24.04 --no-launch
-          wsl --list --verbose
-        continue-on-error: true
-      - name: root で動くか
-        shell: cmd
-        run: |
-          set WSL_UTF8=1
-          wsl -d Ubuntu-24.04 -u root -- bash -c "id; uname -a; which curl python3 unshare tar; df -h / /mnt/c /mnt/d; free -m; unshare --mount --pid --fork bash -c 'mount -t proc proc /proc && ls /proc | head -3'; curl -sS -o /dev/null -w '%%{http_code}\n' https://registry.access.redhat.com/v2/ubi8/ubi/manifests/latest"
-        continue-on-error: true
-
-  archive:
-    name: 前の応答の控えがあるか
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Internet Archive の控え
-        shell: bash
-        run: |
-          for url in alas.aws.amazon.com/AL2023/alas.rss security.access.redhat.com/data/metrics/cvemap.xml docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json; do
-            echo "== $url"
-            curl -sS -m 120 -A CriticalWatch "https://web.archive.org/cdx/search/cdx?url=$url&from=2025&filter=statuscode:200&collapse=timestamp:6&fl=timestamp,original,mimetype,length,digest" | tail -24 || true
-          done
-          echo "== NVD のファイルの情報（1回だけ）"
-          curl -sS -m 60 -A CriticalWatch -w '\n%{http_code}\n' https://nvd.nist.gov/feeds/json/cve/2.0/nvdcve-2.0-2002.meta || true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }

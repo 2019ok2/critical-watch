@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "env": {
+    "CLAUDE_CODE_POWERSHELL_RESPECT_EXECUTION_POLICY": "1"
+  },
+  "permissions": {
+    "deny": [
+      "Bash(schtasks*)",
+      "Bash(reg *)",
+      "Bash(reg.exe *)",
+      "Bash(conhost*)",
+      "Bash(powershell* -ExecutionPolicy Bypass*)",
+      "Bash(powershell* -WindowStyle Hidden*)",
+      "Bash(powershell*Register-ScheduledTask*)",
+      "Bash(powershell*Unregister-ScheduledTask*)",
+      "Bash(powershell*Set-ScheduledTask*)",
+      "Bash(powershell*Start-ScheduledTask*)",
+      "Bash(powershell*Enable-ScheduledTask*)",
+      "Bash(powershell*Disable-ScheduledTask*)",
+      "Bash(powershell*Set-ExecutionPolicy*)",
+      "Bash(powershell*-MpPreference*)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "PowerShell(schtasks*)",
+      "PowerShell(reg *)",
+      "PowerShell(reg.exe *)",
+      "PowerShell(conhost*)",
+      "PowerShell(powershell* -ExecutionPolicy Bypass*)",
+      "PowerShell(powershell* -WindowStyle Hidden*)",
+      "PowerShell(Start-Process * -WindowStyle Hidden*)",
+      "PowerShell(Register-ScheduledTask *)",
+      "PowerShell(Unregister-ScheduledTask *)",
+      "PowerShell(Set-ScheduledTask *)",
+      "PowerShell(Start-ScheduledTask *)",
+      "PowerShell(Enable-ScheduledTask *)",
+      "PowerShell(Disable-ScheduledTask *)",
+      "PowerShell(Set-ExecutionPolicy *)",
+      "PowerShell(Add-MpPreference *)",
+      "PowerShell(Set-MpPreference *)",
+      "PowerShell(New-Item* *HKCU*)",
+      "PowerShell(New-Item* *HKLM*)",
+      "PowerShell(Set-Item* *HKCU*)",
+      "PowerShell(Set-Item* *HKLM*)",
+      "PowerShell(Remove-Item* *HKCU*)",
+      "PowerShell(Remove-Item* *HKLM*)",
+      "PowerShell(git push *--force*)",
+      "PowerShell(git push -f*)",
+      "PowerShell(git push * -f*)"
+    ],
+    "ask": [
+      "Bash(git push* main*)",
+      "Bash(git push*:main*)",
+      "Bash(git push*/main*)",
+      "PowerShell(git push* main*)",
+      "PowerShell(git push*:main*)",
+      "PowerShell(git push*/main*)"
+    ]
+  }
+}
