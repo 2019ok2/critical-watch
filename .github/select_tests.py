@@ -38,21 +38,26 @@ def matched(path, patterns):
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
 
 
+def concerns(table, test):
+    """このテストに関わるファイル。どれかを変えたら、動かす。"""
+    sources = [pattern for source in test['sources'] for pattern in table['sources'][source]]
+    return table['everything'] + [test['run'].split()[0]] + test.get('files', []) + sources + (table['judging'] if test.get('judges') else [])
+
+
+def unknown(table, path):
+    """表のどこにも無い PowerShell のファイルか。"""
+    known = table['offline'] + table['pc'] + table['untested'] + [pattern for test in table['tests'] for pattern in concerns(table, test)]
+    return path.endswith('.ps1') and not matched(path, known)
+
+
 def select(table, paths, before):
-    """選んだテストの番号 -> 理由にしたファイル。before は、変える前の表。"""
+    """選んだテストの番号 -> 理由にしたファイル。before は、変える前の表のテスト。"""
     tests = table['tests']
     reasons = {}
     for path in paths:
-        hit = set()
         for i, test in enumerate(tests):
-            own = [test['run'].split()[0]] + test.get('files', []) + [pattern for source in test['sources'] for pattern in table['sources'][source]]
-            if matched(path, own) or (test.get('judges') and matched(path, table['judging'])) or (path == TABLE and test not in before):
-                hit.add(i)
-        known = table['offline'] + table['pc'] + table['untested']
-        if matched(path, table['everything']) or (not hit and path.endswith('.ps1') and not matched(path, known)):
-            hit = set(range(len(tests)))
-        for i in hit:
-            reasons.setdefault(i, []).append(path)
+            if matched(path, concerns(table, test)) or unknown(table, path) or (path == TABLE and test not in before):
+                reasons.setdefault(i, []).append(path)
     # 記録を作るテストを動かすなら、その記録を使うテストも動かす。
     for i, test in enumerate(tests):
         for need in test.get('needs', []):
@@ -61,15 +66,18 @@ def select(table, paths, before):
     return reasons
 
 
-def record_key(table, test):
-    """記録の控えの名前。期間（keep）が過ぎるか、記録を作るファイルが変われば、作り直す。"""
-    patterns = table['everything'] + test.get('files', []) + [pattern for source in test['sources'] for pattern in table['sources'][source]] + [test['run'].split()[0]]
-    digest = hashlib.sha256()
+def digest(table, test):
+    """このテストの結果を決めるファイル（先に要る記録を作るものも含む）の、中身の目印。同じなら、動かし直さなくてよい。"""
+    using = [test]
+    for one in using:
+        using += [other for other in table['tests'] if other.get('makes') in one.get('needs', []) and other not in using]
+    patterns = [pattern for one in using for pattern in concerns(table, one)]
+    mark = hashlib.sha256(json.dumps(using, ensure_ascii=False, sort_keys=True).encode('utf-8'))
     for path in git('ls-files').splitlines():
-        if matched(path, patterns):
+        if matched(path, patterns) or unknown(table, path):
             with open(os.path.join(ROOT, path), 'rb') as source:
-                digest.update(source.read())
-    return '%s-%s-%s' % (test['makes'], datetime.now(timezone.utc).strftime(test['keep']), digest.hexdigest()[:16])
+                mark.update(source.read())
+    return mark.hexdigest()[:16]
 
 
 def check(table, run, folder):
@@ -91,6 +99,7 @@ def main():
     parser.add_argument('--base', help='比べる相手。分かれた所からの違いを見る（コミットしていないものも含む）')
     parser.add_argument('--every', action='store_true', help='すべてのテスト')
     parser.add_argument('--records', action='store_true', help='ほかのテストが使う記録だけ')
+    parser.add_argument('--passed', metavar='FILE', help='前に合格したテストの目印（pass-…）を並べたファイル。同じ中身で合格したものは、選ばない')
     parser.add_argument('--check', nargs=2, metavar=('RUN', 'FOLDER'), help='動かしたテストの記録（FOLDER）を見て、表の sources に抜けが無いかを確かめる')
     options = parser.parse_args()
     with open(os.path.join(ROOT, TABLE), encoding='utf-8') as source:
@@ -107,31 +116,42 @@ def main():
             before = json.loads(git('show', start + ':' + TABLE))['tests']
     reasons = {i: ['すべて'] for i in range(len(tests))} if options.every else select(table, paths, before)
 
-    # 選んだテストが使う記録も要る。作るテストを選んでいれば作り直し（new）、いなければ、控えを使う（控えの名前）。
+    # 前に、同じ中身で合格したテストは、動かさない。文書だけを直したときに、すべてを動かし直さないため。
+    passed = set()
+    if options.passed:
+        with open(options.passed, encoding='utf-8') as source:
+            passed = set(source.read().split())
+    marks = {i: 'pass-' + digest(table, tests[i]) for i in reasons if 'makes' not in tests[i]}
+    skipped = [i for i in sorted(marks) if marks[i] in passed]
+    for i in skipped:
+        del reasons[i]
+
+    # 選んだテストが使う記録も要る。控えの名前には、作るテストの目印と、使い回す期間を入れる。控えがあれば、そのテストは合格している。
     makers = {test['makes']: i for i, test in enumerate(tests) if 'makes' in test}
-    wanted = set(reasons)
-    if options.records:
-        wanted |= set(makers.values())
+    wanted = set(makers.values()) if options.records else set(reasons)
     queue = list(wanted)
     while queue:
         for need in tests[queue.pop()].get('needs', []):
             if need in makers and makers[need] not in wanted:
                 wanted.add(makers[need])
                 queue.append(makers[need])
-    outputs = {name: 'new' if makers[name] in reasons else record_key(table, tests[makers[name]]) if makers[name] in wanted else '' for name in RECORDS}
-    chosen = [tests[i] for i in sorted(reasons) if 'makes' not in tests[i]]
+    outputs = {}
+    for name in RECORDS:
+        maker = tests[makers[name]]
+        outputs[name] = '%s-%s-%s' % (name, datetime.now(timezone.utc).strftime(maker['keep']), digest(table, maker)) if makers[name] in wanted else ''
+    chosen = [i for i in sorted(reasons) if 'makes' not in tests[i]]
     for name, flag in (('tests', False), ('nvd', True)):
-        outputs[name] = json.dumps([{'name': test['name'], 'run': test['run'], 'old': 'old' in test.get('needs', [])} for test in chosen if test.get('nvd', False) == flag], ensure_ascii=False)
-    outputs['old'] = str(options.records or any('old' in test.get('needs', []) for test in chosen)).lower()
+        outputs[name] = json.dumps([{'name': tests[i]['name'], 'run': tests[i]['run'], 'old': 'old' in tests[i].get('needs', []), 'pass': marks[i]} for i in chosen if tests[i].get('nvd', False) == flag], ensure_ascii=False)
+    outputs['old'] = str(options.records or any('old' in tests[i].get('needs', []) for i in chosen)).lower()
 
     print('変えたファイル %d 個から、実際のデータでのテストを %d 個選んだ。\n' % (len(paths), len(reasons)))
     if reasons:
         print('| テスト | 動かし方 | 理由 |\n|---|---|---|')
         for i in sorted(reasons):
             print('| %s | `%s` | %s |' % (tests[i]['name'], tests[i]['run'], '、'.join(reasons[i][:3]) + (' など' if len(reasons[i]) > 3 else '')))
-    kept = [tests[i]['name'] for i in sorted(wanted - set(reasons))]
-    if kept:
-        print('\nほかのテストが使う記録（控えがあれば、それを使う）: ' + ''.join('「%s」' % name for name in kept))
+    for found, label in ((sorted(wanted - set(reasons)), 'ほかのテストが使う記録（控えがあれば、それを使う）'), (skipped, '1日のうちに、同じ中身で合格しているので、動かさない')):
+        if found:
+            print('\n' + label + ': ' + ''.join('「%s」' % tests[i]['name'] for i in found))
     for patterns, text in (('pc', '**パソコンで動かす: `tests\\Test-RealTeams.ps1 -Online`**（送り先が、パソコンに保存してあるため）'), ('untested', '**動かすテストが無い。実際の運用で確かめる**')):
         found = [path for path in paths if matched(path, table[patterns])]
         if found:

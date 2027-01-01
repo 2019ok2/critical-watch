@@ -14,7 +14,9 @@ inputs:
   cache:
     description: その記録を控えておく場所（real.yml の plan が取り出すときと、同じ文字にする）
   keep:
-    description: その記録の控えの名前。new なら、控えない
+    description: その記録の控えの名前
+  pass:
+    description: 合格したときに残す目印の名前。次に同じ中身で動かすときは、動かさない
 runs:
   using: composite
   steps:
@@ -89,9 +91,19 @@ runs:
         overwrite: true
         retention-days: 7
     - name: 作った記録を控えておく
-      if: inputs.makes != '' && inputs.keep != 'new'
+      if: inputs.makes != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ inputs.cache }}
         key: ${{ inputs.keep }}
         enableCrossOsArchive: true
+    - name: 合格の目印
+      if: inputs.pass != ''
+      shell: bash
+      run: mkdir passed && echo "$GITHUB_RUN_ID" > passed/run
+    - name: 合格の目印を控えておく
+      if: inputs.pass != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: passed
+        key: ${{ inputs.pass }}
