@@ -3,7 +3,7 @@ name: 試し（サーバーの一覧のテストの様子）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
-permissions: { contents: read, actions: read }
+permissions: { contents: read, actions: read, checks: write }
 jobs:
   watch:
     name: ${{ matrix.name }}
@@ -45,12 +45,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 02
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -64,12 +67,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 03
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -83,12 +89,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 04
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -102,12 +111,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 05
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -121,12 +133,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 06
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -140,12 +155,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 07
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -159,12 +177,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 08
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -178,12 +199,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 09
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -197,12 +221,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 10
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -216,12 +243,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 11
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -235,12 +265,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 12
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -254,12 +287,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 13
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -273,12 +309,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 14
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -292,12 +331,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 様子 15
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -311,12 +353,15 @@ jobs:
           }
           Get-ChildItem "$env:RUNNER_TEMP\cw\CriticalWatchTests\*-real-installed-*\wsl\wsl.log" | ForEach-Object { Copy-Item $_ "$env:RUNNER_TEMP\look\wsl.log" }
           Get-CimInstance Win32_Process | Where-Object { $_.Name -match 'wsl|powershell|tee|bash' } | ForEach-Object { '{0} {1} {2} {3}' -f $_.ProcessId, $_.ParentProcessId, $_.Name, $_.CommandLine } | Set-Content "$env:RUNNER_TEMP\look\processes.txt"
-          function Say($Title, $Lines) { "::notice title=$Title::" + ((@($Lines) | ForEach-Object { ([string]$_).Replace('%', '%25').Replace("`r", '').Replace("`n", '%0A') }) -join '%0A') }
           $look = "$env:RUNNER_TEMP\look"
-          Say 'samples' (Get-Content "$look\samples.txt" -Tail 6)
-          Say 'test' (Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
-          if (Test-Path "$look\wsl.log") { Say 'wsl' (Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
-          if (Test-Path "$look\ended.txt") { Say 'ended' (Get-Content "$look\ended.txt") }
+          $text = @('samples') + @(Get-Content "$look\samples.txt" -Tail 6) + @('', 'test') + @(Get-Content "$look\test.log" -Tail 8 -Encoding utf8)
+          if (Test-Path "$look\wsl.log") { $text += @('', 'wsl') + @(Get-Content "$look\wsl.log" -Tail 5 -Encoding utf8) }
+          if (Test-Path "$look\ended.txt") { $text += @('', 'ended') + @(Get-Content "$look\ended.txt") }
+          $text += @('', 'processes') + @(Get-Content "$look\processes.txt" | ForEach-Object { $_.Substring(0, [Math]::Min(150, $_.Length)) })
+          $body = @{ name = 'look-${{ matrix.name }}'; head_sha = $env:GITHUB_SHA; status = 'completed'; conclusion = 'neutral'; output = @{ title = (Get-Date -Format 'HH:mm:ss'); summary = ($text -join "`n") } } | ConvertTo-Json -Depth 5
+          $body | Set-Content "$env:RUNNER_TEMP\body.json" -Encoding utf8
+          gh api -X POST "repos/$env:GITHUB_REPOSITORY/check-runs" --input "$env:RUNNER_TEMP\body.json" --jq .id
+        env: { GH_TOKEN: '${{ github.token }}' }
       - name: 終わりに、すべて出す
         if: always()
         shell: bash
