@@ -4,8 +4,7 @@
 name: 実際のデータでのテスト
 
 on:
-  push:
-    branches: [claude/modern-dev-probe]
+  workflow_dispatch:
 
 permissions:
   contents: read
