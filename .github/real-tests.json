@@ -48,6 +48,7 @@
     { "name": "kernel の部品での絞り込み", "run": "tests/Test-RealServers.ps1 -Online -Part Kernel", "needs": ["scores", "vex", "lists"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
     { "name": "使えない一覧と、古い一覧", "run": "tests/Test-RealServers.ps1 -Online -Part Trouble -OldAlas $OLD/alas.rss", "needs": ["scores", "vex", "lists", "old"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
     { "name": "更新済みの判定", "run": "tests/Test-RealUpdated.ps1 -Online", "needs": ["scores", "vex", "lists"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "「新規」の分け方", "run": "tests/Test-RealNew.ps1 -Online", "needs": ["vex"], "judges": true, "sources": ["Amazon Linux の VEX"] },
     { "name": "定期報告と監視", "run": "tests/Test-RealMonitor.ps1 -Online -Part Monitor", "needs": ["scores", "vex"], "judges": true, "sources": ["CISA KEV", "ALAS"], "files": ["src/Monitor.ps1", "src/Schedule.ps1", "src/Teams.ps1", "src/Secrets.ps1"] },
 
     { "name": "kernel の部品での絞り込み: NVD が遅れて読めた回", "run": "tests/Test-RealServers.ps1 -Online -Part Late", "needs": ["vex", "lists"], "judges": true, "nvd": true, "sources": ["NVD のスコア", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },

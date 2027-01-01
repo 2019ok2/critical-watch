@@ -9,6 +9,7 @@ powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online -WithSoftwar
 powershell.exe -NoProfile -File tests\Test-RealSoftware.ps1 -Online -OldKev <控えた、前の KEV の一覧>
 powershell.exe -NoProfile -File tests\Test-RealAlas.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealAlasVex.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealNew.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealOracle.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealRds.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealCisaKev.ps1 -Online
@@ -32,6 +33,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 `tests\Test-RealAlas.ps1` は、Amazon Linux 2023 の勧告の一覧を、収集のコードで AWS の RSS から取り、テストが自分で取って読んだ、人が見るページ（`alas2023.html`）と、すべての勧告と CVE で比べます。失敗は、AWS の存在しない URL へ向けて起こします。約3分から4分かかります。`src\sources\Alas.ps1` か `src\investigations\Alas.ps1` を変えたら、動かします。
 
 `tests\Test-RealAlasVex.ps1` は、実際の AWS から、Amazon Linux 2023 の CVE ごとの文書（約4万個、約1.5 GB）を、収集のコードで取り、テストが別に取って数えたものと比べます。約14分かかります。そのうち約4分は、つながらない送り先（`127.0.0.1:9`）で、失敗と決まるのを待つ時間です。Windows の「簡易 TCP/IP サービス」が動いている PC では、つながっても答えが来ないので、60秒の待ちが4回になります。Amazon Linux 2023 を使うほかのテストは、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-alas-vex-*`）を写して使うので、先に動かしておきます。
+
+`tests\Test-RealNew.ps1` は、「新規」と「既公開・今回初検知」の分け方（`docs/design.md` 5.3）を、公開の何日か後に一覧に載った文書で確かめます。上のテストが残した記録を使い、抜いた文書だけを AWS から取り直します。約1分半（ほかのテストと同時で約5分）。NVD にはつなぎません。公開日の扱いか、理由の言葉の決め方を変えたら、動かします。
 
 `tests\Test-RealOracle.ps1` は、実際の Oracle の RSS と、すべての文書を、収集のコードで取ります。応答を、テストが別の数え方で数えて、調査の記録と比べます。読めない文書があっても、読めた文書が使われること、読めない文書の名前が知らされることも確かめます。MySQL の本体の系列（勧告が書いた `8.4`、`9.7` など）も比べます。約3分かかります。
 
