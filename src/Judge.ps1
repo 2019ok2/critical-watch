@@ -35,6 +35,8 @@ $script:CWStartNames = 10
 $script:CWAdvisoryPattern = '^(RH[A-Z]A-|ALAS)'
 # 重要の下の端（CVSS の High。5.1）。
 $script:CWImportantScore = [decimal]7.0
+# 公開から何日目までを「新規」とするか（5.3）。
+$script:CWNewDays = 10
 $script:CWJudgeInvariant = [Globalization.CultureInfo]::InvariantCulture
 
 function New-CWJudgeState {
@@ -325,6 +327,21 @@ function Get-CWStanding {
         foreach ($word in @('Pending', 'NoPlan')) { if ($states.Contains($word)) { $keys[$word].Add($key); break } }
     }
     return [ordered]@{ Pending = $keys['Pending'].ToArray(); NoPlan = $keys['NoPlan'].ToArray(); ImportantCount = $important; Current = $current; Others = $others }
+}
+
+function Test-CWNewlyPublished {
+    # 公開されて間もないか（5.3 の「新規」）。Published は、知らせに書く公開日。Last は、それを書いた取得元の、前回の取得の
+    # 実行ID（無ければ空）。公開日が日付だけの取得元と、公開の何日か後に一覧へ載る取得元があるので、時刻ではなく、
+    # 知らせに書くのと同じ、Zone の日付で比べる。
+    param([Parameter(Mandatory = $true)][string]$Published, [string]$Last, [Parameter(Mandatory = $true)][string]$RunId, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
+    $from = [TimeZoneInfo]::ConvertTime((ConvertFrom-CWTimeId $RunId), $Zone).Date.AddDays(-$script:CWNewDays)
+    if ($Last) {
+        $seen = [TimeZoneInfo]::ConvertTime((ConvertFrom-CWTimeId $Last), $Zone).Date
+        if ($seen -lt $from) { $from = $seen }
+    }
+    # オフセットの無い時刻は UTC とする。NVD がそう書くため。
+    $time = [DateTimeOffset]::Parse($Published, $script:CWJudgeInvariant, [Globalization.DateTimeStyles]::AssumeUniversal)
+    return ([TimeZoneInfo]::ConvertTime($time, $Zone).Date -ge $from)
 }
 
 function Get-CWRecordJudgment {
@@ -971,6 +988,7 @@ function Invoke-CWJudge {
     #            （無ければ $null） }。前の判定が使っていないページを、初めて読めた回は、範囲が広がったものとして扱う。
     # Lists:     サーバーの一覧（7.4）。製品 -> @{ Servers; Names; Packages; Uses; Kernel }。無い製品は、絞らない。
     # NvdScores: CVE -> NVD のスコアの文（Read-CWNvdScoreTable の Scores）。$null なら、前の値を保つ。NvdFiles は、CVE -> 直したファイルの名前（同じ Files）。
+    # Zone:      知らせに日付を書くときの時間帯。「新規」を、知らせに書く公開日で決めるのに使う（5.3）。
     # 返すもの: State = 新しい状態。Touched = 中身が変わったかもしれない記録のキー。Events、Start、
     # Warnings = 判定の知らない状態名。Excluded = 製品 -> 除いた名前 -> 除いた行の数（判定した記録の
     # 中で）。Dropped = 設定か一覧の変更で、通知の対象でなくなった記録の数。Updated = すべてのサーバーで更新済みなので、
@@ -990,7 +1008,8 @@ function Invoke-CWJudge {
         [AllowNull()]$Rds,
         [AllowNull()]$Lists,
         [AllowNull()]$NvdScores,
-        [AllowNull()]$NvdFiles
+        [AllowNull()]$NvdFiles,
+        [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone
     )
     $scopeNew = Get-CWScope $Settings $Lists $Software
     $first = $Previous.Completed.Count -eq 0
@@ -1226,15 +1245,12 @@ function Invoke-CWJudge {
             if ($nowOld.Problem -and $now.Problem -and -not $before.Problem) {
                 $kind = 'Became'
                 if (-not $known) {
-                    # 公開日が、その取得元の前回の取得より後なら、新規。そうでなければ、既公開・今回初検知。
+                    # 公開されて間もなければ、新規。そうでなければ、既公開・今回初検知。知らせに書く公開日だけで決める。
                     $name = 'FirstSeen'
                     foreach ($source in $record['Sources'].Keys) {
-                        $when = $record['Sources'][$source]['Content']['Published']
-                        $last = $Previous.Completed[[string]$source]
-                        if (-not $when -or -not $last) { continue }
-                        # オフセットの無い時刻は UTC とする。NVD がそう書くため。
-                        $published = [DateTimeOffset]::Parse([string]$when, $script:CWJudgeInvariant, [Globalization.DateTimeStyles]::AssumeUniversal)
-                        if ($published -gt (ConvertFrom-CWTimeId ([string]$last))) { $name = 'New' }
+                        $when = [string]$record['Sources'][$source]['Content']['Published']
+                        if (-not $when -or $when -cne [string]$now.Published) { continue }
+                        if (Test-CWNewlyPublished -Published $when -Last ([string]$Previous.Completed[[string]$source]) -RunId $RunId -Zone $Zone) { $name = 'New' }
                     }
                     $reasons.Add([ordered]@{ Name = $name; Published = $now.Published })
                     if ($nowOld.KevAdded) { $reasons.Add([ordered]@{ Name = 'Kev'; Added = $nowOld.KevAdded; Listed = $nowOld.KevName }) }

@@ -82,6 +82,11 @@ function Invoke-TestCollection {
     # 収集し、その判定の記録を返す。Days = 時計を進める日数。
     param([int]$Days = 0)
     $result = Invoke-CWCollection -DataDirectory $script:data -SettingsPath $script:settingsPath -Fetch $script:fetch -Clock { [DateTimeOffset]::UtcNow.AddDays($Days) }.GetNewClosure() -Echo
+    # 前の応答が読めないと、比べるものが無いまま、合格してしまう。
+    foreach ($step in $result.Steps) {
+        $file = [string]$script:past[[string]$step['Kind']]
+        Assert-CWTrue ($file -ceq '' -or $file -ceq '404' -or [string]$step['Result'] -cne 'Failed') ('前の応答を読めた: ' + $step.Kind + '、' + $file)
+    }
     $record = (Read-CWJsonFile -Path (Join-Path $script:data ('judgements\' + $result.JudgementId + '.json'))).Value
     foreach ($message in $record['Messages']) { Assert-CWTrue ([Text.Encoding]::UTF8.GetByteCount([string]$message['Text']) -le 25600) ('メッセージの大きさが、上限までに収まる: ' + $message.Id) }
     return $record
