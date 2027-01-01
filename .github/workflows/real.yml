@@ -120,10 +120,12 @@ jobs:
       - uses: ./.github/actions/real-test
         with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
 
+  # ここから下は、先に要るものが失敗しても動かす。1つの取得元が止まっているときに、ほかのテストの結果まで見えなくなることを防ぐため。
+  # その記録を使うテストは、記録が無いので、自分で失敗する。
   lists:
     name: サーバーの一覧を取る命令
     needs: [plan, scores, vex]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.outputs.lists != '' }}
+    if: ${{ !cancelled() && needs.plan.outputs.lists != '' }}
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
@@ -135,7 +137,7 @@ jobs:
   test:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
     strategy:
@@ -152,7 +154,7 @@ jobs:
   nvd:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
-    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
     runs-on: windows-2025
     timeout-minutes: 120
     concurrency: { group: nvd, queue: max }
