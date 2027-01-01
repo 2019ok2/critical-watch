@@ -8,6 +8,7 @@ $script:CWSourceFolder = $PSScriptRoot
 . (Join-Path $script:CWSourceFolder 'Settings.ps1')
 . (Join-Path $script:CWSourceFolder 'Judge.ps1')
 . (Join-Path $script:CWSourceFolder 'RpmVersion.ps1')
+. (Join-Path $script:CWSourceFolder 'KernelParts.ps1')
 . (Join-Path $script:CWSourceFolder 'InstalledList.ps1')
 . (Join-Path $script:CWSourceFolder 'Messages.ps1')
 . (Join-Path $script:CWSourceFolder 'Cvss4.ps1')

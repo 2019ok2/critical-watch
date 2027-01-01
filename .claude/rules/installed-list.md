@@ -1,17 +1,20 @@
 ---
 paths:
   - "src/InstalledList.ps1"
+  - "src/KernelParts.ps1"
   - "src/RpmVersion.ps1"
   - "src/Judge.ps1"
   - "src/Collect.ps1"
   - "New-InstalledList.ps1"
   - "docs/server-list.md"
+  - "tests/KernelSource.ps1"
   - "tests/Test-RealInstalledList.ps1"
+  - "tests/Test-RealKernel.ps1"
   - "tests/Test-RealServers.ps1"
   - "tests/Test-RealUpdated.ps1"
 ---
 
-# サーバーに入っているパッケージ
+# サーバーに入っているパッケージと、kernel の部品
 
 `docs/design.md` 7.4、15章の実験 AA、AB で分かったことです。
 
@@ -28,7 +31,13 @@ paths:
 - パッケージのエポックは、途中で変わることがある（Amazon Linux 2023 の kernel は、2025年7月に 0 から 1）。`rpm` は、エポックを先に比べる。最新の環境だけで確かめると、見つからない。約1年前の版でも確かめる。
 - たった今パッケージを入れたコンテナーの一覧は、どれも「再起動が要る」になる。起動の時刻より後に入れたため。
 - コンテナーと Flatpak を「使っていない」と決めるのは、すべてのサーバーで、印も、調べられなかった所も無いときだけ。コマンドの有り無しでは決めない。`podman images` は、聞くだけで置き場所を作るので、イメージの印を見つけたときだけ聞く。
-- 一覧で調べることを増やしたら、始めの印（`# critical-watch 3`）の数を上げる。前の形の一覧を、「調べて、無かった」と読まないため。
+- 一覧で調べることを増やしたら、始めの印（`# critical-watch 4`）の数を上げる。前の形の一覧を、「調べて、無かった」と読まないため。
 - コンテナーの中で本物の podman を動かすには、`chroot` ではなく `pivot_root` が要る。広げたイメージの `newuidmap` は権限が落ちているので、`shadow-utils` を入れ直す。
 - WSL の `/tmp` は、WSL が止まると空になる。続けて使うものは、1つのスクリプトの中で作り、使い、消す。
 - kernel の CVE が、どの部品（`.ko`）のものかは、NVD の `affected` の `programFiles`（直したファイルの名前）で分かる。どの部品に入るかは、`kernel-devel` にある Makefile と `.config` で決める。ファイルの場所の名前だけで決めると、いつも動いている本体のコードを、部品と間違えて除く（13件あった）。一般の利用者が、使おうとするだけで読み込ませられる部品かは、`modules.alias` で分かる（`net-pf-`、`fs-`、`crypto-` など）。減らす見積もりは、1つの決め方だけで出さず、本当にある部品の一覧と比べてから使う（15章の実験 BN）。
+- kernel の部品の一覧は、`modprobe` と同じ決まりで読む。要るほかの部品は、`modules.dep` のほかに `modules.softdep` にもあり、部品の名前ではなく、kernel が頼むときの名前（`crc32c` など）で書いてあることがある。名前だけで探すと、黙って落とす。本物の `modprobe` の答えと比べて見つけた（15章の実験 BO）。
+- kernel の部品とファイルの名前には、大文字と小文字だけが違うもの（`xt_TCPMSS` と `xt_tcpmss`）がある。`@{}` と `-eq` は、同じものとする。`[StringComparer]::Ordinal` の表と、`-ceq` を使う。
+- kernel の組み立ての決まりは、配布元が書き方を変えることがある（Amazon Linux 2023 の 6.18 の `crypto-objs`）。読めない行があると、ファイルを、別の部品だけのものと間違え得る。公開のいちばん新しい kernel の部品が、すべて表にあるかを見れば、見つかる（`tests\Test-RealKernel.ps1`）。動く部品が表に無い間は、除くのを控えるので、見逃しにはならない。
+- kernel が、どんなときに部品を読み込むかは、コンテナーでは確かめられない（動いているのは、WSL の kernel）。公開の kernel のパッケージを、QEMU で起動して確かめた（15章の実験 BO）。
+- `sort -V` は、`553.el8_10` を `553.201.1.el8_10` の後に並べる。RPM の版は、RPM の決まり（`src\RpmVersion.ps1`）で比べる。
+- kernel の更新済みは、起動の時刻ではなく、動いている版で決まる。テストの一覧から更新済みを無くすには、両方を変える。

@@ -17,6 +17,7 @@ powershell.exe -NoProfile -File tests\Test-RealFix.ps1 -Online -Part Count
 powershell.exe -NoProfile -File tests\Test-RealTeams.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealInstalledList.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealStreams.ps1 -Online
+powershell.exe -NoProfile -File tests\Test-RealKernel.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealServers.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealUpdated.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
@@ -24,9 +25,9 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealNvd.ps1` は、実際の NVD から、すべての CVE（年ごとのファイルと、その後の変更）を、収集のコードで取ります。最後まで読めること、取りこぼしが無いこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであること、名前に当たる CVE を落としていないことを確かめます。約25分かかります（始める分まで待つ時間は除く）。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
 
-`tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。`-WithSoftware` を付けると、個別に入れたソフトのある設定で、ソフトの調査とスコアの調査が、年ごとのファイルを1回だけ取ることを確かめます。
+`tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、スコアと、kernel の CVE の、直したファイルの名前を、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。`-WithSoftware` を付けると、個別に入れたソフトのある設定で、ソフトの調査とスコアの調査が、年ごとのファイルを1回だけ取ることを確かめます。
 
-`tests\Test-RealSoftware.ps1` は、個別に入れたソフトの、版の比べ方を確かめます。実際の NVD と KEV から、収集のコードで取り、知らせるものを、NVD の検索（版を書いた CPE で、影響ありのもの）の答えと比べます。もう直っている版に、知らせないことも確かめます。版の無いソフトが直近2か月だけになること、版を加える回に取り直さないこと、製品名が `n/a` だけの CVE が当たること、公開元が違う名前で書いた CVE（Node.js の `nodejs / node`、Dovecot の `OX Dovecot CE` など）が当たることも確かめます。(8) は、サーバーの一覧とソフトを両方書いた設定の、続けての収集の確かめです（先に、`tests\Test-RealInstalledList.ps1` と `tests\Test-RealNvdScore.ps1` を動かしておく）。(9) は、後から KEV に載った CVE の確かめで、`-OldKev` に、控えておいた前の KEV の一覧（CISA の公式サイトの、実際の応答）を渡したときだけ動きます。(10) は、名前の一部だけが同じで、開発元も違う製品（`docs/design.md` 7.1 の「ほかの開発元の製品」）の確かめです。`-Part Servers` は (8) だけ、`-Part Kev` は (9) だけ、`-Part Others` は (4)、(5)、(10) だけを動かします。1回動かした後は、`-Again <前の回の記録の場所>` で、前の回に NVD から取った記録を使って、判定からやり直せます。版の比べ方（`src\SoftwareVersion.ps1`）や判定を直している間は、これで確かめます。ソフトの名前を加えたときと、NVD の読み取り（`src\investigations\Nvd.ps1`、`src\sources\Nvd.ps1`、名前の当て方）を変えたときは、`-Again` を付けずに動かします（ほかのテストと同時で、約65分）。
+`tests\Test-RealSoftware.ps1` は、個別に入れたソフトの、版の比べ方を確かめます。実際の NVD と KEV から、収集のコードで取り、知らせるものを、NVD の検索（版を書いた CPE で、影響ありのもの）の答えと比べます。もう直っている版に、知らせないことも確かめます。版の無いソフトが直近2か月だけになること、版を加える回に取り直さないこと、製品名が `n/a` だけの CVE が当たること、公開元が違う名前で書いた CVE（Node.js の `nodejs / node`、Dovecot の `OX Dovecot CE` など）が当たることも確かめます。(8) は、サーバーの一覧とソフトを両方書いた設定の、続けての収集の確かめです（先に、`tests\Test-RealInstalledList.ps1` と `tests\Test-RealNvdScore.ps1` を動かしておく）。(9) は、後から KEV に載った CVE の確かめで、`-OldKev` に、控えておいた前の KEV の一覧（CISA の公式サイトの、実際の応答）を渡したときだけ動きます。(10) は、名前の一部だけが同じで、開発元も違う製品（`docs/design.md` 7.1 の「ほかの開発元の製品」）の確かめです。`-Part Servers` は (8) だけ、`-Part Kev` は (9) だけ、`-Part Others` は (4)、(5)、(10) だけを動かします。1回動かした後は、`-Again <前の回の記録の場所>` で、前の回に NVD から取った記録を使って、判定からやり直せます。答え合わせには NVD の検索を使うので、NVD を使うほかのテストと、同時に動かしません。版の比べ方（`src\SoftwareVersion.ps1`）や判定を直している間は、これで確かめます。ソフトの名前を加えたときと、NVD の読み取り（`src\investigations\Nvd.ps1`、`src\sources\Nvd.ps1`、名前の当て方）を変えたときは、`-Again` を付けずに動かします（ほかのテストと同時で、約65分）。
 
 `tests\Test-RealAlas.ps1` は、Amazon Linux 2023 の勧告の一覧を、収集のコードで AWS の RSS から取り、テストが自分で取って読んだ、人が見るページ（`alas2023.html`）と、すべての勧告と CVE で比べます。失敗は、AWS の存在しない URL へ向けて起こします。約3分から4分かかります。`src\sources\Alas.ps1` か `src\investigations\Alas.ps1` を変えたら、動かします。
 
@@ -38,17 +39,19 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 
 `tests\Test-RealCisaKev.ps1` は、CISA KEV を、収集のコードで公式サイトから取り、テストが自分で取って読んだ一覧と、すべての項目を比べます。約25秒かかります。
 
-`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲とスコアの下限の切り替え。`-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の alas.rss>` は、前の実際の応答から今までの変化。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。Red Hat のファイルは、1時間ごとに変わります。範囲を切り替える回は、取得元に「今から後に変わったか」を聞き、本物の 304 を受け取ります。途中で更新されると、範囲の切り替えで増えたものと、更新で増えたものを、分けられないためです。
+`tests\Test-RealLevel.ps1` は、実際の Red Hat、ALAS、Oracle、CISA KEV から取り、通知の条件に当たる CVE を、判定のコードを使わずに数えて、監視の開始、範囲の切り替え、出来事と比べます。`-Part Level` は、範囲とスコアの下限の切り替え。`-Part Change -OldRedHat <控えた cvemap.xml の gzip> -OldAlas <前の alas.rss>` は、前の実際の応答から今までの変化。2つは、同時に動かせます。判定（`src\Judge.ps1`）か、文面（`src\Messages.ps1`）を変えたら、両方を動かします。`-Part Level` は、始めてから約2時間を過ぎると、スコアが取り直されて止まるので、PC が空いているときに動かします。Red Hat のファイルは、1時間ごとに変わります。範囲を切り替える回は、取得元に「今から後に変わったか」を聞き、本物の 304 を受け取ります。途中で更新されると、範囲の切り替えで増えたものと、更新で増えたものを、分けられないためです。
 
 `tests\Test-RealFix.ps1` は、修正版の有無（`docs/design.md` 5.1）と、後から出た修正版の知らせを確かめます。部分ごとに、同時に動かせます。`-Part Count` は、件数、監視の開始と CSV の中身、定期報告の中身。`-Part RedHat -OldRedHat <控えた cvemap.xml の gzip>`、`-Part Rds -OldRds <前のページの .md>`、`-Part Alas -OldAlas <前の alas.rss>` は、前の実際の応答と、今の応答の順に収集します（2分から8分。1か月前の RSS からの `Alas` は、ほかのテストと同時で約30分）。前の応答は、控えておいたものか、Internet Archive（`web.archive.org/web/<時刻>id_/<URL>`。元のままの中身）から取ります。その間に修正版が1つも出ていなければ、「確かめられなかった」と出ます。数日前の Red Hat のファイルでは、そうなることがあります。Internet Archive にある1年ほど前のもの（`web.archive.org/web/20251210143411id_/https://security.access.redhat.com/data/metrics/cvemap.xml`、21.9 MB）なら、確かめられました（15章の実験 BA）。`tests\Test-RealLevel.ps1 -Part Change` にも使えます。
 
 `tests\Test-RealTeams.ps1` は、実際の取得元から作ったメッセージを、実際の Teams に送ります。送り先は、人が `Set-CriticalWatchTeams.ps1` で保存した、テスト用のチャネルの Webhook です。保存していない PC では、つながらない送り先での動きだけを確かめます。URL は、チャット、コード、記録に書きません。
 
-`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、`docs/server-list.md` の命令を取り出して、対話の端末（`bash`）に貼り付けて動かします。壊れた貼り付け（途中で切れた、行が落ちた、字が変わった）で、ファイルができないことも確かめます。一覧を、`dnf` で別に数えたものと比べます。本物の MySQL の接続部品を、WAR や、1つにまとめた jar の中などに置き、すべて見つけることも確かめます。約15分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。
+`tests\Test-RealInstalledList.ps1` は、Red Hat と AWS の公開コンテナーを WSL の使い捨てのフォルダーに広げ、`docs/server-list.md` の命令を取り出して、対話の端末（`bash`）に貼り付けて動かします。壊れた貼り付け（途中で切れた、行が落ちた、字が変わった）で、ファイルができないことも確かめます。一覧を、`dnf` で別に数えたものと比べます。本物の MySQL の接続部品を、WAR や、1つにまとめた jar の中などに置き、すべて見つけることも確かめます。約15分かかります。WSL には何も入れません。確かめるのはコマンドと変換だけで、コンテナーの中身を、サーバーに入っているものの代わりにはしません。kernel の部品は、公開の kernel のパッケージを入れたコンテナーで、本物の `depmod` が作った一覧から書き出し、要るほかの部品を、本物の `modprobe` の答えと比べます。コンテナーの中では、WSL の kernel が動いているので、動いている部品は、WSL のもので確かめます。
+
+`tests\Test-RealKernel.ps1` は、kernel のソースのファイルと部品の対応の表（`src\KernelParts.txt`）を、公開の kernel のパッケージから作り直して、今の表と比べます。いちばん新しい kernel の部品が、すべて表にあることも確かめます。約3分かかります。RHEL 8 の kernel は、同じソースから作られた AlmaLinux 8 と CentOS Stream 8 のパッケージで代えます。定期報告に「部品の表に無い部品が動く」と出たときと、このテストの (2) が失敗したときは、`-Write src\KernelParts.txt` を付けて動かし、表を作り直します。`tests\KernelSource.ps1`（組み立ての決まりの読み取り）を変えたら、動かします。
 
 `tests\Test-RealStreams.ps1` は、RHEL 8 の部品（Node.js 20 など）のサポートの期限を、Red Hat のページから取り、別の公開データと比べ、終わる前と終わったときに、定期報告に1回ずつ載ることを確かめます。一覧は、上のテストが残した `rhelparts.txt` を使います。`-List` で渡すこともできます。`-Part Table`（約10秒）は、ページの読み取り、`-Part Report`（約20分）は、定期報告です。2つは、同時に動かせます。部品の期限（`src\sources\RedHatStreams.ps1`、`src\InstalledList.ps1` の `Get-CWStreamName`）か、定期報告を変えたら、動かします。
 
-`tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、上のテストを動かしておきます。`-Part Narrow` は絞り込み、`-Part Trouble -OldAlas <前の alas.rss>` は使えない一覧、古い一覧、定期報告です。2つは、同時に動かせます。一覧の読み取り、名前の合わせ方、判定の範囲を変えたら、両方を動かします。
+`tests\Test-RealServers.ps1` は、上のテストが残した本物の一覧（`%TEMP%\CriticalWatchTests\*-real-installed-*\wsl`）を使って、`Servers` で絞った結果を、`dnf` の名前から別に数えたものと比べます。先に、`tests\Test-RealInstalledList.ps1` を動かしておきます。`-Part Narrow` は絞り込み、`-Part Kernel` は kernel の部品での絞り込み、`-Part Late` は NVD が遅れて読めた回、`-Part Trouble -OldAlas <前の alas.rss>` は使えない一覧、古い一覧、定期報告です。4つは、同時に動かせます。1つに約10分かかります。一覧の読み取り、名前の合わせ方、kernel の部品、判定の範囲を変えたら、すべてを動かします。
 
 `tests\Test-RealUpdated.ps1` は、同じ本物の一覧を使って、更新済みの判定（`docs/design.md` 7.4）を、`dnf` の答えと本物の `rpm` の答えと比べます。先に、`tests\Test-RealInstalledList.ps1` を動かしておきます。版の比べ方、一覧の読み取り、判定を変えたら、動かします。
 
