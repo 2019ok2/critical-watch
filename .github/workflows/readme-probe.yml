@@ -1,5 +1,5 @@
-# 一時の試し。README に書く手順を、GitHub の Windows で動かして、画面に出る文と、かかる時間を見る。プルリクエストを出す前に消す。
-name: 試し（README の手順）
+# 一時の試し。README に書いたコマンド、設定の例、エラーの文を、README から取り出して、GitHub の Windows で確かめる。プルリクエストを出す前に消す。
+name: 試し（README のコマンドと文）
 
 on:
   push:
@@ -14,74 +14,24 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  zip:
-    name: ZIP で置く、実行の制限
+  readme:
+    name: README のコマンドと設定の例
     runs-on: windows-2025
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - shell: cmd
-        run: powershell.exe -NoProfile -File .github\probe\Zip.ps1
-
-  sample:
-    name: 知らせの見本
-    runs-on: windows-2025
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - shell: cmd
         run: |
-          powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
-          powershell.exe -NoProfile -File .github\probe\Sample.ps1
+          powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP; Copy-Item -Recurse . C:\CriticalWatch"
+          powershell.exe -NoProfile -File .github\probe\Readme.ps1
 
-  # NVD の API を使うので、ほかの NVD のテストと同時に動かさない。
-  first:
-    name: 初めての収集
+  japanese:
+    name: 日本語の画面の言葉
     runs-on: windows-2025
-    timeout-minutes: 120
-    concurrency: { group: nvd, queue: max }
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: 日本の時刻
-        shell: cmd
-        run: powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
-      - name: 設定を書く前の収集と、確かめ
-        shell: cmd
-        run: |
-          powershell -NoProfile -File .\Test-Settings.ps1
-          echo 終了コード %errorlevel%
-          powershell -NoProfile -Command "Copy-Item .\config\settings.sample.json .\config\settings.json"
-          powershell -NoProfile -File .\Test-Settings.ps1
-          echo 終了コード %errorlevel%
-          exit /b 0
-      - name: 初めての収集
-        shell: cmd
-        run: |
-          echo 始め %time%
-          powershell -NoProfile -File .\Collect-CriticalWatch.ps1
-          echo 終了コード %errorlevel%
-          echo 終わり %time%
-          exit /b 0
-      - name: 届くはずの文
-        shell: cmd
-        run: powershell.exe -NoProfile -File .github\probe\Messages.ps1
-      - name: 続けて、もう1回
-        shell: cmd
-        run: |
-          echo 始め %time%
-          powershell -NoProfile -File .\Collect-CriticalWatch.ps1
-          echo 終了コード %errorlevel%
-          echo 終わり %time%
-          exit /b 0
-      - name: ほかの入口
-        shell: cmd
-        run: |
-          powershell -NoProfile -File .\New-InstalledList.ps1
-          echo 終了コード %errorlevel%
-          powershell -NoProfile -File .\Watch-CriticalWatch.ps1 -Once
-          echo 終了コード %errorlevel%
-          powershell -NoProfile -Command "Get-ChildItem .\records | Select-Object Name; '{0:N1} MB' -f ((Get-ChildItem .\records -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)"
-          exit /b 0
+      - shell: cmd
+        run: powershell.exe -NoProfile -File .github\probe\Japanese.ps1
