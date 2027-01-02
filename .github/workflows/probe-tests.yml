@@ -1,37 +1,18 @@
 # 試し用。入れない。NVD が直らないあいだに、2つの直し（プルリクエスト 6 と 7）を合わせた形で、NVD の API が要らないテストを動かす。
 # ほかのテストが使う記録は、NVD が止まる前（2027-01-02 10:21、世界時）に取れたものを使う。
-name: 試し（NVD の API が要らないテスト。入れる直前の形。続き）
+name: 試し（ファイルで補うテスト。入れる直前の形）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read, actions: read }
 jobs:
-  kept:
-    name: 前に取れた記録
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: records-kept, path: records, run-id: 53283961171, github-token: '${{ github.token }}' }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with: { name: old, path: old, run-id: 53285595146, github-token: '${{ github.token }}' }
-      - run: find records -maxdepth 3 | head -30; ls -l old
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: records-kept, path: records, if-no-files-found: error, retention-days: 3 }
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with: { name: old, path: old, if-no-files-found: error, retention-days: 3 }
-  test:
-    name: ${{ matrix.name }}
-    needs: kept
+  changes:
+    name: NVD の API から読めないとき
     runs-on: windows-2025
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: "Amazon Linux の、CVE ごとの文書", run: "tests/Test-RealAlasVex.ps1 -Online", old: false }
+    timeout-minutes: 90
+    concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { ref: claude/nvd-file, persist-credentials: false }
       - uses: ./.github/actions/real-test
-        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }
+        with: { run: tests/Test-RealNvdChanges.ps1 -Online }
