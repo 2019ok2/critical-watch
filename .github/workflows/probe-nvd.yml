@@ -1,64 +1,61 @@
-# 試し用。入れない。NVD が、総件数より少ない件数を返すのが、どのくらいの割合か、聞き直すとそろうか、足りないのは何かを見る。要求は約35回、7秒おき（NVD を使うテストの後に、順番を待って動く）。
-name: 試し（足りないページの割合）
+# 試し用。入れない。NVD の、新しい記録を受け取っていないとみられる機械が、「変更された」記録を、古い中身のまま返すか、返さないかを見る。古い中身のまま返すなら、件数では気づけない。要求は多くて32回、7秒おき。
+name: 試し（古い中身が返るか）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  short:
-    name: 足りないページの割合
+  stale:
+    name: 古い中身が返るか
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency: { group: nvd, queue: max }
     steps:
-      - name: 聞いて数える
+      - name: 聞いて比べる
         run: |
-          cat > "$RUNNER_TEMP/short.py" <<'PY'
+          cat > "$RUNNER_TEMP/stale.py" <<'PY'
           import gzip, http.client, json, time
           from datetime import datetime, timezone
-          HOST, BASE = 'services.nvd.nist.gov', '/rest/json/cves/2.0?'
-          START, END = '2027-01-01T03:03:34.132Z', '2027-01-02T08:51:31.692Z'
-          RANGE = 'lastModStartDate=%s&lastModEndDate=%s' % (START, END)
-          kept, jar, last = None, {}, 0.0
-          def ask(query, same):
-              """1回の要求。same なら、同じ接続とクッキーを使い続ける。返すもの: 応答の JSON（失敗なら None）。"""
-              global kept, last
-              time.sleep(max(0, 7 - (time.time() - last)))
-              headers = {'User-Agent': 'CriticalWatch', 'Accept-Encoding': 'gzip'}
-              if same and jar: headers['Cookie'] = '; '.join('%s=%s' % x for x in jar.items())
-              if not same or kept is None: link = http.client.HTTPSConnection(HOST, timeout=60)
-              else: link = kept
-              note = '同じ接続' if same else '新しい接続'
+          START, END = '2027-01-02T07:27:00.000Z', '2027-01-02T10:27:00.000Z'
+          last, count = 0.0, 0
+          def ask(query):
+              global last, count
+              time.sleep(max(0, 7 - (time.time() - last))); count += 1
+              link = http.client.HTTPSConnection('services.nvd.nist.gov', timeout=60)
               try:
-                  link.request('GET', BASE + query, headers=headers)
+                  link.request('GET', '/rest/json/cves/2.0?' + query, headers={'User-Agent': 'CriticalWatch', 'Accept-Encoding': 'gzip'})
                   r = link.getresponse(); body = r.read()
                   if r.getheader('Content-Encoding') == 'gzip': body = gzip.decompress(body)
-                  for name, value in r.getheaders():
-                      if same and name.lower() == 'set-cookie': k, v = value.split(';')[0].split('=', 1); jar[k] = v
-                  where = (r.getheader('CF-RAY') or '-').split('-')[-1]
                   data = json.loads(body) if r.status == 200 else None
-                  print(datetime.now(timezone.utc).strftime('%T'), note, r.status, where, r.getheader('CF-Cache-Status') or '-', r.getheader('Age') or '-', '総件数', data and data['totalResults'], '返った件数', data and len(data['vulnerabilities']), flush=True)
-                  kept = link if same else kept
-              except Exception as e:
-                  print(datetime.now(timezone.utc).strftime('%T'), note, '失敗', type(e).__name__, e, flush=True); data = None
-                  if same: kept = None
-              if not same: link.close()
-              last = time.time()
+                  if data is None: print('  HTTP', r.status, flush=True)
+              except Exception as e: print('  失敗', type(e).__name__, e, flush=True); data = None
+              finally: link.close(); last = time.time()
               return data
-          full, short, heads = {}, None, 0
-          for i in range(24):
-              d = ask(RANGE + '&resultsPerPage=2000&startIndex=0', i % 2 == 1)
+          now = lambda: datetime.now(timezone.utc).strftime('%T')
+          full = short = None
+          for i in range(14):
+              d = ask('lastModStartDate=%s&lastModEndDate=%s&resultsPerPage=2000&startIndex=0' % (START, END))
               if d is None: continue
-              ids = {x['cve']['id']: x['cve'] for x in d['vulnerabilities']}
-              if len(ids) == d['totalResults']: full.update(ids)
-              elif short is None: short = ids
-              elif set(ids) != set(short): print('   足りないものが、前と違う:', len(set(ids) ^ set(short)))
-          if full and short is not None:
-              print('足りなかったもの:')
-              for i in sorted(full.keys() - short.keys()): c = full[i]; print('  ', i, c['sourceIdentifier'], c['published'], c['lastModified'], c['vulnStatus'])
-              for i in sorted(full.keys() - short.keys())[:3]:
-                  d = ask('cveId=' + i, False); print('   1件だけ聞く', i, d and (d['totalResults'], len(d['vulnerabilities'])))
-          else: print('そろった応答', len(full), '／ 足りない応答', short is not None and len(short))
-          for at in range(0, 400, 100): ask(RANGE + '&resultsPerPage=100&startIndex=%d' % at, False)
+              got = {x['cve']['id']: x['cve'] for x in d['vulnerabilities']}
+              out = [(c['id'], c['lastModified']) for c in got.values() if not START[:19] <= c['lastModified'][:19] <= END[:19]]
+              print(now(), '総件数', d['totalResults'], '返った件数', len(got), '範囲の外の更新日時', out, flush=True)
+              if len(got) == d['totalResults']: full = full or got
+              else: short = short or got
+              if full and short: break
+          if not full: raise SystemExit('そろった応答が無い')
+          print('そろった応答の中身（公開日時、更新日時、状態）:')
+          for c in sorted(full.values(), key=lambda c: c['lastModified']):
+              print('  ', c['id'], c['published'][:19], c['lastModified'][:19], c['vulnStatus'], '新しい' if c['published'][:10] == c['lastModified'][:10] else '変更', '' if short is None else ('足りない応答にもある' if c['id'] in short else '足りない応答に無い'))
+          if short:
+              print('両方にあって、中身が違うもの:', [i for i in short if i in full and json.dumps(short[i], sort_keys=True) != json.dumps(full[i], sort_keys=True)])
+              print('足りない応答だけにあるもの:', [i for i in short if i not in full])
+          changed = [c for c in full.values() if c['published'][:10] != c['lastModified'][:10] and c['lastModified'] > '2027-01-02T08:17:28']
+          for c in changed[:3]:
+              seen = []
+              for i in range(6):
+                  d = ask('cveId=' + c['id'])
+                  if d: seen.append((d['totalResults'], len(d['vulnerabilities']), d['vulnerabilities'][0]['cve']['lastModified'][:19] if d['vulnerabilities'] else None))
+              print('1件だけ、6回聞く', c['id'], '正しい更新日時', c['lastModified'][:19], seen, flush=True)
+          print('要求の数', count)
           PY
-          python3 -I "$RUNNER_TEMP/short.py"
+          python3 -I "$RUNNER_TEMP/stale.py"
