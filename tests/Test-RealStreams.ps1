@@ -151,7 +151,7 @@ Write-Output ('一覧に入っている、期限のある部品: ' + ($shown -jo
 # 日付と時刻は、日本の時刻で数えます。どこの PC で動かしても、同じ日付になるようにするためです。
 $tokyo = [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time')
 # 収集に使うフォルダーと設定を、新しく用意します。NVD のスコアは、前に tests\Test-RealNvdScore.ps1 が取った
-# 記録を写します。約300 MB を取り直さないためです。サーバーの一覧は、web01 というサーバーの分として置きます。
+# 記録を写します。約260 MB を取り直さないためです。サーバーの一覧は、web01 というサーバーの分として置きます。
 # 設定には、RHEL 8 だけを書き、Servers に web01 を書きます。
 $root = New-CWTestFolder 'real-streams'
 $data = Join-Path $root 'records'

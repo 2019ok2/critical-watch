@@ -82,7 +82,7 @@ $root = New-CWTestFolder 'monitor'
 $data = Join-Path $root 'records'
 $settingsPath = Join-Path $root 'settings.json'
 # NVD のスコアと、Amazon Linux の VEX（修正版がまだ無い脆弱性の、CVE ごとの文書）は、ほかのテストが実際に取った
-# 調査の記録を写して使います。スコアは約300 MB、VEX は約4万個の文書があり、動かすたびに取り直さないためです。
+# 調査の記録を写して使います。スコアは約260 MB、VEX は約4万個の文書があり、動かすたびに取り直さないためです。
 Copy-TestNvd $data
 Copy-TestVex $data
 # 設定ファイルを作ります。形は、見本（config\settings.sample.json）と同じです。見張るのは Amazon Linux 2023 で、

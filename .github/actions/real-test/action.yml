@@ -1,6 +1,17 @@
-# 実際のデータでのテストを1つ動かす。.github/workflows/real.yml が使う。
+# 実際のデータでのテストを1つ動かすための、手順書です。.github/workflows/real.yml の仕事が、テストごとに使います。
+# 準備と後片付けは、どのテストでも同じなので、ここに1つだけ書いてあります。
+#
+# 手順は、次の順に進みます。
+# 1. テストに要るもの（ほかのテストが作った記録、取得元が前に返した応答、サーバーの代わりの Linux）を用意します。
+# 2. テストを動かし、「合格」の行が出たかを確かめます。
+# 3. 結果のまとめを、実行のページに書きます。失敗したときは、原因を調べるための記録も残します。
+# 4. ほかのテストが使う記録を作ったときは、渡して、次のために控えておきます。
+# 5. 合格したら、目印を残します。同じ中身なら、次は動かさずに済みます。
+#
+# このファイルの書き方（inputs、steps、uses など）と用語の説明は、docs/code-guide.md にあります。
 name: 実際のデータでのテスト
 description: 実際のデータでのテストを1つ、Windows PowerShell 5.1 で動かす
+# 受け取る値です。real.yml が、with の所に書いて渡します。description は、それぞれの意味です。
 inputs:
   run:
     description: テストのファイルと引数。$OLD は、取得元が前に返した応答を置いたフォルダー
@@ -20,6 +31,8 @@ inputs:
 runs:
   using: composite
   steps:
+    # 手順1: テストに要るものを用意します。
+    # ほかのテストが作った記録（名前が records- で始まるもの）を受け取り、テストが探す場所に置きます。
     - name: ほかのテストが作った記録
       uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
       with:
@@ -32,11 +45,16 @@ runs:
       with:
         name: old
         path: ${{ runner.temp }}\old
+    # サーバーに貼り付ける命令を確かめるテストは、Linux が要ります。Windows の中で Linux を動かす仕組み（WSL）に、
+    # Ubuntu を入れます。
     - name: サーバーの代わりに使う Linux（WSL）
       if: inputs.makes == 'lists'
       shell: cmd
       run: wsl --install -d Ubuntu-24.04 --no-launch
-    # 時刻の地域と、日付や数の書き方は、人のパソコンと同じ日本にする。テストの記録は、1つの場所（TEMP）にまとめる。
+    # 手順2: テストを動かします。
+    # - 時刻の地域と、日付や数の書き方は、人の PC と同じ日本にします。日付の区切りで、結果が変わることがあるためです。
+    # - テストの記録は、1つの場所（TEMP）にまとめます。後の手順で集めるためです。
+    # - テストが画面に出した文は、test.log に残します（tee）。
     - name: テスト
       shell: bash
       env:
@@ -48,10 +66,12 @@ runs:
         export TEMP="$RUNNER_TEMP\\cw" TMP="$RUNNER_TEMP\\cw"
         powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
         powershell.exe -NoProfile -File ${{ inputs.run }} 2>&1 | tee "$RUNNER_TEMP/test.log"
-        # 何も確かめずに終わったものを、合格にしない。
+        # 「合格」で始まる行が無ければ、失敗にします。何も確かめずに終わったものを、合格にしないためです。
         grep -q '^合格' "$RUNNER_TEMP/test.log" || { echo '「合格」の行が無い'; exit 1; }
-        # 表（.github/real-tests.json）の、使う取得元に抜けが無いか。
+        # このテストが実際に使った取得元が、表（.github/real-tests.json）にすべて書いてあるかを確かめます。
+        # 抜けていると、その取得元の部品を直したときに、このテストが選ばれません。
         python .github/select_tests.py --check "$RUN" "$RUNNER_TEMP/cw/CriticalWatchTests"
+    # 手順3: 結果のまとめを、実行のページに書きます。失敗したときも書きます（always）。
     - name: まとめ
       if: always()
       shell: bash
@@ -61,12 +81,15 @@ runs:
           grep -E '^(確かめ|合格|失敗|省|注意)' "$RUNNER_TEMP/test.log" || true
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
-        # 合格しても、確かめられなかったことは残る。見落とさないように、実行のページの注記（Annotations）にも出す。
+        # 合格しても、確かめられなかったことは残ります。見落とさないように、その行を、実行のページの注記
+        # （Annotations）にも出します。
         grep -E '^(確かめられなかった|確かめていない|省|注意)' "$RUNNER_TEMP/test.log" | tr -d '\r' | sed 's/%/%25/g; s/^/::warning title=確かめていないこと::/' || true
+    # 失敗したときは、ログの終わりの40行も、まとめに書きます。エラーの理由は、ふつう、そこにあります。
     - name: 失敗したときの、ログの終わり
       if: failure()
       shell: bash
       run: printf '```\n%s\n```\n' "$(tail -n 40 "$RUNNER_TEMP/test.log")" >> "$GITHUB_STEP_SUMMARY"
+    # 失敗したときは、ログと、テストが残した記録を、7日間取っておきます。後から原因を調べるためです。
     - name: 失敗したときの記録
       if: failure()
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -77,6 +100,7 @@ runs:
           ${{ runner.temp }}\cw\CriticalWatchTests
         overwrite: true
         retention-days: 7
+    # 手順4: ほかのテストが使う記録を作ったとき（makes がある）は、その記録だけを集めて、渡します。
     - name: 作った記録を集める
       if: inputs.makes != ''
       shell: bash
@@ -92,6 +116,7 @@ runs:
         path: records
         overwrite: true
         retention-days: 7
+    # 次の回のために、控えておきます。次の回は、控えを使い、取得元から取り直しません。
     - name: 作った記録を控えておく
       if: inputs.makes != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -99,6 +124,8 @@ runs:
         path: ${{ inputs.cache }}
         key: ${{ inputs.keep }}
         enableCrossOsArchive: true
+    # 手順5: ここまで失敗せずに来たら、合格の目印を残します。中身は空のファイルで、名前だけに意味があります。
+    # 名前には、テストに関わるファイルの中身から計算した文字が入っています（select_tests.py）。
     - name: 合格の目印
       if: inputs.pass != ''
       shell: bash
@@ -108,5 +135,5 @@ runs:
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: passed
-        # 控えは上書きできないので、実行ごとに、別の名前にする。
+        # 控えは上書きできません。実行の番号と、何回目かを付けて、毎回、別の名前にします。
         key: ${{ inputs.pass }}-${{ github.run_id }}-${{ github.run_attempt }}

@@ -1,29 +1,58 @@
-# 実際のデータでのテストを、GitHub の Windows で動かす。人のパソコンを使わず、並べて確かめるため。
-# プルリクエストを「レビューできる」にしたら、変えたファイルに合うものを選んで動かす（選び方は .github/select_tests.py）。下書きの間は動かさない。
-# main に入れるプルリクエストでは、すべてを動かす。rebuild に入れた後は、ほかのテストが使う記録だけを控えておく（取得元から取り直す回数を減らすため）。
+# GitHub に、実際のデータでのテストを自動で動かしてもらうための指示書です。
+#
+# 「実際のデータでのテスト」は、Red Hat や AWS などの取得元に本当につなぎ、このシステムが正しく知らせるかを
+# 確かめるものです（tests フォルダーの、Test-Real で始まるファイル）。1つずつ動かすと、すべてで5時間半ほどかかります
+# （設計書の実験 BQ）。GitHub が貸し出す Windows を何台も使い、並べて動かします。人の PC を何時間もふさがないためです。
+#
+# 動くのは、次のときです。
+# - rebuild へのプルリクエストを「レビューできる」にしたとき: 変えたファイルに合うテストを選んで動かします
+#   （選び方は .github/select_tests.py）。下書きの間は動かしません。
+# - main へのプルリクエストを「レビューできる」にしたとき: すべてのテストを動かします。
+# - rebuild に、直したものが入ったとき: ほかのテストが使う記録だけを作って、控えておきます。次のテストで、
+#   取得元から取り直す回数を減らすためです。
+#
+# 仕事（job）は、次の順に進みます。
+# 1. draft: 下書きかどうかを見ます。下書きなら、ここで終わります。
+# 2. plan: 動かすテストを選びます。
+# 3. old: 取得元が前に返した応答を用意します。「前からの変化」を確かめるテストが使います。
+#    scores、vex、lists: ほかのテストが使う記録を作ります。控えがあれば、作りません。lists は、scores と vex の
+#    記録を使うので、その後に動きます。
+# 4. test、nvd: 選んだテストを動かします。NVD をくり返し使うもの（nvd）だけは、1つずつ順に動かします。
+#
+# 「設計書」は docs/design.md です。このファイルの書き方（on、jobs、steps など）と用語の説明は、
+# docs/code-guide.md にあります。
 name: 実際のデータでのテスト
 
+# いつ動かすかを決めます。
 on:
+  # プルリクエストを、出した、直しを足した、開き直した、「レビューできる」にした、のどれかのとき。
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # rebuild に、直したものが入ったとき。
   push:
     branches: [rebuild]
 
+# この仕事に許すことです。リポジトリのファイルを読むことだけを許し、書き換えは許しません。
 permissions:
   contents: read
 
-# 同じプルリクエストに続けてプッシュしたら、古いほうを止める。
+# 同じプルリクエストに、続けて直しを送ったときは、先に動いていたほうを止めます。古い中身を確かめても、
+# 意味が無いためです。
 concurrency:
   group: real-${{ github.ref }}
   cancel-in-progress: true
 
-# 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを取り直して動かす。
+# OWN は、「このリポジトリの中から出たものか」を表す、はい（true）か、いいえ（false）です。
+# 外の人のリポジトリから出たプルリクエストは、合格の目印や控えを自分で作れてしまいます。そのときは、
+# 目印も控えも使わずに、すべてを取り直して動かします。
 env:
   OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
-  # 下書きかどうかは、動き始めたときに聞く。知らせに付いている値は、プッシュしたときのもので、すぐ後に「レビューできる」にすると、もう違う。
-  # その値で決めると、テストが1つも動かないのに、失敗が無いので、合格に見える（2027-01-02 に起きた）。
+  # 下書きかどうかは、動き始めたときに、GitHub に聞きます。
+  # 動き始めるきっかけの知らせにも、下書きかどうかが書いてありますが、それは、直しを送った時点の値です。
+  # すぐ後に「レビューできる」にすると、もう違っています。その値で決めると、テストが1つも動かないのに、
+  # 失敗も無いので、合格に見えます（2027-01-02 に起きました）。
   draft:
     name: 下書きかを見る
     runs-on: ubuntu-24.04
@@ -31,6 +60,7 @@ jobs:
     permissions: { pull-requests: read }
     outputs: { draft: '${{ steps.ask.outputs.draft }}' }
     steps:
+      # NUMBER は、プルリクエストの番号です。rebuild に入ったときは、番号が無いので、「下書きではない」とします。
       - id: ask
         env: { GH_TOKEN: '${{ github.token }}', NUMBER: '${{ github.event.pull_request.number }}' }
         run: |
@@ -38,6 +68,7 @@ jobs:
           if [ -n "$NUMBER" ]; then draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .draft); fi
           echo "draft=$draft" >> "$GITHUB_OUTPUT"
 
+  # 変えたファイルから、動かすテストを選びます。下書きのときは動きません。その後の仕事も、すべて動きません。
   plan:
     name: テストを選ぶ
     needs: draft
@@ -45,7 +76,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
-    # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。空でなければ、作って、その名前で控えておく。
+    # 後の仕事に渡す値です。
+    # - scores、vex、lists: ほかのテストが使う記録の、控えの名前。空なら、作らなくてよい（使うテストが無いか、
+    #   もう控えがある）。空でなければ、作って、その名前で控えておく
+    # - old: 取得元が前に返した応答が要るか
+    # - tests、nvd: 動かすテストの一覧。nvd は、NVD をくり返し使うもの
     outputs:
       scores: ${{ steps.scores.outputs.cache-hit != 'true' && steps.select.outputs.scores || '' }}
       vex: ${{ steps.vex.outputs.cache-hit != 'true' && steps.select.outputs.vex || '' }}
@@ -56,15 +91,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { fetch-depth: 2, persist-credentials: false }
-      # このプルリクエストで、1日のうちに合格したテストの目印。文書だけを直したときに、すべてを動かし直さないため。
+      # このプルリクエストで、この1日（86,400秒）のうちに合格したテストの目印を集めて、ファイルに書きます。
+      # 同じ中身で合格したテストは、動かし直しません。文書だけを直したときに、すべてを動かし直さないためです。
       - name: 前に合格したテスト
         if: env.OWN == 'true'
         env: { GH_TOKEN: '${{ github.token }}' }
         run: gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=pass-&sort=created_at&direction=desc&per_page=100" --jq '.actions_caches[] | select(now - (.created_at | sub("\\..*"; "Z") | fromdate) < 86400) | .key' > "$RUNNER_TEMP/passed"
-      # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
+      # 動かすテストを選びます。渡す値は、3通りです。
+      # - rebuild に入ったとき（--records）: ほかのテストが使う記録を作るものだけ
+      # - main へのプルリクエスト（--every）: すべて
+      # - ほかのプルリクエスト（--base HEAD^1）: 入れた後の姿（HEAD）を、入れる先（HEAD^1）と比べ、変わった
+      #   ファイルに合うもの
       - name: 変えたファイルから選ぶ
         id: select
         run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
+      # ここから3つは、ほかのテストが使う記録の控えを探して、取り出します。見つかれば、作り直さずに済みます。
       - name: 記録の控え（NVD のスコア）
         id: scores
         if: env.OWN == 'true' && steps.select.outputs.scores != ''
@@ -80,11 +121,14 @@ jobs:
         if: env.OWN == 'true' && steps.select.outputs.lists != ''
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with: { path: 'records/*-real-installed-*', key: '${{ steps.select.outputs.lists }}', enableCrossOsArchive: true }
+      # 仕事は、1つずつ別の機械で動きます。取り出した控えを、ほかの機械が受け取れる置き場に置きます。7日で消えます。
       - name: 控えておいた記録を、テストに渡す
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 7 }
 
-  # 前の応答からの変化を、実際のデータで確かめるため。取得元は前の応答を残していないので、Internet Archive から取る。数字は、控えられた時刻。
+  # 「前に読んだときから、何が変わったか」を実際のデータで確かめるには、取得元の前の中身も要ります。取得元は、
+  # 前の中身を残していません。そこで、Web のページを保存している Internet Archive から取ります。
+  # env の数字は、保存された時刻です。例: 20251210143411 は、2025年12月10日 14時34分11秒（世界時）。
   old:
     name: 取得元が前に返した応答
     needs: plan
@@ -93,11 +137,17 @@ jobs:
     timeout-minutes: 30
     env: { CVEMAP: '20251210143411', ALAS: '20261128141351', RDS: '20260825163225', KEV: '20261202095309' }
     steps:
+      # 前に取ったものの控えがあれば、それを使います。
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: kept
         if: env.OWN == 'true'
         with: { path: old, key: 'old-plain-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
-      # 取得元が圧縮して返したものは、圧縮されたまま控えられている。解いて受け取り（--compressed）、読める中身かを確かめてから、渡す。
+      # 控えが無ければ、4つのファイルを取ります。中の get は、1つを取る命令のまとまりです。受け取る値は、順に、
+      # 保存するファイルの名前、保存された時刻、URL、中身にあるはずの文字です。
+      # - 取得元が縮めて返したものは、縮められたまま保存されているので、元に戻して受け取ります（--compressed）。
+      # - つながらなければ、20秒おきに、5回まで試し直します。
+      # - あるはずの文字が無ければ、読める中身ではないので、失敗として止めます。
+      # - 1つ取るごとに、5秒待ちます。相手に負担をかけないためです。
       - name: Internet Archive から取る
         if: steps.kept.outputs.cache-hit != 'true'
         run: |
@@ -113,6 +163,9 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: old, path: old, overwrite: true, retention-days: 7 }
 
+  # NVD の、すべての CVE のスコアの記録を作ります。Test-RealNvdScore.ps1 が、確かめながら作ります。
+  # concurrency の group が同じ仕事は、同時に1つだけ動きます。ほかのプルリクエストの分も含みます。NVD に、一度に
+  # 多く頼まないためです。queue: max は、順番を待つものを取り消さない指定です。無いと、待てるのは1つだけになります。
   scores:
     name: NVD のスコア
     needs: plan
@@ -126,6 +179,7 @@ jobs:
       - uses: ./.github/actions/real-test
         with: { run: tests/Test-RealNvdScore.ps1 -Online, makes: scores, folder: '*-real-nvd-score-*/data/sites/NVDScore', cache: 'records/*-real-nvd-score-*', keep: '${{ needs.plan.outputs.scores }}' }
 
+  # Amazon Linux 2023 の、CVE ごとの文書（約4万個）の記録を作ります。Test-RealAlasVex.ps1 が、確かめながら作ります。
   vex:
     name: Amazon Linux の、CVE ごとの文書
     needs: plan
@@ -138,8 +192,12 @@ jobs:
       - uses: ./.github/actions/real-test
         with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
 
-  # ここから下は、先に要るものが失敗しても動かす。1つの取得元が止まっているときに、ほかのテストの結果まで見えなくなることを防ぐため。
-  # その記録を使うテストは、記録が無いので、自分で失敗する。
+  # ここから下の仕事は、先に要るものが失敗しても動かします（!cancelled()）。1つの取得元が止まっているだけで、
+  # ほかのテストの結果まで見えなくなることを防ぐためです。作れなかった記録を使うテストは、記録が無いので、
+  # 自分で失敗します。黙って合格にはなりません。
+  #
+  # サーバーに入っているものの一覧を作ります。docs/server-list.md の命令を、サーバーの代わりの Linux に
+  # 貼り付けて動かし、確かめながら作ります（Test-RealInstalledList.ps1）。
   lists:
     name: サーバーの一覧を取る命令
     needs: [plan, scores, vex]
@@ -152,6 +210,8 @@ jobs:
       - uses: ./.github/actions/real-test
         with: { run: tests/Test-RealInstalledList.ps1 -Online, makes: lists, folder: '*-real-installed-*/wsl', cache: 'records/*-real-installed-*', keep: '${{ needs.plan.outputs.lists }}' }
 
+  # 選ばれたテストを動かします。1つにつき1台の機械を借りて、並べて動かします（matrix）。
+  # fail-fast: false は、1つが失敗しても、ほかのテストを止めない指定です。
   test:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
@@ -168,7 +228,8 @@ jobs:
       - uses: ./.github/actions/real-test
         with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}', pass: '${{ matrix.pass }}' }
 
-  # NVD の API をくり返し使うテスト。同時に2つ動かさない（取得元への負荷を守る決まり）。
+  # NVD の窓口（API）をくり返し使うテストです。動かし方は、上の test と同じですが、同時に2つ動かしません。
+  # NVD に頼めるのは、30秒に5回までと決まっているためです（AGENTS.md 3章の「取得元への負荷を守る」）。
   nvd:
     name: ${{ matrix.name }}
     needs: [plan, old, scores, vex, lists]
