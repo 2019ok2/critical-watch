@@ -373,6 +373,20 @@ function Assert-CWNoRunningCollection {
     if (Test-CWFileInUse -Path (Join-Path $folder ($id + '.log'))) { throw ('前の収集が、まだ動いています（' + $id + '）。この収集は、何もせずに終わります。') }
 }
 
+function Get-CWSourceGap {
+    # 1つの取得元の、確かめていないところ。定期報告と監視の開始が、同じ数え方で書く（5.5、5.7）。いちばん新しい調査の記録からは数えない。
+    # 取得できなかった調査の記録には、前から続く読めない記録が書かれていないため。
+    # Problems = その判定の後に続いている問題。返すもの: @{ FailedSince = 取得できない間が始まった判定の回（取れていれば $null）; Unread = 読めない記録の数 }。
+    param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Problems, [Parameter(Mandatory = $true)][string]$Source)
+    $gap = [ordered]@{ FailedSince = $null; Unread = 0 }
+    foreach ($problem in $Problems) {
+        if ([string]$problem['Subject'] -cne $Source) { continue }
+        if ([string]$problem['Type'] -ceq 'SourceFailed') { $gap.FailedSince = [string]$problem['Since'] }
+        if ([string]$problem['Type'] -ceq 'SourceUnread') { $gap.Unread = (Get-CWItems $problem['Items']).Count }
+    }
+    return $gap
+}
+
 function Get-CWReport {
     # 定期報告の内容（5.7）。Previous = 前の判定の記録の Report。Events = その回の出来事。
     # Start = その回の監視の開始（無ければ $null）。Standing = 今も条件に当たるもの（Get-CWStanding の結果）。
@@ -436,8 +450,9 @@ function Get-CWReport {
         $entry = [ordered]@{ Source = $name; LastSuccess = $null; FailedSince = $null; FileTime = $null; Unread = 0 }
         if (Test-CWKey $Completed $name) { $entry['LastSuccess'] = [string]$Completed[$name] }
         if ($name -ceq 'RedHat') { $entry['FileTime'] = $FileTime }
-        foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceFailed' -and [string]$problem['Subject'] -ceq $name) { $entry['FailedSince'] = [string]$problem['Since'] } }
-        foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceUnread' -and [string]$problem['Subject'] -ceq $name) { $entry['Unread'] = (Get-CWItems $problem['Items']).Count } }
+        $gap = Get-CWSourceGap -Problems $Problems -Source $name
+        $entry['FailedSince'] = $gap.FailedSince
+        $entry['Unread'] = $gap.Unread
         $list.Add($entry)
     }
     $report = [ordered]@{
@@ -1010,10 +1025,8 @@ function Invoke-CWCollection {
             if ($null -ne $start) {
                 $coverage = [Collections.Generic.List[object]]::new()
                 foreach ($name in $use) {
-                    $unread = 0
-                    $newest = $resolved[$name].Newest
-                    if ($null -ne $newest -and @('Complete', 'Partial', 'Same') -ccontains [string]$newest['Result']) { $unread = (Get-CWItems $newest['Unread']).Count }
-                    $entry = [ordered]@{ Source = $name; Read = (Test-CWKey $completed $name); Unread = $unread }
+                    $gap = Get-CWSourceGap -Problems $problems.Active -Source $name
+                    $entry = [ordered]@{ Source = $name; Read = (Test-CWKey $completed $name); FailedSince = $gap.FailedSince; Unread = $gap.Unread }
                     if ($name -ceq 'NVD') {
                         $covered = [Collections.Generic.List[object]]::new()
                         $pending = [Collections.Generic.List[string]]::new()

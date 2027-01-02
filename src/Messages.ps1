@@ -823,7 +823,7 @@ function Format-CWListLine {
 
 function Get-CWStartScopeLines {
     # 監視の開始の、確かめた範囲と確かめていない範囲（5.5）。Coverage: 使う取得元ごとに1つ。
-    # @{ Source; Read = 最後まで取れたか; Unread = 読めない記録の数;
+    # @{ Source; Read = 最後まで取れたことがあるか; FailedSince = 取得できない間が始まった判定の回（今回取れていれば $null）; Unread = 続いている読めない記録の数;
     #    Since = NVD のとき、@{ Name; Since; Versioned = 設定に版を書いたか } の一覧; Pending = NVD がまだ確かめていない名前 }。
     # Counts: @{ Products; Software }（監視製品の数）。
     param([AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
@@ -834,6 +834,9 @@ function Get-CWStartScopeLines {
         $label = Get-CWSourceLabel ([string]$entry['Source'])
         $since = Get-CWItems $entry['Since']
         $pending = Get-CWItems $entry['Pending']
+        # 前に取れた内容で判定した取得元。それより後の変更は入っていないので、「全件」とは書かない。
+        $stale = ''
+        if ($entry['Read'] -and $entry['FailedSince']) { $stale = ' は ' + (Format-CWShownTime -Time $entry['FailedSince'] -Zone $Zone) + ' から取得できず（前に取れた内容を使った）' }
         if ([string]$entry['Source'] -ceq 'NVD') {
             # 版を書いたソフトは、すべての年を確かめている。最近のものに限るのは、版で決められないものだけ（7.1）。
             $all = [string[]]@(foreach ($item in $since) { if ($item['Versioned']) { [string]$item['Name'] } })
@@ -855,8 +858,10 @@ function Get-CWStartScopeLines {
                 }
             }
             if ($pending.Count -gt 0) { $unchecked.Add($label + ' は、' + ($pending -join '、') + ' をまだ確かめていない') }
+            if ($stale) { $unchecked.Add($label + $stale) }
         }
         elseif (-not $entry['Read']) { $unchecked.Add($label + ' は取得できず') }
+        elseif ($entry['FailedSince']) { $unchecked.Add($label + $stale) }
         # AWS のページは、直った CVE のすべてを載せてはいないので、「全件」とは書かない（7.1）。
         elseif ([string]$entry['Source'] -ceq 'RdsMySQL') { $checked.Add($label + ' は AWS のページにある分') }
         else { $whole.Add($label) }
