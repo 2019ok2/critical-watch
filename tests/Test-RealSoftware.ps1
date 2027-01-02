@@ -38,6 +38,7 @@ if (-not $Online) {
 . (Join-Path $PSScriptRoot 'Assert.ps1')
 . (Join-Path $script:CWRepositoryRoot 'src\Load.ps1')
 . (Join-Path $PSScriptRoot 'RealCount.ps1')
+. (Join-Path $PSScriptRoot 'NvdAnswer.ps1')
 
 # 版を書くソフト: 設定に書く名前、版と、NVD の検索に使う CPE。約1年前の版と、サポートの終わった版と、2019年の版（Java の 8u202、ImageMagick の
 # 7.0.8-27）。Erlang/OTP と Vault は、系列ごとの修正版を、続けて並べて書く公開元。Vault の 1.13.11 は、公開元が、直った版（1.13.12）を
@@ -592,10 +593,9 @@ function Test-TestRecent($Cve) { return $script:kev.Contains([string]$Cve['id'])
 function Read-TestSearch([string]$Cpe) {
     # NVD の公式の検索: その CPE に影響ありの CVE。要求の間は、6.5秒空ける。多くの CPE を続けて聞くので、その間に NVD が一時の失敗
     # （HTTP 500 など。約9分続いたことがある。15章の実験 BQ）を返すと、約50分のテストを、初めからやり直すことになる。それを避ける
-    # ため、合わせて約31分まで待って、聞き直す。最後まで答えなければ、失敗する。
-    Start-Sleep -Milliseconds 6500
+    # ため、合わせて約31分まで待って、聞き直す。最後まで答えなければ、失敗する。件数の足りない応答も、聞き直す（tests\NvdAnswer.ps1）。
     $url = 'https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:' + $Cpe.Replace('\', '%5C') + '&isVulnerable&resultsPerPage=2000&startIndex=0'
-    $found = ConvertFrom-CWJson -Text ([string](Invoke-CWHttpGet -Url $url -WaitSeconds 10, 30, 60, 120, 240, 480, 900)['Text'])
+    $found = ConvertFrom-CWJson -Text (Get-TestNvdAnswer -Url $url -WaitSeconds 10, 30, 60, 120, 240, 480, 900).Text
     Assert-CWEqual ([int]$found['totalResults']) @($found['vulnerabilities']).Count ('NVD の検索の答えが、1つの応答に収まった: ' + $Cpe)
     return , @(foreach ($item in $found['vulnerabilities']) { $item['cve'] })
 }
