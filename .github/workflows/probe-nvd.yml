@@ -1,4 +1,4 @@
-# 試し用。入れない。NVD の検索が HTTP 500 を返すときに、どのくらい続くか、どの聞き方なら答えるかを見る。
+# 試し用。入れない。NVD の検索が失敗したとき、同じつなぎ方（クッキーを持つ）で聞き直すのと、新しくつないで聞くので、答えが違うかを見る。
 name: 試し（NVD の検索）
 on:
   push:
@@ -8,29 +8,30 @@ jobs:
   ask:
     name: NVD の検索
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - name: 聞く
         run: |
-          get() {
-            line=$(curl -sS --compressed -m 90 -A CriticalWatch -o "$RUNNER_TEMP/out" -D "$RUNNER_TEMP/head" -w '%{http_code} %{time_total}s %{size_download}B' "https://services.nvd.nist.gov/rest/json/cves/2.0?$2" 2>&1)
+          jar="$RUNNER_TEMP/jar"; : > "$jar"
+          get() { # 名前 クッキー(same か new) CPE
+            if [ "$2" = same ]; then use="-b $jar -c $jar"; else use=""; fi
+            line=$(curl -sS --http1.1 --compressed -m 60 $use -A CriticalWatch -o "$RUNNER_TEMP/out" -D "$RUNNER_TEMP/head" -w '%{http_code} %{time_starttransfer}s %{time_total}s %{remote_ip}' "https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=$3&isVulnerable&resultsPerPage=2000&startIndex=0" 2>/dev/null) || true
             code=${line%% *}
-            total=$(grep -o '"totalResults":[0-9]*' "$RUNNER_TEMP/out" | head -1)
-            echo "$(date -u +%T) $1 $line ${total:--} $(grep -i '^message:\|^retry-after:\|^x-cache\|^age:' "$RUNNER_TEMP/head" | tr -d '\r' | tr '\n' ' ')"
+            echo "$(date -u +%T) $1 $2 ${line:--} $(grep -o '"totalResults":[0-9]*' "$RUNNER_TEMP/out" 2>/dev/null | head -1) $(grep -i '^set-cookie:' "$RUNNER_TEMP/head" | sed 's/^[^:]*: *\([^=]*\)=.*/cookie:\1/' | tr '\n' ' ')"
+            : > "$RUNNER_TEMP/out"
             sleep 7
           }
-          ask() {
-            cpe="cpe:2.3:$(printf %s "$1" | sed 's/\\/%5C/g')"
-            get "$1" "cpeName=$cpe&isVulnerable&resultsPerPage=2000&startIndex=0"
-            [ "$code" = 200 ] && return
-            head -c 300 "$RUNNER_TEMP/out"; echo
-            get "  isVulnerable なし" "cpeName=$cpe&resultsPerPage=2000&startIndex=0"
-            get "  1回に20件" "cpeName=$cpe&isVulnerable&resultsPerPage=20&startIndex=0"
-            get "  もう一度" "cpeName=$cpe&isVulnerable&resultsPerPage=2000&startIndex=0"
-          }
-          for i in 1 2 3; do ask 'a:samba:samba:4.22.3:*:*:*:*:*:*:*'; done
-          { grep -o "Cpe = '[^']*'" tests/Test-RealSoftware.ps1 | cut -d"'" -f2; grep -o "'a:oracle:jdk:[^']*'" tests/Test-RealSoftware.ps1 | tr -d "'" | grep -v 'update$'; } | sort -u | grep -v samba | while IFS= read -r cpe; do ask "$cpe"; done
-          ask 'a:samba:samba:4.22.3:*:*:*:*:*:*:*'
+          first=1
+          { grep -o "Cpe = '[^']*'" tests/Test-RealSoftware.ps1 | cut -d"'" -f2; grep -o "'a:oracle:jdk:[^']*'" tests/Test-RealSoftware.ps1 | tr -d "'" | grep -v 'update$'; } | sort -u | while IFS= read -r name; do
+            cpe="cpe:2.3:$(printf %s "$name" | sed 's/\\/%5C/g')"
+            get "$name" same "$cpe"
+            if [ $first = 1 ]; then first=0; echo '--- 応答のヘッダー'; tr -d '\r' < "$RUNNER_TEMP/head" | sed 's/^\([Ss]et-[Cc]ookie: [^=]*\)=[^;]*/\1=(略)/'; echo '---'; fi
+            for i in 1 2 3; do
+              [ "$code" = 200 ] && break
+              get "   聞き直し$i" new "$cpe"; fresh=$code
+              get "   聞き直し$i" same "$cpe"
+            done
+          done
