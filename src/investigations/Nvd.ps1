@@ -130,9 +130,13 @@ function New-CWNvdFeedReader {
 function Read-CWNvdChanges {
     # NVD の変更分のファイル（直近の約8日に変更された CVE。7.1 の「API から読めないとき」）から、From から後に変更された CVE を、Each に渡す
     # （Read-CWNvdRange と同じ形）。同じ収集の中の2つの NVD の調査は、同じ応答を使う。
+    # 受け取れなければ、例外の Data['CWNvdDown'] に、印を付ける（Read-CWNvdRange と同じ）。
     # 返すもの: @{ Total = 渡した CVE の数; Oldest、Newest = ファイルにある、いちばん古い更新日時と、いちばん新しい更新日時; Made = ファイルが作られた時刻 }。
     param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$From, [Parameter(Mandatory = $true)][scriptblock]$Each)
-    if ($null -eq $Context['NvdChanges']) { $Context['NvdChanges'] = Get-CWSiteResponse -Context $Context -Plan ([ordered]@{ Conditional = $false; Responses = @{} }) -Url ($script:CWNvdFeedUrl + 'modified.json.gz') -Packed -LimitSeconds $script:CWNvdChangesLimitSeconds }
+    if ($null -eq $Context['NvdChanges']) {
+        try { $Context['NvdChanges'] = Get-CWSiteResponse -Context $Context -Plan ([ordered]@{ Conditional = $false; Responses = @{} }) -Url ($script:CWNvdFeedUrl + 'modified.json.gz') -Packed -LimitSeconds $script:CWNvdChangesLimitSeconds }
+        catch { $_.Exception.GetBaseException().Data['CWNvdDown'] = $true; throw }
+    }
     $response = $Context['NvdChanges']
     $made = [DateTimeOffset]::ParseExact([string]$response.Entry['LastModified'], 'r', $script:CWInvestigateInvariant)
     # 更新日時は、世界時で、いつも同じ書き方なので、文字のまま比べる（Read-CWNvdTimes と同じ）。
@@ -190,9 +194,10 @@ function Read-CWNvdNext {
     $now = & $Context.Clock
     try { $file = Read-CWNvdChanges -Context $Context -From $from -Each $Each }
     catch {
-        $down += '。変更分のファイルも読めない: ' + $_.Exception.Message
-        # 前に補えたファイルが、まだ古くなければ、補えている。ファイルの受け取りが1回失敗するたびに、知らせないため。
-        if (-not (Test-CWKey $Previous 'Covered') -or -not $Previous['Covered'] -or ($now - (ConvertFrom-CWTimeText ([string]$Previous['Made']))).TotalHours -gt $script:CWNvdChangesHours) { throw $down }
+        $down = '変更分のファイルも読めない: ' + $_.Exception.Message + '。API から読めない理由: ' + $down
+        # 前に補えたファイルが、まだ古くなければ、補えている。ファイルの受け取りが1回失敗するたびに、知らせないため。受け取れても読めないときは、
+        # NVD の書き方が変わったことがあるので、隠さない。
+        if (-not $_.Exception.GetBaseException().Data['CWNvdDown'] -or -not (Test-CWKey $Previous 'Covered') -or -not $Previous['Covered'] -or ($now - (ConvertFrom-CWTimeText ([string]$Previous['Made']))).TotalHours -gt $script:CWNvdChangesHours) { throw $down }
         & $Clear
         return [ordered]@{ Start = $from; End = $from; Total = 0; Failure = $down; Place = [ordered]@{ Covered = $true; Made = $Previous['Made']; Reached = (Format-CWTimeText $from) } }
     }

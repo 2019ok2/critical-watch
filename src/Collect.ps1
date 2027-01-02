@@ -980,7 +980,11 @@ function Invoke-CWCollection {
         foreach ($problem in $current) {
             if ([string]$problem['Type'] -cne 'SourceFailed') { continue }
             $failed.Add([string]$problem['Subject'])
-            if (-not (Test-CWKey $problem 'Continues') -or -not $problem['Continues']) { $notRead.Add([string]$problem['Subject']) }
+            # NVD の変更分のファイルで読めたものがあれば、補えていなくても（抜けがあるか、ファイルが古い）、入れない。
+            $newest = $resolved[[string]$problem['Subject']].Newest
+            if ((Test-CWKey $problem 'Continues') -and $problem['Continues']) { continue }
+            if ($null -ne $newest -and (Test-CWKey $newest 'Count') -and [int]$newest['Count'] -gt 0) { continue }
+            $notRead.Add([string]$problem['Subject'])
         }
         if ($null -ne $rds) { $rds['Failed'] = $failed -ccontains 'RdsMySQL' }
         # 読めないファイルは、人が別の場所に移すまで続く（5.6）。

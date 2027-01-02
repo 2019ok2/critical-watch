@@ -28,16 +28,27 @@ if (-not $Online) {
 
 # 監視するソフト。ファイルで補った重大な CVE が、判定に届くかも確かめるために、今のファイルで、直近の1日に変わった、スコアが 9.0 以上の CVE の製品も、5つまで入れる。
 $softwareNames = [Collections.Generic.List[string]]::new([string[]]@('Apache Tomcat', 'Jenkins', 'GitLab', 'Grafana', 'WordPress'))
+$softwareKeys = [Collections.Generic.HashSet[string]]::new([string[]]@(foreach ($name in $softwareNames) { ConvertTo-CWNameWords $name }), [StringComparer]::Ordinal)
 $file = ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip (Invoke-CWHttpGet -Url ($script:CWNvdFeedUrl + 'modified.json.gz') -Packed)['Bytes'])))
 foreach ($item in ($file['vulnerabilities'] | Sort-Object { [string]$_['cve']['lastModified'] } -Descending)) {
     $cve = $item['cve']
     if ($softwareNames.Count -ge 10 -or (ConvertFrom-CWTimeText ([string]$cve['lastModified'])) -lt [DateTimeOffset]::UtcNow.AddDays(-1)) { break }
-    if ([string]$cve['vulnStatus'] -ceq 'Rejected' -or -not (Test-CWKey $cve 'affected')) { continue }
+    if ([string]$cve['vulnStatus'] -ceq 'Rejected' -or -not (Test-CWKey $cve 'affected') -or -not (Test-CWKey $cve 'metrics')) { continue }
     $top = 0
     foreach ($list in $cve['metrics'].Values) { foreach ($metric in $list) { if (Test-CWKey $metric 'cvssData') { $top = [Math]::Max($top, [double]$metric['cvssData']['baseScore']) } } }
-    $product = [string]$cve['affected'][0]['affectedData'][0]['product']
-    # 1語の名前は、ほかの製品にも多く当たり、時間がかかる。
-    if ($top -ge 9 -and $product -cmatch '^[A-Za-z0-9.-]+( [A-Za-z0-9.-]+)+$' -and $softwareNames -cnotcontains $product) { $softwareNames.Add($product) }
+    if ($top -lt 9) { continue }
+    foreach ($source in $cve['affected']) {
+        if (-not (Test-CWKey $source 'affectedData')) { continue }
+        foreach ($entry in $source['affectedData']) {
+            if ($softwareNames.Count -ge 10 -or -not (Test-CWKey $entry 'product')) { continue }
+            $product = [string]$entry['product']
+            # 1語の名前は、ほかの製品にも多く当たり、時間がかかるので、選ばない。MySQL は、基本の製品として書いてある。
+            if ($product -cnotmatch '^[A-Za-z0-9.-]+( [A-Za-z0-9.-]+)+$' -or $product -match 'mysql') { continue }
+            # 収集が、ほかの名前でも当てるもの（「Server」で終わる名前など）は、(3) の比べに使えない。
+            $key = ConvertTo-CWNameWords $product
+            if ((Get-CWNamePhrases $key).Length -eq 1 -and $softwareKeys.Add($key)) { $softwareNames.Add($product) }
+        }
+    }
 }
 $shown = $softwareNames -join '、'
 Write-Output ('監視するソフト: ' + $shown)
@@ -160,7 +171,7 @@ Assert-CWEqual 0 $different.Count ('(3) 判定が使うスコアが、ファイ�
 Assert-CWEqual ([string]$turn.Nvd['RunId']) ([string]$turn.Judgement['Inputs']['NVD']) '(3) 判定が、ファイルで補った回の記録まで使った。'
 # 判定の記録には、中身が変わったものは Changed に、同じだったものは Seen に入る（docs/design.md 7.2）。
 $judged = [Collections.Generic.HashSet[string]]::new([string[]]@($turn.Judgement['Changed'].Keys), [StringComparer]::Ordinal)
-foreach ($list in $turn.Judgement['Seen']['NVD'].Values) { $judged.UnionWith([string[]](Get-CWItems $list)) }
+if (Test-CWKey $turn.Judgement['Seen'] 'NVD') { foreach ($list in $turn.Judgement['Seen']['NVD'].Values) { $judged.UnionWith([string[]](Get-CWItems $list)) } }
 $high = [string[]]@(foreach ($key in $hits.Keys) { if ($scores[$key] -and [double]::Parse($scores[$key].Split(' ')[0], [Globalization.CultureInfo]::InvariantCulture) -ge 9) { $key } })
 $lost = [string[]]@(foreach ($key in $high) { if (-not $judged.Contains($key)) { $key } })
 Assert-CWEqual 0 $lost.Length ('(3) スコアが 9.0 以上のものが、判定に残った。残っていないもの: ' + ($lost -join '、'))
