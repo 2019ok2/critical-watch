@@ -1,0 +1,27 @@
+# 一時の試し。言葉を読む処理が動くかを、言語パックを入れずに、先に見る。rebuild に入れる前に消す。
+name: 試し（言葉を読む処理）
+
+on:
+  push:
+    branches: [claude/project-thread-yzu9vo]
+    paths: ['.github/workflows/readme-quick.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  quick:
+    name: 言葉を読む処理
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - shell: powershell
+        run: |
+          $text = [IO.File]::ReadAllText((Join-Path $PWD '.github\probe\Labels.ps1'))
+          $text = $text.Replace('Install-Language -Language ja-JP -ExcludeFeatures -ErrorAction Stop | Out-String', "'skip'")
+          $text = $text.Replace("-Filter '*.resources.dll'", "-Filter '*.dll'").Replace("'_ja_|\\ja\\'", "'\\TaskScheduler\\|\\System\.Management\.Automation\\|\\Microsoft\.PowerShell\.'")
+          $text = $text.Replace("Commands\.Utility))\.resources'", "Commands\.Utility))\.dll'").Replace('0x0411', '0x0409').Replace('System32\ja-JP', 'System32\en-US').Replace("(?i)ja-JP", "(?i)en-US").Replace("(?i)\\ja-JP\\", "(?i)\\en-US\\")
+          [IO.File]::WriteAllText((Join-Path $PWD 'quick.ps1'), $text, [Text.UTF8Encoding]::new($true))
+          powershell.exe -NoProfile -File quick.ps1
