@@ -1,4 +1,4 @@
-# 試し用。入れない。NVD の検索が HTTP 500 を返した CPE を、もう一度聞き、一時のものかを見る。ほかの CPE も、1回ずつ聞く。
+# 試し用。入れない。NVD の検索が HTTP 500 を返すときに、どのくらい続くか、どの聞き方なら答えるかを見る。
 name: 試し（NVD の検索）
 on:
   push:
@@ -15,13 +15,22 @@ jobs:
         with: { persist-credentials: false }
       - name: 聞く
         run: |
-          ask() {
-            url="https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:$(printf %s "$1" | sed 's/\\/%5C/g')&isVulnerable&resultsPerPage=2000&startIndex=0"
-            line=$(curl -sS --compressed -m 90 -A CriticalWatch -o "$RUNNER_TEMP/out" -D "$RUNNER_TEMP/head" -w '%{http_code} %{time_total}s %{size_download}B' "$url" 2>&1)
+          get() {
+            line=$(curl -sS --compressed -m 90 -A CriticalWatch -o "$RUNNER_TEMP/out" -D "$RUNNER_TEMP/head" -w '%{http_code} %{time_total}s %{size_download}B' "https://services.nvd.nist.gov/rest/json/cves/2.0?$2" 2>&1)
+            code=${line%% *}
             total=$(grep -o '"totalResults":[0-9]*' "$RUNNER_TEMP/out" | head -1)
-            echo "$(date -u +%T) $line ${total:--} $1 $(grep -i '^message:\|^retry-after:' "$RUNNER_TEMP/head" | tr -d '\r' | tr '\n' ' ')"
+            echo "$(date -u +%T) $1 $line ${total:--} $(grep -i '^message:\|^retry-after:\|^x-cache\|^age:' "$RUNNER_TEMP/head" | tr -d '\r' | tr '\n' ' ')"
             sleep 7
           }
-          for i in 1 2 3; do ask 'a:grafana:grafana:12.3.1:*:*:*:-:*:*:*'; ask 'a:grafana:grafana:13.2.8:*:*:*:-:*:*:*'; done
-          ask 'a:grafana:grafana:12.3.1:*:*:*:*:*:*:*'
-          grep -o "Cpe = '[^']*'" tests/Test-RealSoftware.ps1 | cut -d"'" -f2 | grep -v grafana | while IFS= read -r cpe; do ask "$cpe"; done
+          ask() {
+            cpe="cpe:2.3:$(printf %s "$1" | sed 's/\\/%5C/g')"
+            get "$1" "cpeName=$cpe&isVulnerable&resultsPerPage=2000&startIndex=0"
+            [ "$code" = 200 ] && return
+            head -c 300 "$RUNNER_TEMP/out"; echo
+            get "  isVulnerable なし" "cpeName=$cpe&resultsPerPage=2000&startIndex=0"
+            get "  1回に20件" "cpeName=$cpe&isVulnerable&resultsPerPage=20&startIndex=0"
+            get "  もう一度" "cpeName=$cpe&isVulnerable&resultsPerPage=2000&startIndex=0"
+          }
+          for i in 1 2 3; do ask 'a:samba:samba:4.22.3:*:*:*:*:*:*:*'; done
+          { grep -o "Cpe = '[^']*'" tests/Test-RealSoftware.ps1 | cut -d"'" -f2; grep -o "'a:oracle:jdk:[^']*'" tests/Test-RealSoftware.ps1 | tr -d "'" | grep -v 'update$'; } | sort -u | grep -v samba | while IFS= read -r cpe; do ask "$cpe"; done
+          ask 'a:samba:samba:4.22.3:*:*:*:*:*:*:*'
