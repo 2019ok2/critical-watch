@@ -79,9 +79,8 @@ function Invoke-CWNvdScoreInvestigation {
             # 変更分のファイルで補った。取れた中身は、判定に使う。
             $record['Result'] = 'Failed'
             $record['Failure'] = $changed.Failure
-            $record['Covered'] = $changed.Covered
             $record['Position'] = $previous['Position']
-            $record['Reached'] = Format-CWTimeText $changed.Reached
+            foreach ($name in $changed.Place.Keys) { $record[$name] = $changed.Place[$name] }
             $line = '取得できず。' + $changed.Failure + '。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録。続きの位置は進めない'
         }
     }

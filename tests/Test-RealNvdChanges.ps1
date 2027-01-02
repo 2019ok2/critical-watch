@@ -8,11 +8,12 @@
 #   (3) 調査の記録が、テストがファイルを JSON として読んだものと同じ。続きの位置より後に変わった CVE のうち、名前に当たるものと、スコアの表の CVE。
 #   (4) ファイルに、変更が抜けていない。続きの位置から、ファイルのいちばん新しい更新日時までの件数を、API の総件数と比べる。総件数は、NVD の機械が
 #       古くても、正しい（15章の実験 BR）。ファイルが作られた後に、また変わった CVE は、API の期間から出るので、その数までは、抜けを見分けられない。
-#   (5) API にもつなぐ回: 同じ続きの位置から読み直し、最後まで読め、位置が進み、失敗が終わる。そのときの NVD が古い応答しか返さなければ、本物の故障で、
+#   (5) 続けて、API にも、ファイルにもつながらない回: 前に補えたファイルが、作られてから6時間以内なので、補えているままにして、もう一度は知らせない。
+#   (6) API にもつなぐ回: 同じ続きの位置から読み直し、最後まで読め、位置が進み、失敗が終わる。そのときの NVD が古い応答しか返さなければ、本物の故障で、
 #       ファイルに切り替わることを確かめる。
-#   (6) API にも、ファイルにもつながらない回: 観測の無い「取得できず」で終わり、続きの位置は、前のまま。補えなくなったことを知らせる。
-#   (7) 収集の時計を2日後にして、API にだけつながらない回: ファイルが作り直されていないので、補えていないものとして知らせる。
-#   (8) 続きの位置が、ファイルのいちばん古い変更より前なら、抜けがあるので、補えていないとする。前の調査がもう読んだ更新日時より前のものは、渡さない。
+#   (7) 収集の時計を7時間後にして、どちらにもつながらない回: 観測の無い「取得できず」で終わり、続きの位置は、前のまま。補えなくなったことを知らせる。
+#   (8) 収集の時計を2日後にして、API にだけつながらない回: ファイルが作り直されていないので、補えていないものとする。
+#   (9) 続きの位置が、ファイルのいちばん古い変更より前なら、抜けがあるので、補えていないとする。前の調査がもう読んだ更新日時より前のものは、渡さない。
 #   動かし方: tests\Test-RealNvdChanges.ps1 -Online
 param([switch]$Online)
 $ErrorActionPreference = 'Stop'
@@ -72,6 +73,13 @@ function Get-TestFailure($Turn, [string]$Name) {
     return $null
 }
 
+function Get-TestRaised($Turn) {
+    # その回に知らせた「取得元の失敗」の発生の数。
+    $count = 0
+    foreach ($event in (Get-CWItems $Turn.Judgement['ProblemEvents'])) { if ([string]$event['Type'] -ceq 'SourceFailed' -and [string]$event['State'] -ceq 'Raised') { $count++ } }
+    return $count
+}
+
 function Assert-TestFailed($Turn, [string]$Part, [string[]]$Names, $Before, [bool]$Covered) {
     # 「取得できず」で終わった調査（Names）。Before = 続きの位置を比べる、前の回。Covered = ファイルで補えた回か。
     foreach ($name in $Names) {
@@ -104,7 +112,7 @@ $turn = Invoke-TestTurn
 Assert-TestFailed $turn '(2)' @('Nvd', 'Score') $whole $true
 Assert-CWEqual 1 $turn.File '(2) ファイルは、1回だけ取る。'
 Assert-CWEqual 1 $turn.Api '(2) API には、1つ目の調査だけが聞く。'
-$messages = @(Get-CWItems $turn.Judgement['Messages'] | Where-Object { $_['Id'] -clike '*_source-failed-*_raised' })
+$messages = @(foreach ($message in (Get-CWItems $turn.Judgement['Messages'])) { if ([string]$message['Id'] -clike '*_source-failed-*_raised') { $message } })
 Assert-CWEqual 2 $messages.Count '(2) 取得元の失敗を、調査ごとに1回知らせる。'
 foreach ($message in $messages) {
     $shown = @(foreach ($block in (ConvertFrom-CWJson -Text ([string]$message['Text']))['attachments'][0]['content']['body']) { [string]$block['inlines'][0]['text'] }) -join ' / '
@@ -137,9 +145,14 @@ $scores = (Read-CWNvdScoreTable -DataDirectory $data -Id ([string]$turn.Judgemen
 $different = @(foreach ($line in $lines) { $words = $line.Split([char[]]@(' '), 2); $value = ''; if ($words.Length -gt 1) { $value = $words[1] }; if (-not $scores.ContainsKey($words[0]) -or $scores[$words[0]] -cne $value) { $words[0] } })
 Assert-CWEqual 0 $different.Count ('(3) 判定が使うスコアが、ファイルの値になっている。違うもの: ' + (($different | Select-Object -First 10) -join '、'))
 Assert-CWEqual ([string]$turn.Nvd['RunId']) ([string]$turn.Judgement['Inputs']['NVD']) '(3) 判定が、ファイルで補った回の記録まで使った。'
-$seen = @(Get-CWItems $turn.Judgement['Seen']['NVD'] | Where-Object { $hits.ContainsKey([string]$_) })
-if ($seen.Count -eq 0) { Write-Output '確かめていない: (3) ファイルで補った CVE が、判定に残ること（高いスコアのものが、無かった）' }
-Write-Output ('確かめた: (3) 続きの位置より後の ' + $times.Count + ' 件と、名前に当たる ' + $hits.Count + ' 件が、ファイルと同じ。判定に残ったもの ' + $seen.Count + ' 件')
+# 判定の記録には、中身が変わったものは Changed に、同じだったものは Seen に入る（docs/design.md 7.2）。
+$judged = [Collections.Generic.HashSet[string]]::new([string[]]@($turn.Judgement['Changed'].Keys), [StringComparer]::Ordinal)
+foreach ($list in $turn.Judgement['Seen']['NVD'].Values) { $judged.UnionWith([string[]](Get-CWItems $list)) }
+$high = [string[]]@(foreach ($key in $hits.Keys) { if ($scores[$key] -and [double]::Parse($scores[$key].Split(' ')[0], [Globalization.CultureInfo]::InvariantCulture) -ge 9) { $key } })
+$lost = [string[]]@(foreach ($key in $high) { if (-not $judged.Contains($key)) { $key } })
+Assert-CWEqual 0 $lost.Length ('(3) スコアが 9.0 以上のものが、判定に残った。残っていないもの: ' + ($lost -join '、'))
+if ($high.Length -eq 0) { Write-Output '確かめていない: (3) ファイルで補った CVE が、判定に残ること（スコアが 9.0 以上のものが、無かった）' }
+Write-Output ('確かめた: (3) 続きの位置より後の ' + $times.Count + ' 件と、名前に当たる ' + $hits.Count + ' 件が、ファイルと同じ。スコアが 9.0 以上の ' + $high.Length + ' 件が、判定に残った')
 
 # (4) ファイルの件数と、API の総件数。
 function Get-TestTotal([DateTimeOffset]$Start, [DateTimeOffset]$End) {
@@ -159,60 +172,70 @@ Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は
 $most = $before + $later - $times.Count
 if ($most -gt 0) { Write-Output ('確かめていない: (4) ファイルの抜けが 0 件であること。その後の変更のうち、ファイルに前の中身があるものの数が分からないので、多くて ' + $most + ' 件の抜けは、見分けられない') }
 
-# (5) API にもつなぐ。
+# (5) どちらにもつながらないが、前のファイルが新しい。
+$script:cut = 'https://*nvd.nist.gov/*'
+$kept = Invoke-TestTurn
+Assert-TestFailed $kept '(5)' @('Nvd', 'Score') $whole $true
+Assert-CWEqual 0 (Get-TestRaised $kept) '(5) ファイルの受け取りが失敗しただけでは、もう一度は知らせない。'
+foreach ($name in $sources.Keys) { Assert-CWEqual 0 $kept[$name]['Count'] ('(5) 観測が無い: ' + $name) }
+$reason = [string]$kept.Nvd['Failure']
+Write-Output ('確かめた: (5) 前のファイルが新しいあいだは、補えているままにした。理由: ' + $reason)
+
+# (6) API にもつなぐ。
 $script:cut = ''
 $again = Invoke-TestTurn
 $failed = [string[]]@($sources.Keys | Where-Object { $again[$_]['Result'] -ceq 'Failed' })
 foreach ($name in @($sources.Keys | Where-Object { $failed -cnotcontains $_ })) {
-    Assert-CWEqual 'Complete' $again[$name]['Result'] ('(5) API から、最後まで読めた: ' + $name)
-    Assert-CWEqual $place ([string]$again[$name]['Start']) ('(5) 前と同じ位置から読み直した: ' + $name)
-    Assert-CWEqual ([string]$again[$name]['End']) ([string]$again[$name]['Position']) ('(5) 続きの位置が進んだ: ' + $name)
-    Assert-CWTrue ($null -eq (Get-TestFailure $again $name)) ('(5) 取得元の失敗が終わった: ' + $name)
-    Write-Output ('確かめた: (5) API から、同じ続きの位置から読み直し、失敗が終わった: ' + $name)
+    Assert-CWEqual 'Complete' $again[$name]['Result'] ('(6) API から、最後まで読めた: ' + $name)
+    Assert-CWEqual $place ([string]$again[$name]['Start']) ('(6) 前と同じ位置から読み直した: ' + $name)
+    Assert-CWEqual ([string]$again[$name]['End']) ([string]$again[$name]['Position']) ('(6) 続きの位置が進んだ: ' + $name)
+    Assert-CWTrue ($null -eq (Get-TestFailure $again $name)) ('(6) 取得元の失敗が終わった: ' + $name)
+    Write-Output ('確かめた: (6) API から、同じ続きの位置から読み直し、失敗が終わった: ' + $name)
 }
 if ($failed.Count -gt 0) {
     $shown = $failed -join '、'
-    Assert-TestFailed $again '(5)' $failed $whole $true
-    foreach ($name in $failed) { Assert-CWEqual ([string]$turn[$name]['Reached']) ([string]$again[$name]['Start']) ('(5) 前にファイルで読んだ所から、読んだ: ' + $name) }
+    Assert-TestFailed $again '(6)' $failed $whole $true
+    foreach ($name in $failed) { Assert-CWEqual ([string]$kept[$name]['Reached']) ([string]$again[$name]['Start']) ('(6) 前にファイルで読んだ所から、読んだ: ' + $name) }
     $reason = [string]$again[$failed[0]]['Failure']
-    Write-Output ('確かめた: (5) NVD の API から読めなかったので、ファイルで補った: ' + $shown + '。API への要求 ' + $again.Api + ' 回。' + $reason)
-    Write-Output ('確かめていない: (5) API から読めるようになった回に、同じ続きの位置から読み直し、失敗が終わること: ' + $shown)
+    Write-Output ('確かめた: (6) NVD の API から読めなかったので、ファイルで補った: ' + $shown + '。API への要求 ' + $again.Api + ' 回。' + $reason)
+    Write-Output ('確かめていない: (6) API から読めるようになった回に、同じ続きの位置から読み直し、失敗が終わること: ' + $shown)
 }
 
-# (6) どちらにもつながらない。
+# (7) どちらにもつながらないまま、時間がたつ。
 $script:cut = 'https://*nvd.nist.gov/*'
-$script:shift = [TimeSpan]::FromHours(2)
+$script:shift = [TimeSpan]::FromHours(7)
 $none = Invoke-TestTurn
-Assert-TestFailed $none '(6)' @('Nvd', 'Score') $again $false
-foreach ($name in $sources.Keys) { Assert-CWTrue (-not (Test-CWKey $none[$name] 'Records') -and -not (Test-CWKey $none[$name] 'Table')) ('(6) 観測が無い: ' + $name) }
-Assert-CWEqual 2 @(Get-CWItems $none.Judgement['ProblemEvents'] | Where-Object { [string]$_['Type'] -ceq 'SourceFailed' -and [string]$_['State'] -ceq 'Raised' }).Count '(6) 補えなくなったことを、調査ごとに1回知らせる。'
+Assert-TestFailed $none '(7)' @('Nvd', 'Score') $again $false
+foreach ($name in $sources.Keys) { Assert-CWTrue (-not (Test-CWKey $none[$name] 'Records') -and -not (Test-CWKey $none[$name] 'Table')) ('(7) 観測が無い: ' + $name) }
+Assert-CWEqual 2 (Get-TestRaised $none) '(7) 補えなくなったことを、調査ごとに1回知らせる。'
 $reason = [string]$none.Nvd['Failure']
-Write-Output ('確かめた: (6) どちらにもつながらない回。理由: ' + $reason)
+Write-Output ('確かめた: (7) どちらにもつながらない回。理由: ' + $reason)
 
-# (7) API につながらず、ファイルも作り直されていない。
+# (8) API につながらず、ファイルも作り直されていない。
 $script:cut = 'https://services.nvd.nist.gov/*'
 $script:shift = [TimeSpan]::FromDays(2)
 $old = Invoke-TestTurn
-Assert-TestFailed $old '(7)' @('Nvd', 'Score') $again $false
+Assert-TestFailed $old '(8)' @('Nvd', 'Score') $again $false
 $reason = [string]$old.Nvd['Failure']
-Assert-CWTrue $reason.Contains('作り直されていない') ('(7) 理由に、ファイルが古いことを書く。理由: ' + $reason)
-Assert-CWEqual 0 @(Get-CWItems $old.Judgement['ProblemEvents'] | Where-Object { [string]$_['Type'] -ceq 'SourceFailed' }).Count '(7) 補えないままなので、もう一度は知らせない。'
-Write-Output ('確かめた: (7) ファイルも古い回。理由: ' + $reason)
+Assert-CWTrue $reason.Contains('作り直されていない') ('(8) 理由に、ファイルが古いことを書く。理由: ' + $reason)
+Assert-CWEqual 0 (Get-TestRaised $old) '(8) 補えないままなので、もう一度は知らせない。'
+Write-Output ('確かめた: (8) ファイルも古い回。理由: ' + $reason)
 
-# (8) 抜けと、もう読んだもの。
+# (9) 抜けと、もう読んだもの。
 $script:shift = [TimeSpan]::Zero
 $passed = [Collections.Generic.List[string]]::new()
 $context = [ordered]@{ Fetch = $fetch; Clock = $clock; Wait = { param($Seconds) Start-Sleep -Seconds $Seconds }; Echo = $true; Log = [IO.StreamWriter]::new([IO.Stream]::Null); Zone = [TimeZoneInfo]::Local }
 $middle = $sorted[[int]($sorted.Length / 2)]
-foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = $oldest.AddDays(-1) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = $newest })) {
+foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = @($oldest.AddDays(-1), $oldest.AddDays(-1)) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = @($newest.AddMinutes(-$script:CWNvdLagMinutes), $newest) })) {
     $passed.Clear()
     $was = [ordered]@{ Position = (Format-CWTimeText $case.Place) }
     if ($null -ne $case.Read) { $was['Reached'] = Format-CWTimeText $case.Read }
     $read = Read-CWNvdNext -Context $context -Previous $was -End ([DateTimeOffset]::UtcNow) -Label $case.Name -Each { param([string[]]$Ids, [string[]]$Bodies) $passed.AddRange($Ids) } -Clear { $passed.Clear() }
     $want = [string[]]@(foreach ($key in $all.Keys) { if ($null -eq $case.Read -or $all[$key] -ge $case.Read) { $key } })
-    Assert-CWTrue ([Collections.Generic.HashSet[string]]::new($want)).SetEquals($passed) ('(8) 渡したものが、ファイルの ' + $want.Count + ' 件と同じ: ' + $case.Name + '。渡した ' + $passed.Count + ' 件')
-    Assert-CWEqual $case.Covered $read.Covered ('(8) 補えたか: ' + $case.Name + '。' + $read.Failure)
-    Assert-CWEqual (Format-CWTimeText $case.Next) (Format-CWTimeText $read.Reached) ('(8) 次に読む所: ' + $case.Name)
-    Write-Output ('確かめた: (8) ' + $case.Name + '。渡した ' + $passed.Count + ' 件。' + $read.Failure)
+    Assert-CWTrue ([Collections.Generic.HashSet[string]]::new($want)).SetEquals($passed) ('(9) 渡したものが、ファイルの ' + $want.Count + ' 件と同じ: ' + $case.Name + '。渡した ' + $passed.Count + ' 件')
+    Assert-CWEqual $case.Covered $read.Place['Covered'] ('(9) 補えたか: ' + $case.Name + '。' + $read.Failure)
+    $next = ConvertFrom-CWTimeText ([string]$read.Place['Reached'])
+    Assert-CWTrue ($next -ge $case.Next[0] -and $next -le $case.Next[1]) ('(9) 次に読む所: ' + $case.Name)
+    Write-Output ('確かめた: (9) ' + $case.Name + '。渡した ' + $passed.Count + ' 件。' + $read.Failure)
 }
 Write-Output ('合格 Test-RealNvdChanges（PowerShell ' + $PSVersionTable.PSVersion + '）')

@@ -272,9 +272,10 @@ function Resolve-CWNvdScoreInput {
     $unreadable = [Collections.Generic.List[string]]::new()
     foreach ($id in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
         if ($PreviousInput -and [string]::CompareOrdinal($id, $PreviousInput) -le 0) { continue }
-        $result.Input = $id
         $record = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'NVDScore' -Id $id
         if ($null -eq $record) { $unreadable.Add('sites\NVDScore\' + $id + '.json'); continue }
+        # 判定は、ここまでの記録を重ねて使う（Read-CWNvdScoreTable）ので、読めた記録だけを指す。
+        $result.Input = $id
         $result.Newest = $record
         if ([string]$record['Result'] -ceq 'Unused') { $result.Completed = $null; continue }
         if ([string]$record['Result'] -ceq 'Complete') { $result.Completed = $id }
@@ -947,9 +948,13 @@ function Invoke-CWCollection {
             if ($kind -ceq 'Failed') { $current.Add([ordered]@{ Type = 'SourceFailed'; Subject = $name; Detail = [string]$newest['Failure']; Continues = ((Test-CWKey $newest 'Covered') -and [bool]$newest['Covered']) }) }
             if ($kind -ceq '' -or $kind -ceq 'Failed') {
                 # 新しい記録が無いか、取得できなかった。前に読めた記録についての問題は、そのままにする。
+                # NVD の変更分のファイルに、読めない記録があれば、前からのものと合わせて知らせる（7.1 の「API から読めないとき」）。
+                $own = @()
+                if ($name -ceq 'NVD' -and $null -ne $newest) { $own = Get-CWItems $newest['Unread'] }
+                if ($own.Count -gt 0) { $current.Add((Get-CWUnreadProblem -Source $name -Unread $own)) }
                 foreach ($problem in $previousProblems) {
                     if ([string]$problem['Subject'] -cne $name) { continue }
-                    if ([string]$problem['Type'] -ceq 'SourceUnread' -or ($kind -ceq '' -and [string]$problem['Type'] -ceq 'SourceFailed')) { $current.Add($problem) }
+                    if (([string]$problem['Type'] -ceq 'SourceUnread' -and $own.Count -eq 0) -or ($kind -ceq '' -and [string]$problem['Type'] -ceq 'SourceFailed')) { $current.Add($problem) }
                 }
             }
             elseif ($kind -cne 'Unused') {
@@ -970,7 +975,13 @@ function Invoke-CWCollection {
             foreach ($part in @('Status', 'File')) { if ($parts[$part]) { $texts.Add([string]$parts[$part]) } }
             if ($texts.Count -gt 0) { $current.Add([ordered]@{ Type = 'SourceWarning'; Subject = $name; Detail = ($texts.ToArray() -join '。'); Parts = $parts }) }
         }
-        foreach ($problem in $current) { if ([string]$problem['Type'] -ceq 'SourceFailed') { $failed.Add([string]$problem['Subject']) } }
+        # NotRead = この回に、何も読めていない取得元。出来事の知らせに、「今回は取得できず」と書く。
+        $notRead = [Collections.Generic.List[string]]::new()
+        foreach ($problem in $current) {
+            if ([string]$problem['Type'] -cne 'SourceFailed') { continue }
+            $failed.Add([string]$problem['Subject'])
+            if (-not (Test-CWKey $problem 'Continues') -or -not $problem['Continues']) { $notRead.Add([string]$problem['Subject']) }
+        }
         if ($null -ne $rds) { $rds['Failed'] = $failed -ccontains 'RdsMySQL' }
         # 読めないファイルは、人が別の場所に移すまで続く（5.6）。
         foreach ($problem in $previousProblems) {
@@ -1007,7 +1018,7 @@ function Invoke-CWCollection {
             foreach ($event in $events) {
                 if ([string]$event['Level'] -ceq 'Important') { continue }
                 $urgent++
-                $message = New-CWEventMessage -Event $event -Failed $failed.ToArray() -Rds $rds -Collection $runId -Zone $Zone
+                $message = New-CWEventMessage -Event $event -Failed $notRead.ToArray() -Rds $rds -Collection $runId -Zone $Zone
                 $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
             }
             if ($null -ne $start) {

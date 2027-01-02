@@ -208,7 +208,7 @@ function Save-CWSiteRecord {
     Write-CWNewFile -Path $path -Text (ConvertTo-CWJson $Record)
     Write-CWProgress $Context ($script:CWSiteLabels[$source] + ' の調査: ' + $Line)
     foreach ($entry in (Get-CWItems $Record['Unread'])) {
-        if ([string]$Record['Result'] -ceq 'Partial') { Write-CWProgress $Context ($script:CWSiteLabels[$source] + ' の調査: 読めない記録: ' + (Get-CWUnreadText $entry -1)) }
+        if (@('Partial', 'Failed') -ccontains [string]$Record['Result']) { Write-CWProgress $Context ($script:CWSiteLabels[$source] + ' の調査: 読めない記録: ' + (Get-CWUnreadText $entry -1)) }
     }
     return [ordered]@{ RunId = [string]$Record['RunId']; Source = $source; Result = [string]$Record['Result'] }
 }
