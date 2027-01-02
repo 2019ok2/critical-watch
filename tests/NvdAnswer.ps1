@@ -77,5 +77,5 @@ function Read-TestNvdRange([DateTimeOffset]$Start, [DateTimeOffset]$End) {
     [Array]::Sort($newest, [StringComparer]::Ordinal)
     $rest = [DateTimeOffset]::Parse($newest[0], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal)
     if ($newest[0] -ceq $from) { $rest = $rest.AddMilliseconds(1) }
-    if ($rest -le $End) { Read-TestNvdRange $rest $End }
+    if ($rest -lt $End) { Read-TestNvdRange $rest $End }
 }
