@@ -1,17 +1,24 @@
-# 試し用。入れない。NVD の変更の履歴で、古いままの機械に気づかない止まり方が、どのくらいあるかを数える。要求は、7秒おきに、多くて数十回。
-name: 試し（止まり方）
+# 試し用。入れない。期間の途中で更新が止まった機械が答えたときの、2つの版のコードの違いを見る。要求は、7秒おきに、多くて100回ほど。
+name: 試し（途中で止まった機械）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  stops:
-    name: 止まり方
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  inside:
+    name: 途中で止まった機械
+    runs-on: windows-2025
+    timeout-minutes: 40
     concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: probe }
-      - name: 気づかない止まり方が、どのくらいあるか
-        run: python3 -I -X utf8 probe/probe/stops.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: 483b702fb9a5d682c4530419cf337bde9b5a60da, path: before }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: claude/nvd-ask-again, path: after }
+      - name: 比べる
+        shell: powershell
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          & "$env:GITHUB_WORKSPACE\probe\probe\inside.ps1" -Before "$env:GITHUB_WORKSPACE\before" -After "$env:GITHUB_WORKSPACE\after"
