@@ -342,7 +342,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\Schedule.ps1` | 登録されているタスクの予定の読み取り。登録も変更もしない |
 | `src\Monitor.ps1` | 1回の監視。表示していない知らせ、収集の止まり、Teams への送信の失敗を見つける |
 | `src\WindowsNotification.ps1` | Windows 通知の表示 |
-| `src\investigations\Nvd.ps1` | NVD の調査。後ろのページから前へ読む |
+| `src\investigations\Nvd.ps1` | NVD の調査。後ろのページから前へ読み、そろっていないページは、もう一度求める |
 | `src\investigations\NvdScore.ps1` | NVD のスコアの調査。初めの回は年ごとのファイル、2回目からは変更分 |
 | `src\investigations\CisaKev.ps1` | CISA KEV の調査 |
 | `src\investigations\Alas.ps1` | Amazon Linux 2023 の調査 |
@@ -378,6 +378,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealLevel.ps1` | 実際の取得元から取って、重大、重要、悪用を確認済みの判定、範囲の切り替え、出来事が、テストが別に数えたものと同じことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealFix.ps1` | 実際の取得元の、前の応答と今の応答から、修正版の有無の件数と、後から出た修正版が1回だけ届くことを、テストが別に数えたものと比べる。`-Online` を付けたときだけ動く |
 | `tests\RealCount.ps1` | 実際の取得元でのテストが共通に使う、テストの側の数え方 |
+| `tests\NvdAnswer.ps1` | テストが NVD に自分で聞くときの、応答の読み方と、そろうまでの聞き直し |
 | `tests\Test-RealTeams.ps1` | 実際の取得元から作ったメッセージを、実際の Teams に送って確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealMonitor.ps1` | 実際の CISA KEV、Amazon Linux、NVD のデータと、進めた時計で、定期報告、収集の止まり、二重に動かさないこと、NVD の間隔、個別に入れたソフトの範囲を広げることを確かめる。タスクの登録と、本物の Windows 通知の表示はしない。`-Online` を付けたときだけ動く |
 | `tests\Test-RealStreams.ps1` | 実際の Red Hat のページから取った、RHEL 8 の部品のサポートの期限を、Red Hat の別の公開データと比べ、終わる前と終わったときに、定期報告に1回ずつ載ることを、進めた時計で確かめる。`-Online` を付けたときだけ動く |

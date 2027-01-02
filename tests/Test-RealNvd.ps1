@@ -22,7 +22,9 @@
 # 収集に渡す通信の部品は、実際の通信の部品（Invoke-CWHttpGet）を呼び、受け取った応答の CVE の ID、
 # 更新日時、総件数、時刻と、(6) で使う応答の文を控えるだけで、応答は変えない。偽の取得元も、手で
 # 作ったデータも使わない。
-#   動かし方: tests\Test-RealNvd.ps1 -Online [-WaitMinute 10] [-ClockAheadMinute 5]
+#   動かし方: tests\Test-RealNvd.ps1 -Online [-ManyPages] [-WaitMinute 10] [-ClockAheadMinute 5]
+# ManyPages: 今の年のファイルだけを、無い名前で求めて、NVD の 404 を受け取る。年が明けてすぐと同じ動きになり、収集は、前の年の
+#             11月1日からの変更を、2ページ以上で読む。ページの読み方を変えたときに使う。年の後のほうになるほど、長くかかる。
 # WaitMinute: 毎時その分になるまで待ってから始める。NVD は、毎時16〜20分ごろに記録をまとめて
 #             更新するので、それをまたいで取るため。
 # ClockAheadMinute: 収集の時計だけを、この分数だけ進める。この PC の時計が進んでいるときと同じに
@@ -30,7 +32,7 @@
 #             総件数が増えることがある。(3) の、増えた回を確かめるため。増えなかった回は、(4) と
 #             (5) を確かめずに終わる（時計が進んでいるときの取りこぼしは、設計の限界。10章）。
 # Online が無いとき（オフラインの全テストから呼ばれたとき）は、省いたことを表示して終わる。
-param([switch]$Online, [ValidateRange(-1, 59)][int]$WaitMinute = -1, [ValidateRange(0, 60)][int]$ClockAheadMinute = 0)
+param([switch]$Online, [switch]$ManyPages, [ValidateRange(-1, 59)][int]$WaitMinute = -1, [ValidateRange(0, 60)][int]$ClockAheadMinute = 0)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 if (-not $Online) {
@@ -103,11 +105,13 @@ function Read-NvdReference {
 }
 
 # 収集に渡す通信の部品。実際の通信の部品を呼び、応答をそのまま返す。
+$newestFeed = '-' + [DateTime]::UtcNow.Year + '.json.gz'
 $fetch = {
     param($Request)
     $arguments = @{ Url = [string]$Request['Url']; LimitSeconds = [double]$Request['LimitSeconds']; KeepGzip = [bool]$Request['KeepGzip']; Packed = [bool]$Request['Packed'] }
     if ($Request['IfModifiedSince']) { $arguments['IfModifiedSince'] = [string]$Request['IfModifiedSince'] }
     if ($Request['IfNoneMatch']) { $arguments['IfNoneMatch'] = [string]$Request['IfNoneMatch'] }
+    if ($ManyPages) { $arguments['Url'] = $arguments['Url'].Replace($newestFeed, '-none' + $newestFeed) }
     $sent = $script:watch.Elapsed.TotalSeconds
     $response = Invoke-CWHttpGet @arguments
     $arrived = $script:watch.Elapsed.TotalSeconds
