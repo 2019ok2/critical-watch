@@ -19,6 +19,8 @@
 #       使っている、消した後の3つで、「無い」「ある」「無い」になる。
 #   (10) 本物の MySQL の接続部品6種類を、RPM、ファイルのまま、名前を変えた jar、WAR、EAR、1つにまとめた jar、Jenkins のプラグイン、
 #       Python の zip、npm の部品の中の部品として置くと、どれも、設定に書ける名前と版で出る。開けない書庫は、part-unread に出る。
+#       npm の部品は、ほかの部品の中のもの、pnpm がリンクで並べたもの、zip の中のものも、npm と pnpm が自分で答える一覧と、すべて同じ。
+#       Log4j は、書庫の名前が、部品の名前で始まる別の名前でも、版の無い名前でも、名前と版が出る。setup.py で入れた Python の部品も出る。
 #       RHEL 8 と Amazon Linux 2023 の両方で確かめる。
 #   (11) OS の配布元が脆弱性を知らせない RPM だけが、rpm-other に出る。RHEL 8 に入れた AWS の SSM エージェントと、Amazon Linux 2023 の
 #       Red Hat の、RHEL 8 とは別の製品の RPM と、補助の置き場（SPAL）の RPM は出て、Amazon Linux 2023 の基本の置き場の SSM エージェントと Corretto は出ない。
@@ -199,14 +201,26 @@ mkdir -p /opt/a/node_modules/x
 cd /opt/a/node_modules/x
 npm init -y > /dev/null
 npm install --silent @mysql/xdevapi@8.0.35
+# まとめて入れる道具（pm2）は、ほとんどの部品が、部品の中にある。pnpm は、部品をリンクで並べる。比べる相手は、npm と pnpm の答え
+npm install --silent -g --prefix /opt/n pm2@5.4.3
+(cd /opt/n && zip -qr /opt/n.zip lib)
+npm install --silent -g --prefix /srv/pnpm pnpm@9.15.4
+mkdir /opt/p
+cd /opt/p
+npm init -y > /dev/null
+/srv/pnpm/bin/pnpm install --silent --store-dir /srv/pnpm/store express@4.17.1
+{ npm ls -g --prefix /opt/n --all --parseable --long; /srv/pnpm/bin/pnpm ls --depth Infinity --parseable --long; } | grep /node_modules/ > /lists/npm
+for f in log4j-core log4j-core-agent-1.0; do cp /srv/w/WEB-INF/lib/log4j-core-2.14.1.jar /opt/a/$f.jar; done
+get https://files.pythonhosted.org/packages/64/c2/b80047c7ac2478f9501676c988a5411ed5572f35d1beff9cae07d321512c/PyYAML-5.3.1.tar.gz | tar -xz -C /srv
+(cd /srv/PyYAML-5.3.1 && python3.9 setup.py --without-libyaml install --prefix=/opt/y > /dev/null 2>&1)
 echo 'jar ではない' > /opt/a/broken.jar
-rm -rf /srv/rpm /srv/w /srv/s /srv/z /srv/app.war /srv/net.zip
+rm -rf /srv/rpm /srv/w /srv/s /srv/z /srv/app.war /srv/net.zip /srv/pnpm /srv/PyYAML-5.3.1
 cd /lists
 bash /command.sh || [ $? = 2 ]
 echo '終わり parts'
 INNER
   unshare --mount --pid --fork bash -c "mount -t proc proc '$root/proc'; for x in null zero random urandom; do touch '$root/dev/'\$x; mount --bind /dev/\$x '$root/dev/'\$x; done; chroot '$root' /bin/bash /parts.sh ${*:2}" || return 1
-  cp "$root"/lists/*.txt "$OUT/$1.txt"
+  cp "$root"/lists/*.txt "$OUT/$1.txt" && cp "$root/lists/npm" "$OUT/$1.npm"
 }
 rhelparts() { # サポートの期限が RHEL 8 と違う部品（tests/Test-RealStreams.ps1 が使う）も入れる
   image rhelparts https://registry.access.redhat.com ubi8/ubi latest '' && parts rhelparts 8 python39 python39-pip python3.11 java-1.8.0-openjdk-headless java-17-openjdk-headless dotnet-runtime-8.0
@@ -617,14 +631,26 @@ foreach ($name in @('rhelparts', 'amazonparts')) {
     Assert-CWEqual $wanted.Count $connectors.Count ($label + '同じ接続部品を、2回出さない。')
     foreach ($line in $connectors) { Assert-CWTrue ($script:CWMySqlConnectors -ccontains $line[1] -and $line[2] -cmatch $script:CWMySqlConnectorVersion) ($label + '設定の接続部品に、そのまま書ける: ' + ($line -join ' ')) }
     $parts = @($read.Software | Where-Object { $_[0] -ceq 'java' -and $_[1] -clike 'log4j-core*' } | ForEach-Object { $_[1..3] -join ' ' })
-    Assert-TestSame @('log4j-core-2.14.1.jar  /opt/a/app.ear!/app.war!/WEB-INF/lib/log4j-core-2.14.1.jar', 'log4j-core 2.14.1 /opt/a/shaded.jar') $parts ($label + '書庫の中の Log4j も出る。')
+    Assert-TestSame @(
+        'log4j-core-2.14.1.jar  /opt/a/app.ear!/app.war!/WEB-INF/lib/log4j-core-2.14.1.jar', 'log4j-core 2.14.1 /opt/a/shaded.jar'
+        'log4j-core.jar  /opt/a/log4j-core.jar', 'log4j-core 2.14.1 /opt/a/log4j-core.jar', 'log4j-core-agent-1.0.jar  /opt/a/log4j-core-agent-1.0.jar', 'log4j-core 2.14.1 /opt/a/log4j-core-agent-1.0.jar'
+    ) $parts ($label + '書庫の中の Log4j も、名前を変えた書庫のものも出る。')
+    # npm の部品。場所、名前、版。OS の配布元の RPM で入れた npm の中の部品は、出さない。
+    $told = @((Read-CWText -Path (Join-Path $wslFolder ($name + '.npm'))).Trim().Split("`n"))
+    $told += @($told -clike '/opt/n/*' -creplace '^/opt/n/', '/opt/n.zip!/')
+    Assert-CWTrue (@($told -clike '/opt/n/*').Count -gt 100 -and @($told -clike '/opt/p/*').Count -gt 40) ($label + 'npm と pnpm が、部品を答える（確かめが、意味を持つ）: ' + $told.Count)
+    $npm = @($read.Software | Where-Object { $_[0] -ceq 'npm' -and $_[3] -cnotlike '/opt/a/*' } | ForEach-Object { ($_[3] -creplace '/package\.json$', '') + ':' + $_[1] + '@' + $_[2] })
+    Assert-TestSame $told $npm ($label + 'npm の部品が、部品の中のものと zip の中のものも、すべて出る。')
+    Assert-CWEqual $told.Count $npm.Count ($label + '同じ npm の部品を、2回出さない。')
+    $yaml = @($read.Software | Where-Object { $_[0] -ceq 'python' -and $_[3] -clike '/opt/y/*' } | ForEach-Object { $_[1..2] -join ' ' })
+    Assert-TestSame @('PyYAML 5.3.1') $yaml ($label + 'setup.py で入れた Python の部品が出る。')
     $closed = @($read.Software | Where-Object { $_[0] -clike '*unread' } | ForEach-Object { $_[0] + ' ' + $_[3] })
     Assert-TestSame @('part-unread /opt/a/broken.jar') $closed ($label + '開けない書庫を、調べられなかったものとして出す。')
     Assert-CWTrue (@($read.Packages | Where-Object { $_.Name -ceq 'amazon-ssm-agent' }).Count -eq 1) ('(11) ' + $name + ': SSM エージェントが入っている。')
     Assert-TestSame $others[$name] @($read.Software | Where-Object { $_[0] -ceq 'rpm-other' } | ForEach-Object { $_[1] }) ('(11) ' + $name + ': OS の配布元が脆弱性を知らせない RPM だけが出る。')
     Assert-CWTrue (@($read.Software | Where-Object { $_[0] -ceq 'path' -and $_[3] -ceq '/var/www/html/wordpress' }).Count -eq 1) ('(11) ' + $name + ': Web の公開フォルダーに置いた WordPress が出る。')
 }
-Write-Output ('確かめた: (10) 2つの OS で、本物の接続部品 ' + $wanted.Count + ' 個ずつと、書庫の中の Log4j')
+Write-Output ('確かめた: (10) 2つの OS で、本物の接続部品 ' + $wanted.Count + ' 個ずつと、書庫の中の Log4j、npm の部品 ' + $told.Count + ' 個（ほかの部品の中、pnpm のリンク、zip の中）、setup.py で入れた Python の部品')
 Write-Output '確かめた: (11) RHEL 8 に入れた AWS の RPM と Red Hat の別の製品の RPM、Amazon Linux 2023 の補助の置き場の RPM、公開フォルダーの WordPress'
 Write-Output '確かめた: (8) 改行が CRLF で、BOM の付いた一覧'
 
