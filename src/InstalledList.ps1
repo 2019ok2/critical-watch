@@ -11,7 +11,7 @@ $script:CWListSystems = @(
     [ordered]@{ Product = 'Amazon Linux 2023'; Prefix = 'AmazonLinux2023'; Release = 'system-release'; Version = '^2023\.' }
 )
 # サーバーで取った結果のファイル（docs/server-list.md の命令が作る）の、始めの印と、2つ目の部分（OS の配布元のほかから入れたもの）と、3つ目の部分（kernel の部品）の印。
-$script:CWListBegin = '# critical-watch 4'
+$script:CWListBegin = '# critical-watch 5'
 $script:CWListSoftware = '# software'
 $script:CWListParts = '# kernel'
 # RPM の部分の、1行の欄の数。

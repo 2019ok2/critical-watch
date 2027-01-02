@@ -13,7 +13,7 @@ RHEL 8 と Amazon Linux 2023 で、同じ命令を使います。**すべての�
 2. サーバーに、`sudo` を使える利用者でサインインし、結果を置くフォルダー（ふつうは、ホームフォルダー）に移ります。
 3. 下の「貼り付ける命令」の全部を写し、サーバーの画面に貼り付けます。`sudo` がパスワードを聞いてこなければ、Enter を押します。
 4. `sudo` がパスワードを聞いたら、打ちます。貼り付けた命令の文字が、パスワードの欄に入ることはありません。
-5. 終わるまで待つと、「できたファイル: …/<サーバーの名前>.txt」と出ます。「調べられなかった所が…」と出ても、ファイルは使えます。ファイルの `unread` と `part-unread` の行にある所だけを、人が別に確かめます。かかる時間は、ファイルの数で変わります。公開コンテナーでは約5秒でした。Java のプログラム（`.jar`）が3,000個、6.7 GB あるサーバーで、約3分の見込みです（開発用の PC の中で測った値です）。途中で止めたいときは、Ctrl+C を押します。止めた回のファイルは使われません。
+5. 終わるまで待つと、「できたファイル: …/<サーバーの名前>.txt」と出ます。「調べられなかった所が…」と出ても、ファイルは使えます。ファイルの `unread` と `part-unread` の行にある所だけを、人が別に確かめます。かかる時間は、ファイルの数で変わります。公開コンテナーでは約5秒でした。Java のプログラム（`.jar`）が3,000個、6.7 GB あるサーバーで、約3分の見込みです（開発用の PC の中で測った値です）。npm の部品は、5,000個で約50秒でした（作業用の Linux で測った値です）。途中で止めたいときは、Ctrl+C を押します。止めた回のファイルは使われません。
 6. そのファイルを、この PC の `output\サーバーの一覧\` に、名前を変えずに置きます。改行や文字コードの印（BOM）が変わっても、読めます。取り直したときは、同じ名前のファイルを置き換えます。
 7. すべてのサーバーの分がそろったら、`config\settings.json` の、その製品の `Servers` に、ファイルの名前から `.txt` を除いたものを、すべて書きます。
 8. サーバーに残った結果のファイルは、消してかまいません。
@@ -69,7 +69,7 @@ Linux の kernel は、1つのパッケージに、数千個の部品（モジ�
 | `rpm-other` | OS に付いているものでない RPM。RHEL 8 に入れた AWS の RPM（`amazon-ssm-agent` など）、Red Hat の別の製品の RPM（JBoss Web Server の Tomcat など）、Amazon Linux 2023 の補助の置き場（SPAL）の RPM も出る。どれも、このシステムが読む、OS の勧告には載らない |
 | `running`、`service` | RPM のものでない、動いているプログラムとサービス |
 | `path` | `/opt`、`/usr/local`、`/srv`、`/var/www` の中身。WordPress のような、Web の公開フォルダーに置いたものも出る |
-| `java`、`python`、`npm` | Java、Python、npm の部品。WAR、EAR、1つにまとめた JAR、Jenkins のプラグイン、zip の中の部品も出る。場所の `!/` の後が、書庫の中の場所。数百行になることがある |
+| `java`、`python`、`npm` | Java、Python、npm の部品。ほかの部品の中にあるもの、WAR、EAR、1つにまとめた JAR、Jenkins のプラグイン、zip の中のものも出る。場所の `!/` の後が、書庫の中の場所。npm を使うプログラムがあると、数百行から数千行になることがある |
 | `connector` | MySQL の接続部品。名前と版は、設定の `Connectors` に、そのまま書ける。版が空なら、読み取れなかったので、場所のファイルを人が確かめる |
 | `container` | コンテナーのイメージの名前（root のもの）。中身は見ない |
 | `container-store` | コンテナーのイメージの置き場所。どの利用者のものでも、1つでもあれば出る |
@@ -94,7 +94,7 @@ Linux の kernel は、1つのパッケージに、数千個の部品（モジ�
 ```bash
 $([ "$(id -u)" = 0 ] || echo sudo) bash -c '
 text="$(tr -d "\r" | LC_ALL=C grep -av "^ *\(#.*\)\?$")"
-[ "$(printf "%s\n" "$text" | cksum)" = "3661414840 10160" ] || {
+[ "$(printf "%s\n" "$text" | cksum)" = "397478751 10605" ] || {
   echo "止めました: 貼り付けた文字が、欠けたか、変わっています。何も調べていません。もう一度、全部を貼り付けてください"; exit 2; }
 nice -n 19 $(command -v ionice >/dev/null && echo ionice -c3 -t) bash -c "$text" < /dev/null' <<'CRITICAL_WATCH_END'
 export LC_ALL=C
@@ -107,7 +107,7 @@ out="$(uname -n).txt"
 stop() { echo "止めました: $1。$out は使えません" >&2; exit 2; }
 
 # 1. RPM の一覧。結果のファイルは、始めの印から書き始める
-echo '# critical-watch 4' > "$out" || stop "今のフォルダーに書けません"
+echo '# critical-watch 5' > "$out" || stop "今のフォルダーに書けません"
 rpm -qa --qf '%{NAME}\t%{EPOCHNUM}\t%{VERSION}-%{RELEASE}\t%{ARCH}\t%{SOURCERPM}\t%{MODULARITYLABEL}\t%{INSTALLTIME}\t%{SUMMARY}\n' >> "$out" ||
   stop "RPM の一覧を作れません"
 echo "# software" >> "$out"
@@ -129,9 +129,9 @@ walk() {
     -regex '/(proc|sys|dev|run|tmp|var/tmp|var/lib/(docker|containers|containerd))' -prune -o \
     '(' -fstype nfs -o -fstype nfs4 -o -fstype cifs -o -fstype autofs ')' -printf 'net\t%p\n' -prune -o \
     "${images[@]}" -o -type l -regex '.*/(app|runtime)/[^/]+/[^/]+/[^/]+/active' -printf 'flatpak\t%p\n' -o \
-    -type d -name node_modules ! -path '*/node_modules/*' -printf 'npm\t%p\n' -o \
+    -type d -name node_modules -printf 'npm\t%p\n' -o \
     -type f -iregex '.*\.(jar|war|ear|rar|sar|hpi|jpi)' -printf 'java\t%p\n' -o \
-    -type f -regex '.*\.dist-info/METADATA|.*\.egg-info/PKG-INFO|.*/EGG-INFO/PKG-INFO' -printf 'python\t%p\n' -o \
+    -type f -regex '.*\.dist-info/METADATA|.*\.egg-info(/PKG-INFO)?|.*/EGG-INFO/PKG-INFO' -printf 'python\t%p\n' -o \
     -type f '(' -iregex '.*\.(zip|whl|egg|pyz|nupkg)' -o -regex '.*/(com/mysql/(cj/(core/)?Constants|jdbc/DatabaseMetaData)\.class|mysql/connector/version\.py|@mysql/xdevapi/package\.json|libmyodbc[0-9][^S/]*\.so|libmysqlcppconn[^/]*|MySql\.Data\.dll)' ')' -printf 'part\t%p\n' 2>&1
   code=$?
   [ "$code" -le 1 ] || printf 'find: 終了コード %s\n' "$code"
@@ -139,9 +139,11 @@ walk() {
 owned() { rpm -qf --quiet "$1" >/dev/null 2>&1; }
 os_owned() { rpm -qf --qf '%{RELEASE}\t%{VENDOR}\n' "$1" 2>/dev/null | grep -v '[.]el8[a-z]' | cut -f 2 | grep -qE "$vendor"; }
 npm_parts() {
-  # 1つの node_modules の、いちばん上の部品
+  # 1つの node_modules の部品。部品の中にも node_modules があり、walk は、それも1つずつ渡す
   for file in "$1"/*/package.json "$1"/@*/*/package.json; do
     [ -f "$file" ] && ! os_owned "$file" || continue
+    # ほかの node_modules の部品へのリンク (pnpm など) は、実体の場所で出す
+    [ ! -L "${file%/*}" ] || [[ "$(readlink -f "$file")" != */node_modules/* ]] || continue
     # 名前は、置き場所の名前が package.json の name のどれかと同じなら、それ。作者などの name と
     # 紛れないため。どれとも違えば (別名で入れたもの)、はじめの name
     name="${file#"$1"/}"; name="${name%/package.json}"
@@ -152,14 +154,15 @@ npm_parts() {
   done
 }
 inside() {
-  # jar、war、zip などの書庫の中の部品 (java、python) と、MySQL の接続部品 (connector)。入力は、ファイルの場所。書庫は、広げずに読む
+  # jar、war、zip などの書庫の中の部品 (java、python、npm) と、MySQL の接続部品 (connector)。入力は、ファイルの場所。書庫は、広げずに読む
   python="$(command -v /usr/libexec/platform-python python3 | head -n 1)"
   [ -n "$python" ] && "$python" -I -c '
-import io, os, re, sys, zipfile
+import io, json, os, re, sys, zipfile
 java = re.compile(r"\.(jar|war|ear|rar|sar|hpi|jpi)$", re.I)
 book = re.compile(r"\.(jar|war|ear|rar|sar|hpi|jpi|zip|whl|egg|pyz|nupkg)$", re.I)
-info = re.compile(r"\.dist-info/METADATA$|\.egg-info/PKG-INFO$|(^|/)EGG-INFO/PKG-INFO$")
+info = re.compile(r"\.dist-info/METADATA$|\.egg-info(/PKG-INFO)?$|(^|/)EGG-INFO/PKG-INFO$")
 maven = re.compile(r"(^|/)META-INF/maven/[^/]+/([^/]+)/pom\.properties$")
+node = re.compile(r"(^|/)node_modules/((@[^/]+/)?[^/@.][^/]*)/package\.json$")
 # 接続部品のファイルの名前、設定に書く名前、版の書き方 (C++ は、ファイルの名前にある)
 tools = [(re.compile("(^|/)(" + a + ")$"), "Connector/" + b, re.compile(c, re.S)) for a, b, c in [
   (r"com/mysql/(cj/(core/)?Constants|jdbc/DatabaseMetaData)\.class", "J", rb"mysql-connector-j(?:ava)?-([0-9.]+)"),
@@ -184,22 +187,28 @@ def look(path, source, room, depth):
       place = path + "!/" + name
       own = maven.search(name)
       if java.search(name): show("java", os.path.basename(name), "", place)
-      if not (own or book.search(name) or info.search(name) or any(shape.search(name) for shape, _, _ in tools)): continue
+      npm = node.search(name)
+      if not (own or npm or book.search(name) or info.search(name) or any(shape.search(name) for shape, _, _ in tools)): continue
       try:
         # 広げた中身を、メモリーに合わせて 256 MB までに収める。書庫の重なりは、8つまで
         if item.file_size > room or depth > 8: raise ValueError
         data = box.read(item)
+        if npm:
+          # 名前が書いてなければ、置き場所の名前
+          written = json.loads(data.decode("utf-8-sig"))
+          show("npm", str(written.get("name") or npm.group(2)), str(written.get("version") or ""), place)
         if book.search(name): look(place, io.BytesIO(data), room - len(data), depth + 1)
         elif own:
-          # 1つにまとめた jar の、元の部品。書庫の名前と同じ部品は、もう出ている
+          # 1つにまとめた jar の、元の部品。書庫の名前が、その部品の名前と版なら、もう出ている
           version = re.search(rb"(?m)^version=(\S+)", data)
-          if not os.path.basename(path).startswith(own.group(2)): show("java", own.group(2), version.group(1).decode("ascii", "replace") if version else "", path)
+          version = version.group(1).decode("ascii", "replace") if version else ""
+          if not re.fullmatch(re.escape(own.group(2) + "-" + version) + r"(-.*)?\.\w+", os.path.basename(path)): show("java", own.group(2), version, path)
         elif info.search(name):
           cells = [re.search("(?m)^" + key + ": *(.*?)\r?$", data.decode("utf-8", "replace")) for key in ("Name", "Version")]
           show("python", *[cell.group(1) if cell else "" for cell in cells], place)
         else:
-          title, version = tool(name, data)
-          found[title] = found.get(title) or version
+          row = tool(name, data)
+          if row: found[row[0]] = found.get(row[0]) or row[1]
       except Exception: show("part-unread", "", "", place)
   for title in found: show("connector", title, found[title], path)
 done = set()
