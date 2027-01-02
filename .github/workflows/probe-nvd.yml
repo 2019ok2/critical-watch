@@ -1,17 +1,33 @@
-# 試し用。入れない。平日の収集の範囲に、変更だけがあることが、どのくらいあるかを数える。要求は、7秒おきに、多くて数十回。
-name: 試し（変更だけの範囲）
+# 試し用。入れない。直した後の Test-RealNvd.ps1 を、変更分が2,000件を超える範囲で動かす。今の年のファイルだけを、無い名前で求めて、NVD の本物の 404 を
+# 受け取る。1月のはじめと同じ動きになり、収集は、前の年の11月1日からの変更を、2ページ以上で読む。
+name: 試し（2ページ以上の読み取り）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  windows:
-    name: 変更だけの範囲
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+  pages:
+    name: 2ページ以上の読み取り
+    runs-on: windows-2025
+    timeout-minutes: 90
     concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: probe }
-      - name: 変更だけの範囲が、どのくらいあるか
-        run: python3 -I -X utf8 probe/probe/windows.py
+        with: { ref: claude/nvd-ask-again, path: after }
+      - name: 今の年のファイルを、無い名前で求めるようにする
+        shell: powershell
+        run: |
+          $path = "$env:GITHUB_WORKSPACE\after\tests\Test-RealNvd.ps1"
+          $text = [IO.File]::ReadAllText($path, [Text.Encoding]::UTF8)
+          $line = '    $sent = $script:watch.Elapsed.TotalSeconds'
+          if (([regex]::Matches($text, [regex]::Escape($line))).Count -ne 1) { throw 'the line was not found once' }
+          $year = [string][DateTime]::UtcNow.Year
+          $text = $text.Replace($line, ('    $arguments[''Url''] = $arguments[''Url''].Replace(''-' + $year + '.json.gz'', ''-' + $year + '-none.json.gz'')' + "`n" + $line))
+          [IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($true))
+          Select-String -LiteralPath $path -SimpleMatch '-none.json.gz' | ForEach-Object { $_.Line }
+      - name: テストを動かす
+        shell: powershell
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          & powershell.exe -NoProfile -File "$env:GITHUB_WORKSPACE\after\tests\Test-RealNvd.ps1" -Online -WaitMinute ([DateTime]::UtcNow.Minute)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
