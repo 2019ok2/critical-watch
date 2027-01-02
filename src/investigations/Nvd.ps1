@@ -15,6 +15,8 @@
 # 1回の範囲の上限の日数、最近のものとする日数（2か月。7月と8月、12月と1月が、いちばん長くて62日）、
 # 期間の終わりを、調査を始めた時刻の何分前にするか。
 $script:CWNvdWaitSeconds = 6.5
+# そろっていないページを、初めの1回を含めて、何回まで求めるか（7.1 の「そろっていないページ」）。
+$script:CWNvdPageTries = 10
 $script:CWNvdWindowDays = 120
 $script:CWNvdRecentDays = 62
 $script:CWNvdLagMinutes = 5
@@ -30,7 +32,7 @@ function Read-CWNvdRange {
     # 範囲ごとに、まず先頭のページを取って、総件数（totalResults）を知る。1ページに収まらなければ、
     # いちばん後ろのページから前へ読み、最後に、先頭のページをもう一度取る。総件数が途中で
     # 減っても、失敗にしない。増えたら、失敗にする。加わった記録に押し出された記録を、取りこぼす
-    # ため。返った件数が、総件数と位置に合わないページは、失敗にする。
+    # ため。そろっていないページは、もう一度求める。何度求めてもそろわなければ、失敗にする。
     # 返すもの: @{ Total = 範囲にあった CVE の数（最後に読んだページの総件数）; Records; Unread }。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
@@ -52,6 +54,7 @@ function Read-CWNvdRange {
         $index = 0
         $upper = $null
         $before = $null
+        $tries = 0
         while ($true) {
             if ($null -ne $received) {
                 # ページを読むのにかかった時間も、空けた時間に含める。
@@ -67,9 +70,18 @@ function Read-CWNvdRange {
             if ($null -ne $before -and $total -gt $before) { throw ('NVD の総件数が、取っている間に、' + $before + ' 件から ' + $total + ' 件に増えました。読み飛ばした記録があるかもしれません。') }
             $before = $total
             # 返る件数は、総件数と位置から決まる（1ページ分か、残りの件数。一覧が縮んで、位置より
-            # 後ろに記録が無ければ、0）。合わないページには、返らなかった記録がある。
+            # 後ろに記録が無ければ、0）。合わないページには、返らなかった記録がある。件数が合っても、変わる前の
+            # 中身で返った記録があれば、その変更を読めていない。どちらも、もう一度求めると、そろうことがある。
             $expected = [Math]::Min($script:CWNvdPageSize, [Math]::Max(0, $total - $index))
-            if ($page.Count -ne $expected) { throw ('NVD が、' + $total + ' 件のうち ' + $index + ' 件目からのページを、' + $page.Count + ' 件で返しました（合う件数は ' + $expected + ' 件）。') }
+            $old = Get-CWNvdOldCount -Text $response.Text -Count $page.Count -Start $from
+            $tries++
+            if ($page.Count -ne $expected -or $old -gt 0) {
+                $problem = (Format-CWCount $total) + ' 件のうち ' + (Format-CWCount $index) + ' 件目からのページが、そろっていない（' + (Format-CWCount $expected) + ' 件のうち、返ったのは ' + (Format-CWCount $page.Count) + ' 件。変わる前の中身で返ったものは ' + (Format-CWCount $old) + ' 件）'
+                if ($tries -ge $script:CWNvdPageTries) { throw ('NVD の応答が、' + $tries + ' 回続けて、そろいませんでした。最後の回: ' + $problem) }
+                Write-CWProgress $Context ($Label + ': ' + $problem + '。もう一度求める')
+                continue
+            }
+            $tries = 0
             # 同じ CVE が2回返ったときは、後に読んだほうを使う。
             foreach ($key in $page.Records.Keys) { $records[$key] = $page.Records[$key] }
             foreach ($entry in $page.Unread) { $unread[[string]$entry['Key'] + ' ' + [string]$entry['Detail']] = $entry }

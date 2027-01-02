@@ -11,6 +11,8 @@ $script:CWNvdPageSize = 2000
 $script:CWNvdRecordStart = [regex]::new('\{\s*"cve"\s*:\s*\{\s*"id"\s*:\s*"(CVE-[0-9]{4}-[0-9]{4,})"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:CWNvdRecordEnd = [regex]::new('(?:,|\]\s*\})\s*$', [Text.RegularExpressions.RegexOptions]'CultureInvariant, RightToLeft')
 $script:CWNvdTextEnd = [regex]::new('\]\s*\}\s*$', [Text.RegularExpressions.RegexOptions]'CultureInvariant, RightToLeft')
+# 1つの CVE の記録の始まりから、その更新日時まで。かっこは通らない。記録の中の、開発元のコメントにも、同じ名前の日時があるため。
+$script:CWNvdRecordTime = [regex]::new($script:CWNvdRecordStart.ToString() + '[^{}\[\]]*?"lastModified"\s*:\s*"([^"]+)"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # NVD が返す CVSS の採点を、項目の名前で並べる。SSVC などのほかの採点は、CVSS のスコアではない。
 $script:CWNvdCvssFields = @('cvssMetricV2', 'cvssMetricV30', 'cvssMetricV31', 'cvssMetricV40')
 $script:CWNvdScorerNames = @{ 'nvd@nist.gov' = 'NVD' }
@@ -36,6 +38,18 @@ function Get-CWNvdUrl {
     $from = [Uri]::EscapeDataString($Start.UtcDateTime.ToString($format, $script:CWObservationInvariant))
     $to = [Uri]::EscapeDataString($End.UtcDateTime.ToString($format, $script:CWObservationInvariant))
     return $script:CWNvdUrl + '?lastModStartDate=' + $from + '&lastModEndDate=' + $to + '&startIndex=' + $StartIndex + '&resultsPerPage=' + $script:CWNvdPageSize
+}
+
+function Get-CWNvdOldCount {
+    # API の応答（Text。記録は Count 件）のうち、更新日時が、求めた期間の始め（Start）より前の記録の数。期間に入る CVE の記録が、変わる前の
+    # 中身で返ったもの（7.1 の「そろっていないページ」）。更新日時は、世界時で、要求の期間と同じ書き方なので、文字のまま比べる。
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][DateTimeOffset]$Start)
+    $times = $script:CWNvdRecordTime.Matches($Text)
+    if ($times.Count -ne $Count) { throw ('NVD の応答に、更新日時を読めない記録があります（' + $Count + ' 件のうち、読めたのは ' + $times.Count + ' 件）。') }
+    $from = $Start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $script:CWObservationInvariant)
+    $old = 0
+    foreach ($time in $times) { if ([string]::CompareOrdinal($time.Groups[2].Value, $from) -lt 0) { $old++ } }
+    return $old
 }
 
 function Read-CWNvdRecords {
