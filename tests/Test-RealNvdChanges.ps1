@@ -16,7 +16,7 @@
 #   (7) 収集の時計を7時間後にして、どちらにもつながらない回: 観測の無い「取得できず」で終わり、続きの位置は、前のまま。補えなくなったことを知らせる。
 #   (8) 収集の時計を2日後にして、API にだけつながらない回: ファイルが作り直されていないので、補えていないものとする。
 #   (9) 続きの位置が、ファイルのいちばん古い変更より前なら、抜けがあるので、補えていないとする。前の調査がもう読んだ更新日時より前のものは、渡さない。
-#       同じファイルでも、途中までしか読んでいなければ、続きを渡す。読み終えていれば、何も渡さない。
+#       同じファイルでも、途中までしか読んでいないか、外した名前の分だけ読んでいなければ、続きを渡す。読み終えていれば、何も渡さない。
 #   動かし方: tests\Test-RealNvdChanges.ps1 -Online
 param([switch]$Online)
 $ErrorActionPreference = 'Stop'
@@ -185,29 +185,37 @@ if ($high.Length -eq 0) { Write-Output '確かめていない: (3) ファイル�
 Write-Output ('確かめた: (3) 続きの位置より後の ' + $times.Count + ' 件と、名前に当たる ' + $hits.Count + ' 件が、ファイルと同じ。スコアが 9.0 以上の ' + $high.Length + ' 件が、判定に残った')
 
 # (4) ファイルの件数と、API の総件数。
+$script:refused = ''
 function Get-TestTotal([DateTimeOffset]$Start, [DateTimeOffset]$End) {
+    # API の総件数。失敗の応答（HTTP の500番台）しか無ければ、$null を返し、その応答を $script:refused に残す。ほかの失敗では、止まる。
     Start-Sleep -Milliseconds 6500
-    return (Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url (Get-CWNvdUrl -Start $Start -End $End -StartIndex 0) -WaitSeconds 10, 30, 60, 120)['Text'])).Total
+    try { $text = [string](Invoke-CWHttpGet -Url (Get-CWNvdUrl -Start $Start -End $End -StartIndex 0) -WaitSeconds 10, 30, 60, 120)['Text'] }
+    catch {
+        $script:refused = [string]$_.Exception.GetBaseException().Data['CWAnswered']
+        if ($script:refused -cnotmatch '^HTTP 5[0-9]{2}(、HTTP 5[0-9]{2})*$') { throw }
+        return $null
+    }
+    return (Read-TestNvdAnswer $text).Total
 }
 $sorted = [DateTimeOffset[]]@($all.Values)
 [Array]::Sort($sorted)
 $oldest = $sorted[0]
 $newest = $sorted[-1]
 Assert-CWEqual (Format-CWTimeText $newest) ([string]$turn.Nvd['End']) '(4) 記録の終わりが、ファイルのいちばん新しい更新日時。'
-$before = $null
-try {
-    $before = Get-TestTotal $from $newest
+$before = Get-TestTotal $from $newest
+$later = $null
+if ($null -ne $before) {
+    Assert-CWTrue ($times.Count -ge $before) ('(4) ファイルに、変更が抜けていない。ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件')
     $later = Get-TestTotal $newest.AddMilliseconds(1) ([DateTimeOffset]::UtcNow)
 }
-catch {
-    $answer = [string]$_.Exception.GetBaseException().Data['CWAnswered']
-    if ($answer -cnotmatch '^HTTP 5[0-9]{2}(、HTTP 5[0-9]{2})*$') { throw }
-    $before = $null
-    Write-Output ('確かめていない: (4) ファイルに、変更が抜けていないこと（API が、総件数を答えない。' + $answer + '）')
+$shown = Format-CWTimeText $newest
+if ($null -eq $before) { Write-Output ('確かめていない: (4) ファイルに、変更が抜けていないこと（API が、総件数を答えない。' + $script:refused + '）') }
+elseif ($null -eq $later) {
+    Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は、ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件')
+    Write-Output ('確かめていない: (4) ファイルの抜けが 0 件であること。その後の変更の件数を、API が答えないので、その数までの抜けは、見分けられない（' + $script:refused + '）')
 }
-if ($null -ne $before) {
-    Assert-CWTrue ($times.Count -ge $before -and $times.Count -le $before + $later) ('(4) ファイルに、変更が抜けていない。ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件、その後の変更 ' + $later + ' 件')
-    $shown = Format-CWTimeText $newest
+else {
+    Assert-CWTrue ($times.Count -le $before + $later) ('(4) ファイルの件数が、多すぎない。ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件、その後の変更 ' + $later + ' 件')
     Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は、ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件。その後の変更 ' + $later + ' 件')
     $most = $before + $later - $times.Count
     if ($most -gt 0) { Write-Output ('確かめていない: (4) ファイルの抜けが 0 件であること。その後の変更のうち、ファイルに前の中身があるものの数が分からないので、多くて ' + $most + ' 件の抜けは、見分けられない') }
@@ -288,13 +296,21 @@ $oldest = $sorted[0]
 $newest = $sorted[-1]
 $middle = $sorted[[int]($sorted.Length / 2)]
 $end = $newest.AddMinutes(-$script:CWNvdLagMinutes)
-foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = $oldest.AddDays(-1) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = $end }, @{ Name = '同じファイルを読み終えている'; Place = $oldest.AddMilliseconds(1); Read = $end; Covered = $true; Next = $end })) {
+# Place = 続きの位置。Read = 前の調査がもう読んだ更新日時。Same = 前の調査も、同じファイルを読んだ。Done = それを読み終えている。
+$cases = @(
+    @{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Same = $false; Done = $false; Covered = $false; Next = $oldest.AddDays(-1) }
+    @{ Name = '同じファイルの、途中まで読んだ'; Place = $oldest.AddMilliseconds(1); Read = $middle; Same = $true; Done = $false; Covered = $true; Next = $end }
+    @{ Name = '同じファイルを、読み終えている'; Place = $oldest.AddMilliseconds(1); Read = $end; Same = $true; Done = $true; Covered = $true; Next = $end }
+    @{ Name = '同じファイルを、外した名前の分だけ読んでいない'; Place = $end; Read = $null; Same = $true; Done = $false; Covered = $true; Next = $end }
+)
+foreach ($case in $cases) {
     $passed.Clear()
     $was = [ordered]@{ Position = (Format-CWTimeText $case.Place) }
-    # 前の調査も、同じファイルを読んでいた。
-    if ($null -ne $case.Read) { $was['Reached'] = Format-CWTimeText $case.Read; $was['Made'] = Format-CWTimeText $made }
+    $begin = $case.Place
+    if ($null -ne $case.Read) { $begin = $case.Read; $was['Reached'] = Format-CWTimeText $begin }
+    if ($case.Same) { $was['Made'] = Format-CWTimeText $made }
     $read = Read-CWNvdNext -Context $context -Previous $was -End ([DateTimeOffset]::UtcNow) -Label $case.Name -Each { param([string[]]$Ids, [string[]]$Bodies) $passed.AddRange($Ids) } -Clear { $passed.Clear() }
-    $want = [string[]]@(foreach ($key in $all.Keys) { if ($null -eq $case.Read -or ($case.Read -lt $end -and $all[$key] -ge $case.Read)) { $key } })
+    $want = [string[]]@(foreach ($key in $all.Keys) { if (-not $case.Done -and $all[$key] -ge $begin) { $key } })
     Assert-CWTrue ([Collections.Generic.HashSet[string]]::new($want)).SetEquals($passed) ('(9) 渡したものが、ファイルの ' + $want.Count + ' 件と同じ: ' + $case.Name + '。渡した ' + $passed.Count + ' 件')
     Assert-CWEqual $case.Covered $read.Place['Covered'] ('(9) 補えたか: ' + $case.Name + '。' + $read.Failure)
     $next = ConvertFrom-CWTimeText ([string]$read.Place['Reached'])
