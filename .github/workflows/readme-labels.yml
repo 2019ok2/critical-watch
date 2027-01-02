@@ -1,0 +1,33 @@
+# 一時の試し。README に後から足した文と、日本語の画面の言葉を、GitHub の Windows で確かめる。rebuild に入れる前に消す。
+name: 試し（README の画面の言葉）
+
+on:
+  push:
+    branches: [claude/project-thread-yzu9vo]
+    paths: ['.github/workflows/readme-labels.yml', '.github/probe/**']
+
+permissions:
+  contents: read
+
+jobs:
+  added:
+    name: 後から足した文
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - shell: cmd
+        run: |
+          powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
+          powershell.exe -NoProfile -File .github\probe\Added.ps1
+
+  labels:
+    name: 日本語の画面の言葉
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - shell: cmd
+        run: powershell.exe -NoProfile -File .github\probe\Labels.ps1
