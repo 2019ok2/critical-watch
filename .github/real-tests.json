@@ -1,0 +1,61 @@
+{
+  "everything": ["src/Http.ps1", "src/Investigate.ps1", "src/Observations.ps1", "src/Store.ps1", ".github/select_tests.py", ".github/workflows/real.yml", ".github/actions/*"],
+  "judging": [
+    "src/Load.ps1", "src/Settings.ps1", "src/Collect.ps1", "src/Judge.ps1", "src/Messages.ps1", "src/Names.ps1", "src/Cvss4.ps1",
+    "src/InstalledList.ps1", "src/KernelParts.*", "src/RpmVersion.ps1", "src/MySqlVersion.ps1", "src/SoftwareVersion.ps1", "tests/Assert.ps1", "tests/RealCount.ps1"
+  ],
+  "sources": {
+    "NVD": ["src/*/Nvd.ps1"],
+    "NVD のスコア": ["src/*/NvdScore*.ps1", "src/*/Nvd.ps1"],
+    "CISA KEV": ["src/*/CisaKev.ps1"],
+    "ALAS": ["src/*/Alas.ps1"],
+    "Amazon Linux の VEX": ["src/*/AlasVex.ps1"],
+    "Oracle の MySQL": ["src/*/Oracle*.ps1"],
+    "RDS の修正版": ["src/*/RdsMySql.ps1"],
+    "Red Hat": ["src/*/RedHat.ps1", "src/*/RedHatCveMap.ps1"],
+    "RHEL 8 の部品の期限": ["src/*/RedHatStreams.ps1"]
+  },
+  "offline": ["Test-CriticalWatch.ps1", "Test-Settings.ps1", "tests/SourceRules.ps1", "tests/Test-Names.ps1", "tests/Test-Settings.ps1", "tests/Test-Store.ps1", "tests/helpers/*"],
+  "pc": ["src/Teams.ps1", "src/Secrets.ps1", "Set-CriticalWatchTeams.ps1", "tests/Test-RealTeams.ps1"],
+  "untested": ["Collect-CriticalWatch.ps1", "Watch-CriticalWatch.ps1", "src/WindowsNotification.ps1"],
+  "tests": [
+    { "name": "NVD のスコア", "run": "tests/Test-RealNvdScore.ps1 -Online", "makes": "scores", "keep": "%Y-%m-%d", "sources": ["NVD のスコア"], "files": ["src/Cvss4.ps1"] },
+    { "name": "Amazon Linux の、CVE ごとの文書", "run": "tests/Test-RealAlasVex.ps1 -Online", "makes": "vex", "keep": "%G-W%V", "sources": ["Amazon Linux の VEX"] },
+    { "name": "サーバーの一覧を取る命令", "run": "tests/Test-RealInstalledList.ps1 -Online", "makes": "lists", "keep": "%G-W%V", "needs": ["scores", "vex"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat"], "files": ["docs/server-list.md", "New-InstalledList.ps1"] },
+
+    { "name": "CISA KEV", "run": "tests/Test-RealCisaKev.ps1 -Online", "judges": true, "sources": ["CISA KEV"] },
+    { "name": "Amazon Linux の勧告", "run": "tests/Test-RealAlas.ps1 -Online", "sources": ["ALAS"] },
+    { "name": "MySQL の勧告（Oracle）", "run": "tests/Test-RealOracle.ps1 -Online", "judges": true, "sources": ["Oracle の MySQL"] },
+    { "name": "RHEL 8 の部品の期限: 表", "run": "tests/Test-RealStreams.ps1 -Online -Part Table", "sources": ["RHEL 8 の部品の期限"], "files": ["src/InstalledList.ps1"] },
+    { "name": "kernel の部品の表", "run": "tests/Test-RealKernel.ps1 -Online", "sources": [], "files": ["src/KernelParts.*", "src/RpmVersion.ps1", "tests/KernelSource.ps1"] },
+
+    { "name": "RDS: ページの読み取り", "run": "tests/Test-RealRds.ps1 -Online -Part Page", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+    { "name": "RDS: 修正版の知らせ", "run": "tests/Test-RealRds.ps1 -Online -Part Notice", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+    { "name": "RDS: 版の切り替え", "run": "tests/Test-RealRds.ps1 -Online -Part Version", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+    { "name": "RDS: スコアが後から取れた回", "run": "tests/Test-RealRds.ps1 -Online -Part NvdLater", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+    { "name": "RDS: 勧告に無い系列", "run": "tests/Test-RealRds.ps1 -Online -Part Series", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版", "Red Hat"] },
+    { "name": "RDS: 接続部品", "run": "tests/Test-RealRds.ps1 -Online -Part Connectors", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+    { "name": "RDS: 影響するかを確かめられないもの", "run": "tests/Test-RealRds.ps1 -Online -Part Unsure", "needs": ["scores"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+
+    { "name": "通知の範囲の切り替え", "run": "tests/Test-RealLevel.ps1 -Online -Part Level", "needs": ["scores", "vex"], "judges": true, "sources": ["CISA KEV", "ALAS", "Oracle の MySQL", "RDS の修正版", "Red Hat"] },
+    { "name": "前の応答からの変化", "run": "tests/Test-RealLevel.ps1 -Online -Part Change -OldRedHat $OLD/cvemap.xml.gz -OldAlas $OLD/alas.rss", "needs": ["scores", "vex", "old"], "judges": true, "sources": ["CISA KEV", "ALAS", "Oracle の MySQL", "RDS の修正版", "Red Hat"] },
+    { "name": "修正版の有無と件数", "run": "tests/Test-RealFix.ps1 -Online -Part Count", "needs": ["scores", "vex"], "judges": true, "sources": ["CISA KEV", "ALAS", "Oracle の MySQL", "RDS の修正版", "Red Hat"] },
+    { "name": "後から出た修正版: RHEL 8", "run": "tests/Test-RealFix.ps1 -Online -Part RedHat -OldRedHat $OLD/cvemap.xml.gz", "needs": ["scores", "vex", "old"], "judges": true, "sources": ["CISA KEV", "Red Hat"] },
+    { "name": "後から出た修正版: RDS", "run": "tests/Test-RealFix.ps1 -Online -Part Rds -OldRds $OLD/rds.md", "needs": ["scores", "vex", "old"], "judges": true, "sources": ["CISA KEV", "Oracle の MySQL", "RDS の修正版"] },
+    { "name": "後から出た修正版: Amazon Linux", "run": "tests/Test-RealFix.ps1 -Online -Part Alas -OldAlas $OLD/alas.rss", "needs": ["scores", "vex", "old"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat"] },
+
+    { "name": "サーバーの一覧での絞り込み", "run": "tests/Test-RealServers.ps1 -Online -Part Narrow", "needs": ["scores", "vex", "lists"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "kernel の部品での絞り込み", "run": "tests/Test-RealServers.ps1 -Online -Part Kernel", "needs": ["scores", "vex", "lists"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "使えない一覧と、古い一覧", "run": "tests/Test-RealServers.ps1 -Online -Part Trouble -OldAlas $OLD/alas.rss", "needs": ["scores", "vex", "lists", "old"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "更新済みの判定", "run": "tests/Test-RealUpdated.ps1 -Online", "needs": ["scores", "vex", "lists"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "「新規」の分け方", "run": "tests/Test-RealNew.ps1 -Online", "needs": ["vex"], "judges": true, "sources": ["Amazon Linux の VEX"] },
+    { "name": "定期報告と監視", "run": "tests/Test-RealMonitor.ps1 -Online -Part Monitor", "needs": ["scores", "vex"], "judges": true, "sources": ["CISA KEV", "ALAS"], "files": ["src/Monitor.ps1", "src/Schedule.ps1", "src/Teams.ps1", "src/Secrets.ps1"] },
+
+    { "name": "kernel の部品での絞り込み: NVD が遅れて読めた回", "run": "tests/Test-RealServers.ps1 -Online -Part Late", "needs": ["vex", "lists"], "judges": true, "nvd": true, "sources": ["NVD のスコア", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "RHEL 8 の部品の期限: 定期報告", "run": "tests/Test-RealStreams.ps1 -Online -Part Report", "needs": ["scores", "lists"], "judges": true, "nvd": true, "sources": ["CISA KEV", "Red Hat", "RHEL 8 の部品の期限"] },
+    { "name": "NVD の間隔と、範囲を広げた回", "run": "tests/Test-RealMonitor.ps1 -Online -Part Nvd", "needs": ["scores", "vex"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS"], "files": ["src/Monitor.ps1"] },
+    { "name": "NVD の取りこぼし", "run": "tests/Test-RealNvd.ps1 -Online", "nvd": true, "sources": ["NVD"], "files": ["src/Names.ps1"] },
+    { "name": "NVD のスコアとソフトの、合わせた取り方", "run": "tests/Test-RealNvdScore.ps1 -Online -WithSoftware", "nvd": true, "sources": ["NVD", "NVD のスコア", "CISA KEV", "Oracle の MySQL", "RDS の修正版"], "files": ["src/Collect.ps1", "tests/RealCount.ps1"] },
+    { "name": "個別に入れたソフトの版", "run": "tests/Test-RealSoftware.ps1 -Online -OldKev $OLD/kev.json", "needs": ["scores", "lists", "old"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] }
+  ]
+}

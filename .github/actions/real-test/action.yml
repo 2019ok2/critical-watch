@@ -1,0 +1,112 @@
+# 実際のデータでのテストを1つ動かす。.github/workflows/real.yml が使う。
+name: 実際のデータでのテスト
+description: 実際のデータでのテストを1つ、Windows PowerShell 5.1 で動かす
+inputs:
+  run:
+    description: テストのファイルと引数。$OLD は、取得元が前に返した応答を置いたフォルダー
+    required: true
+  old:
+    description: 取得元が前に返した応答を使うなら true
+  makes:
+    description: ほかのテストが使う記録を作るテストなら、その名前（scores、vex、lists）
+  folder:
+    description: その記録ができる場所（テストの記録の場所からの相対パス）
+  cache:
+    description: その記録を控えておく場所（real.yml の plan が取り出すときと、同じ文字にする）
+  keep:
+    description: その記録の控えの名前
+  pass:
+    description: 合格したときに残す目印の名前。次に同じ中身で動かすときは、動かさない
+runs:
+  using: composite
+  steps:
+    - name: ほかのテストが作った記録
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: records-*
+        merge-multiple: true
+        path: ${{ runner.temp }}\cw\CriticalWatchTests
+    - name: 取得元が前に返した応答
+      if: inputs.old == 'true'
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: old
+        path: ${{ runner.temp }}\old
+    - name: サーバーの代わりに使う Linux（WSL）
+      if: inputs.makes == 'lists'
+      shell: cmd
+      run: wsl --install -d Ubuntu-24.04 --no-launch
+    # 時刻の地域と、日付や数の書き方は、人のパソコンと同じ日本にする。テストの記録は、1つの場所（TEMP）にまとめる。
+    - name: テスト
+      shell: bash
+      env:
+        OLD: ${{ runner.temp }}\old
+        RUN: ${{ inputs.run }}
+        PYTHONUTF8: '1'
+      run: |
+        mkdir -p "$RUNNER_TEMP/cw"
+        export TEMP="$RUNNER_TEMP\\cw" TMP="$RUNNER_TEMP\\cw"
+        powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
+        powershell.exe -NoProfile -File ${{ inputs.run }} 2>&1 | tee "$RUNNER_TEMP/test.log"
+        # 何も確かめずに終わったものを、合格にしない。
+        grep -q '^合格' "$RUNNER_TEMP/test.log" || { echo '「合格」の行が無い'; exit 1; }
+        # 表（.github/real-tests.json）の、使う取得元に抜けが無いか。
+        python .github/select_tests.py --check "$RUN" "$RUNNER_TEMP/cw/CriticalWatchTests"
+    - name: まとめ
+      if: always()
+      shell: bash
+      run: |
+        {
+          echo '```'
+          grep -E '^(確かめ|合格|失敗|省|注意)' "$RUNNER_TEMP/test.log" || true
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+        # 合格しても、確かめられなかったことは残る。見落とさないように、実行のページの注記（Annotations）にも出す。
+        grep -E '^(確かめられなかった|確かめていない|省|注意)' "$RUNNER_TEMP/test.log" | tr -d '\r' | sed 's/%/%25/g; s/^/::warning title=確かめていないこと::/' || true
+    - name: 失敗したときの、ログの終わり
+      if: failure()
+      shell: bash
+      run: printf '```\n%s\n```\n' "$(tail -n 40 "$RUNNER_TEMP/test.log")" >> "$GITHUB_STEP_SUMMARY"
+    - name: 失敗したときの記録
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: failed-${{ github.job }}-${{ strategy.job-index }}
+        path: |
+          ${{ runner.temp }}\test.log
+          ${{ runner.temp }}\cw\CriticalWatchTests
+        overwrite: true
+        retention-days: 7
+    - name: 作った記録を集める
+      if: inputs.makes != ''
+      shell: bash
+      run: |
+        mkdir records
+        cd "$RUNNER_TEMP/cw/CriticalWatchTests"
+        cp -r --parents ${{ inputs.folder }} "$GITHUB_WORKSPACE/records"
+    - name: 作った記録を、ほかのテストに渡す
+      if: inputs.makes != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: records-${{ inputs.makes }}
+        path: records
+        overwrite: true
+        retention-days: 7
+    - name: 作った記録を控えておく
+      if: inputs.makes != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.cache }}
+        key: ${{ inputs.keep }}
+        enableCrossOsArchive: true
+    - name: 合格の目印
+      if: inputs.pass != ''
+      shell: bash
+      run: mkdir passed && touch passed/passed
+    - name: 合格の目印を控えておく
+      if: inputs.pass != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: passed
+        # 控えは上書きできないので、実行ごとに、別の名前にする。
+        key: ${{ inputs.pass }}-${{ github.run_id }}-${{ github.run_attempt }}

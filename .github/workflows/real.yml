@@ -1,0 +1,170 @@
+# 実際のデータでのテストを、GitHub の Windows で動かす。人のパソコンを使わず、並べて確かめるため。
+# プルリクエストを「レビューできる」にしたら、変えたファイルに合うものを選んで動かす（選び方は .github/select_tests.py）。下書きの間は動かさない。
+# main に入れるプルリクエストでは、すべてを動かす。rebuild に入れた後は、ほかのテストが使う記録だけを控えておく（取得元から取り直す回数を減らすため）。
+name: 実際のデータでのテスト
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  push:
+    branches: [rebuild]
+
+permissions:
+  contents: read
+
+# 同じプルリクエストに続けてプッシュしたら、古いほうを止める。
+concurrency:
+  group: real-${{ github.ref }}
+  cancel-in-progress: true
+
+# 外のリポジトリからのプルリクエストは、目印と控えを自分で作れるので、使わずに、すべてを取り直して動かす。
+env:
+  OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
+
+jobs:
+  plan:
+    name: テストを選ぶ
+    if: github.event_name == 'push' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: read, actions: read }
+    # scores、vex、lists は、ほかのテストが使う記録。空なら、作らなくてよい。空でなければ、作って、その名前で控えておく。
+    outputs:
+      scores: ${{ steps.scores.outputs.cache-hit != 'true' && steps.select.outputs.scores || '' }}
+      vex: ${{ steps.vex.outputs.cache-hit != 'true' && steps.select.outputs.vex || '' }}
+      lists: ${{ steps.lists.outputs.cache-hit != 'true' && steps.select.outputs.lists || '' }}
+      old: ${{ steps.select.outputs.old }}
+      tests: ${{ steps.select.outputs.tests }}
+      nvd: ${{ steps.select.outputs.nvd }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { fetch-depth: 2, persist-credentials: false }
+      # このプルリクエストで、1日のうちに合格したテストの目印。文書だけを直したときに、すべてを動かし直さないため。
+      - name: 前に合格したテスト
+        if: env.OWN == 'true'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: gh api "repos/$GITHUB_REPOSITORY/actions/caches?ref=$GITHUB_REF&key=pass-&sort=created_at&direction=desc&per_page=100" --jq '.actions_caches[] | select(now - (.created_at | sub("\\..*"; "Z") | fromdate) < 86400) | .key' > "$RUNNER_TEMP/passed"
+      # プルリクエストでは、入れた後の姿（HEAD）を確かめる。HEAD^1 は、入れる先。
+      - name: 変えたファイルから選ぶ
+        id: select
+        run: python3 .github/select_tests.py --passed "$RUNNER_TEMP/passed" ${{ github.event_name == 'push' && '--records' || github.base_ref == 'main' && '--every' || '--base HEAD^1' }} >> "$GITHUB_STEP_SUMMARY"
+      - name: 記録の控え（NVD のスコア）
+        id: scores
+        if: env.OWN == 'true' && steps.select.outputs.scores != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: 'records/*-real-nvd-score-*', key: '${{ steps.select.outputs.scores }}', enableCrossOsArchive: true }
+      - name: 記録の控え（Amazon Linux の、CVE ごとの文書）
+        id: vex
+        if: env.OWN == 'true' && steps.select.outputs.vex != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: 'records/*-real-alas-vex-*', key: '${{ steps.select.outputs.vex }}', enableCrossOsArchive: true }
+      - name: 記録の控え（サーバーの一覧）
+        id: lists
+        if: env.OWN == 'true' && steps.select.outputs.lists != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: { path: 'records/*-real-installed-*', key: '${{ steps.select.outputs.lists }}', enableCrossOsArchive: true }
+      - name: 控えておいた記録を、テストに渡す
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: records-kept, path: records, if-no-files-found: ignore, overwrite: true, retention-days: 7 }
+
+  # 前の応答からの変化を、実際のデータで確かめるため。取得元は前の応答を残していないので、Internet Archive から取る。数字は、控えられた時刻。
+  old:
+    name: 取得元が前に返した応答
+    needs: plan
+    if: needs.plan.outputs.old == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env: { CVEMAP: '20251210143411', ALAS: '20261128141351', RDS: '20260825163225', KEV: '20261202095309' }
+    steps:
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: kept
+        if: env.OWN == 'true'
+        with: { path: old, key: 'old-plain-${{ env.CVEMAP }}-${{ env.ALAS }}-${{ env.RDS }}-${{ env.KEV }}' }
+      # 取得元が圧縮して返したものは、圧縮されたまま控えられている。解いて受け取り（--compressed）、読める中身かを確かめてから、渡す。
+      - name: Internet Archive から取る
+        if: steps.kept.outputs.cache-hit != 'true'
+        run: |
+          mkdir old
+          cd old
+          get() { curl -fsS --compressed --retry 5 --retry-all-errors --retry-delay 20 -A CriticalWatch -o "$1" "https://web.archive.org/web/$2id_/$3"; grep -qm1 -- "$4" "$1" || { echo "$1 の中身が違う"; exit 1; }; sleep 5; }
+          get cvemap.xml $CVEMAP https://security.access.redhat.com/data/metrics/cvemap.xml '</Vulnerability>'
+          get alas.rss $ALAS https://alas.aws.amazon.com/AL2023/alas.rss '</item>'
+          get rds.md $RDS https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md '^#### MySQL version '
+          get kev.json $KEV https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json '"cveID"'
+          gzip cvemap.xml
+          ls -l
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: old, path: old, overwrite: true, retention-days: 7 }
+
+  scores:
+    name: NVD のスコア
+    needs: plan
+    if: needs.plan.outputs.scores != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    concurrency: { group: nvd, queue: max }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealNvdScore.ps1 -Online, makes: scores, folder: '*-real-nvd-score-*/data/sites/NVDScore', cache: 'records/*-real-nvd-score-*', keep: '${{ needs.plan.outputs.scores }}' }
+
+  vex:
+    name: Amazon Linux の、CVE ごとの文書
+    needs: plan
+    if: needs.plan.outputs.vex != ''
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealAlasVex.ps1 -Online, makes: vex, folder: '*-real-alas-vex-*/data/sites/AmazonLinuxVEX', cache: 'records/*-real-alas-vex-*', keep: '${{ needs.plan.outputs.vex }}' }
+
+  # ここから下は、先に要るものが失敗しても動かす。1つの取得元が止まっているときに、ほかのテストの結果まで見えなくなることを防ぐため。
+  # その記録を使うテストは、記録が無いので、自分で失敗する。
+  lists:
+    name: サーバーの一覧を取る命令
+    needs: [plan, scores, vex]
+    if: ${{ !cancelled() && needs.plan.outputs.lists != '' }}
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealInstalledList.ps1 -Online, makes: lists, folder: '*-real-installed-*/wsl', cache: 'records/*-real-installed-*', keep: '${{ needs.plan.outputs.lists }}' }
+
+  test:
+    name: ${{ matrix.name }}
+    needs: [plan, old, scores, vex, lists]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.tests != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}', pass: '${{ matrix.pass }}' }
+
+  # NVD の API をくり返し使うテスト。同時に2つ動かさない（取得元への負荷を守る決まり）。
+  nvd:
+    name: ${{ matrix.name }}
+    needs: [plan, old, scores, vex, lists]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.nvd != '[]' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    concurrency: { group: nvd, queue: max }
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.nvd) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}', pass: '${{ matrix.pass }}' }

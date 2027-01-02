@@ -516,7 +516,11 @@ if ($Part -ceq 'All' -or $Part -ceq 'Trouble') {
     $line = @($text.Split("`n") | Where-Object { $_.StartsWith('コンテナーか Flatpak の分で', [StringComparison]::Ordinal) })
     Assert-CWTrue ($line.Count -eq 1 -and $line[0].EndsWith(': ' + (Get-CWItems $record['Unused']).Length + '件')) '(7) 定期報告に、コンテナーか Flatpak の分の件数がある。'
     Write-Output ('  ' + $line[0])
-    Write-Output ('確かめた: (7) 出来事 ' + $events.Length + ' 件は、どれも、入っているパッケージのもの')
+    if ($OldAlas) {
+        Assert-CWTrue ($events.Length -gt 0) '(7) ALAS の一覧が替わって、出来事がある（確かめが、意味を持つ）。'
+        Write-Output ('確かめた: (7) 出来事 ' + $events.Length + ' 件は、どれも、入っているパッケージのもの')
+    }
+    else { Write-Output '確かめていない: (7) 出来事が、入っているパッケージのものだけか（前の ALAS の RSS を、-OldAlas で渡すと確かめる）' }
 
     # (8) 取り直さないまま70日がたった、最初の収集。
     $record = Invoke-TestCollection -Lists (New-TestLists $with.Files) -At $taken.AddDays(70)

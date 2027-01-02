@@ -259,6 +259,7 @@ if ($script:requests.Count -gt 1) {
     Assert-CWTrue ($over -lt $spent / 2) ('(2) ページを読むのにかかった時間を、重ねて待たない。真ん中の値で、余分に待った秒数: ' + $over.ToString('0.00', $invariant) + '、読んだ秒数: ' + $spent.ToString('0.00', $invariant) + '。余分に待った、いちばん長い回: ' + $worst)
     Write-Output ('確かめた: (2) 要求の間は、いちばん短くて ' + $shown + ' 秒。30秒の間の要求は、いちばん多くて ' + $most + ' 回。余分に待ったのは、' + $extras.Count + ' 回の真ん中の値で ' + $over.ToString('0.00', $invariant) + ' 秒（ページを読んだ時間は ' + $spent.ToString('0.00', $invariant) + ' 秒）、いちばん長い回で ' + $worst + ' 秒')
 }
+else { Write-Output '確かめていない: (2) 要求の間と、2つ以上の応答に分かれた一覧の読み取り。変更分が1つの応答に収まり、要求が1回だった（1月から10月は、ふつう、こうなる）' }
 
 # (1) 期間の終わり。失敗した調査の記録には、期間が無い。
 if ($outcome -cne 'Failed') {
@@ -275,7 +276,10 @@ if ($more -gt 0) {
     Assert-CWEqual 'Failed' $outcome '(3) 総件数が途中で増えた回は、「取得できず」で終わる。'
     Assert-CWTrue ($failure.Contains('増えました')) ('(3) 失敗の理由が、総件数が増えたこと。実際: ' + $failure)
     Assert-CWTrue (-not (Test-CWKey $site 'Position')) '(3) 続きの位置を進めない。'
-    Write-Output ('合格 Test-RealNvd（PowerShell ' + $PSVersionTable.PSVersion + '）: 総件数が増えた回。「取得できず」で終わり、続きの位置を進めない。(4) と (5) は、確かめていない。理由: ' + $failure)
+    # 時計を進めていない回は、(4) から後を確かめるためのもの。確かめずに終わったので、合格とは書かない。
+    $head = '終わり Test-RealNvd（PowerShell '
+    if ($ClockAheadMinute -gt 0) { $head = '合格 Test-RealNvd（PowerShell ' }
+    Write-Output ($head + $PSVersionTable.PSVersion + '）: 総件数が増えた回。「取得できず」で終わり、続きの位置を進めない。(4) から (7) は、確かめていない。理由: ' + $failure)
     return
 }
 Assert-CWEqual 'Complete' $outcome ('(3) NVD の調査が、最後まで読めた。失敗の理由: ' + $failure)

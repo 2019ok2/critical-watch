@@ -1,0 +1,30 @@
+# プルリクエストと、rebuild、main へのプッシュのたびに、オフラインの全テストを、GitHub の Windows の Windows PowerShell 5.1 で動かす。
+name: テスト
+
+on:
+  push:
+    branches: [main, rebuild]
+  pull_request:
+
+permissions:
+  contents: read
+
+# 同じブランチに続けてプッシュしたら、古いほうを止める。
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    name: オフラインの全テスト
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: 時刻の地域と、日付や数の書き方を、人のパソコンと同じ日本にする
+        shell: cmd
+        run: powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
+      - name: オフラインの全テスト
+        shell: cmd
+        run: powershell.exe -NoProfile -File Test-CriticalWatch.ps1

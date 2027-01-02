@@ -305,7 +305,13 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `docs\design.md` | 設計、規則（R1〜R10）、経緯、決定の記録、未決事項、実験の記録。コードより先に更新する |
 | `docs\server-list.md` | サーバーに貼り付けて、一覧を取る命令と、その手順 |
 | `docs\operation-check.md` | 運用しながら、問題がないことを確かめる手順 |
-| `AGENTS.md` | 作業の進め方と、作業の中で学んだこと |
+| `AGENTS.md` | 作業の進め方。開発する人と AI が、最初に読む |
+| `.claude\rules\` | ファイルごとの落とし穴。作業の中で学んだことを書く |
+| `.claude\skills\verify\` | 変更を、実際のデータで確かめる手順と、テストごとの引数 |
+| `.claude\agents\reviewer.md` | 差分を見直す点検役の、見ることと、返すもの |
+| `.claude\settings.json` | 開発に使う Claude Code の設定。タスクの登録など、禁止している操作を止める |
+| `.github\workflows\` | GitHub の Windows で、テストを自動で動かす手順 |
+| `.github\real-tests.json`、`.github\select_tests.py` | どのファイルを変えたら、どのテストを動かすかの表と、選ぶ処理 |
 | `README.md` | この文書 |
 | `.gitattributes` | 改行コードを変換せずに、保存し、取り出す指定 |
 | `.gitignore` | 収集の記録、使う人の設定、環境の情報、手元だけのファイルを、Git の管理から外す指定 |
@@ -390,7 +396,9 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 
 ## テスト
 
-動作は、実際の取得元から新しく取ったデータで確かめます。
+動作は、実際の取得元から新しく取ったデータで確かめます。プルリクエストを「レビューできる」（Ready for review）にすると、変えたファイルに合うテストが、GitHub の Windows で動きます。`main` へのプルリクエストでは、すべてが動きます。
+
+手元の PC で動かすときは、次のようにします。Teams に送るテスト（`Test-RealTeams.ps1`）は、送り先の URL を保存した PC でだけ動かします。
 
 ```powershell
 powershell -NoProfile -File .\tests\Test-RealNvd.ps1 -Online -WaitMinute 5
