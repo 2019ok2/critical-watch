@@ -1020,7 +1020,7 @@ function New-CWProblemMessage {
                 break
             }
             { $_ -ceq 'SourceFailed' -and $Problem['Continues'] } {
-                $body.Add((New-CWCardLine -Text 'この間は、NVD が API とは別に配っている、変更分のファイルを読む。ファイルは約2時間おきに作られるので、知らせが遅れることがある'))
+                $body.Add((New-CWCardLine -Text 'この間は、NVD が API とは別に配っている、変更分のファイルを読む。ファイルは何時間かおきに作り直されるので、知らせが、その分遅れることがある'))
                 $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る。API から読めるようになったら、同じ範囲を読み直す'))
                 break
             }
