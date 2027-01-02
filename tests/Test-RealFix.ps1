@@ -178,7 +178,7 @@ if ($Part -ceq 'All' -or $Part -ceq 'Count') {
         $words = $mark.Split('|')
         $critical = $false
         if ($words[0] -ceq 'RHEL 8') { $critical = $products['RHEL 8'][$words[3]].Rank -eq 4 }
-        if ($words[0] -ceq 'Amazon Linux 2023' -and $products['Amazon Linux 2023'][$words[3]].ContainsKey('Mark')) { $critical = ([string]$products['Amazon Linux 2023'][$words[3]].Mark).StartsWith('Critical ') }
+        if ($words[0] -ceq 'Amazon Linux 2023' -and $products['Amazon Linux 2023'][$words[3]].ContainsKey('Mark')) { $critical = $script:ranks[([string]$products['Amazon Linux 2023'][$words[3]].Mark).Split(' ')[0]] -eq 4 }
         if ($critical) { $rated[$words[0] + '|' + $words[1] + '|' + $words[2]] = 1 + [int]$rated[$words[0] + '|' + $words[1] + '|' + $words[2]] }
     }
     Assert-CWTrue ($rated.Count -gt 0) '(1) 公開元の評価が Critical の行がある（確かめが、意味を持つ）。'
