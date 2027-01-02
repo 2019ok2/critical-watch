@@ -1,30 +1,21 @@
-# 試し用。入れない。変わる前の中身だけが名前に当たる CVE が、調査の記録に残るかを、2つの版で比べる。その後で、2ページ以上の読み取りを、NVD の毎時の更新に重ねて動かす。
-name: 試し（名前に当てる調査と、2ページ以上の読み取り）
+# 試し用。入れない。NVD の今の様子を見てから、2ページ以上の読み取りを、NVD の毎時の更新に重ねて動かす。
+name: 試し（NVD の今の様子と、2ページ以上の読み取り）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  names:
-    name: 名前に当てる調査
-    runs-on: windows-2025
-    timeout-minutes: 40
+  watch:
+    name: NVD の今の様子
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { path: probe }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: 1c33f44b74e409bf2287c93cc6a3275127d1c0d6, path: before }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: claude/nvd-ask-again, path: after }
-      - name: 比べる
-        shell: powershell
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          & "$env:GITHUB_WORKSPACE\probe\probe\names.ps1" -Before "$env:GITHUB_WORKSPACE\before" -After "$env:GITHUB_WORKSPACE\after"
+      - run: python3 probe/watch.py 10 15
   pages:
     name: 2ページ以上の読み取り
-    needs: names
+    needs: watch
     if: always()
     runs-on: windows-2025
     timeout-minutes: 90
@@ -36,8 +27,7 @@ jobs:
         shell: powershell
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          # 年ごとのファイルに約6分半、API の読み取りに約6分。17分から19分の更新に重なるように、毎時8分から11分に始める。
           while ([DateTime]::UtcNow.Minute -ge 50 -or [DateTime]::UtcNow.Minute -lt 8) { Start-Sleep -Seconds 5 }
-          'はじめ: ' + [DateTime]::UtcNow.ToString('HH:mm:ss')
+          [DateTime]::UtcNow.ToString('HH:mm:ss')
           & powershell.exe -NoProfile -File "$env:GITHUB_WORKSPACE\after\tests\Test-RealNvd.ps1" -Online -ManyPages
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
