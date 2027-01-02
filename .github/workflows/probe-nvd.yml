@@ -1,29 +1,17 @@
-# 試し用。入れない。直す前と後のコードで、本物の NVD を読み、古い中身を受け入れるか、失敗するかを比べる。要求は、7秒おきに、多くて150回ほど。
-name: 試し（直す前と後）
+# 試し用。入れない。平日の収集の範囲に、変更だけがあることが、どのくらいあるかを数える。要求は、7秒おきに、多くて数十回。
+name: 試し（変更だけの範囲）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  compare:
-    name: 直す前と後
-    runs-on: windows-2025
-    timeout-minutes: 40
+  windows:
+    name: 変更だけの範囲
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: probe }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: rebuild, path: before }
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: claude/nvd-ask-again, path: after }
-      - name: 直す前と後を比べる
-        shell: powershell
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          & "$env:GITHUB_WORKSPACE\probe\probe\before-after.ps1" -Before "$env:GITHUB_WORKSPACE\before" -After "$env:GITHUB_WORKSPACE\after"
       - name: 変更だけの範囲が、どのくらいあるか
-        if: always()
-        shell: bash
-        env: { PYTHONIOENCODING: utf-8 }
-        run: python -I probe/probe/windows.py
+        run: python3 -I -X utf8 probe/probe/windows.py
