@@ -1,0 +1,76 @@
+# 一時のもの。rebuild には入れない。NVD が故障している間に、まとめて取る文書が黙って抜ける誤りの直し（claude/retry-last-files）を、
+# NVD の API をくり返し使わないテストで確かめる。ほかのテストが使う記録は、NVD が止まる前（rebuild の実行 53259486419）のもの。
+name: 試し（まとめて取る文書の、試し直しの抜け）
+on:
+  push:
+    branches: [claude/critical-rating]
+permissions: { contents: read, actions: read }
+jobs:
+  vex:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      # AWS から、約1.5 GB ずつ取るので、1つずつ動かす。
+      max-parallel: 1
+      matrix:
+        include:
+          - { name: VEX 直す前（失敗するはず）, ref: e1dfe82e3fbc5e2dd1f8f75baba8867549f6ccbd }
+          - { name: VEX 直した後, ref: abffe43aafb7621ea7f751db32db3e3f8a0777e5 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ matrix.ref }}', persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealAlasVex.ps1 -Online }
+  kept:
+    name: 前に取れた記録
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: records-kept, path: records, run-id: 53259486419, github-token: '${{ github.token }}' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: old, path: old, run-id: 53259486419, github-token: '${{ github.token }}' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: records-kept, path: records, if-no-files-found: error, retention-days: 3 }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: old, path: old, if-no-files-found: error, retention-days: 3 }
+  test:
+    name: ${{ matrix.name }}
+    needs: kept
+    runs-on: windows-2025
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: "CISA KEV", run: "tests/Test-RealCisaKev.ps1 -Online", old: false }
+          - { name: "Amazon Linux の勧告", run: "tests/Test-RealAlas.ps1 -Online", old: false }
+          - { name: "MySQL の勧告（Oracle）", run: "tests/Test-RealOracle.ps1 -Online", old: false }
+          - { name: "RHEL 8 の部品の期限: 表", run: "tests/Test-RealStreams.ps1 -Online -Part Table", old: false }
+          - { name: "kernel の部品の表", run: "tests/Test-RealKernel.ps1 -Online", old: false }
+          - { name: "RDS: ページの読み取り", run: "tests/Test-RealRds.ps1 -Online -Part Page", old: false }
+          - { name: "RDS: 修正版の知らせ", run: "tests/Test-RealRds.ps1 -Online -Part Notice", old: false }
+          - { name: "RDS: 版の切り替え", run: "tests/Test-RealRds.ps1 -Online -Part Version", old: false }
+          - { name: "RDS: スコアが後から取れた回", run: "tests/Test-RealRds.ps1 -Online -Part NvdLater", old: false }
+          - { name: "RDS: 勧告に無い系列", run: "tests/Test-RealRds.ps1 -Online -Part Series", old: false }
+          - { name: "RDS: 接続部品", run: "tests/Test-RealRds.ps1 -Online -Part Connectors", old: false }
+          - { name: "RDS: 影響するかを確かめられないもの", run: "tests/Test-RealRds.ps1 -Online -Part Unsure", old: false }
+          - { name: "通知の範囲の切り替え", run: "tests/Test-RealLevel.ps1 -Online -Part Level", old: false }
+          - { name: "前の応答からの変化", run: "tests/Test-RealLevel.ps1 -Online -Part Change -OldRedHat $OLD/cvemap.xml.gz -OldAlas $OLD/alas.rss", old: true }
+          - { name: "修正版の有無と件数", run: "tests/Test-RealFix.ps1 -Online -Part Count", old: false }
+          - { name: "後から出た修正版: RHEL 8", run: "tests/Test-RealFix.ps1 -Online -Part RedHat -OldRedHat $OLD/cvemap.xml.gz", old: true }
+          - { name: "後から出た修正版: RDS", run: "tests/Test-RealFix.ps1 -Online -Part Rds -OldRds $OLD/rds.md", old: true }
+          - { name: "後から出た修正版: Amazon Linux", run: "tests/Test-RealFix.ps1 -Online -Part Alas -OldAlas $OLD/alas.rss", old: true }
+          - { name: "サーバーの一覧での絞り込み", run: "tests/Test-RealServers.ps1 -Online -Part Narrow", old: false }
+          - { name: "kernel の部品での絞り込み", run: "tests/Test-RealServers.ps1 -Online -Part Kernel", old: false }
+          - { name: "使えない一覧と、古い一覧", run: "tests/Test-RealServers.ps1 -Online -Part Trouble -OldAlas $OLD/alas.rss", old: true }
+          - { name: "更新済みの判定", run: "tests/Test-RealUpdated.ps1 -Online", old: false }
+          - { name: "「新規」の分け方", run: "tests/Test-RealNew.ps1 -Online", old: false }
+          - { name: "定期報告と監視", run: "tests/Test-RealMonitor.ps1 -Online -Part Monitor", old: false }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: abffe43aafb7621ea7f751db32db3e3f8a0777e5, persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }
