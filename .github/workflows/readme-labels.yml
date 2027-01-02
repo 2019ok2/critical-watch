@@ -10,22 +10,10 @@ permissions:
   contents: read
 
 jobs:
-  added:
-    name: 後から足した文
-    runs-on: windows-2025
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - shell: cmd
-        run: |
-          powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
-          powershell.exe -NoProfile -File .github\probe\Added.ps1
-
   labels:
     name: 日本語の画面の言葉
     runs-on: windows-2025
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }

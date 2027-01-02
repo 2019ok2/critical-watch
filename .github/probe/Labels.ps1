@@ -1,60 +1,73 @@
-﻿# 日本語の言語パックを入れて、README に書いた画面の言葉（タスク スケジューラ、エクスプローラー、PowerShell の文）が、本物の Windows の言葉と同じかを見る。
+﻿# 日本語の言語パックを入れて、README に書いた画面の言葉が、本物の Windows の言葉と同じかを見る（2回目。1回目は、文字でない項目の所で読むのをやめていた）。
 $ErrorActionPreference = 'Continue'
-Get-ComputerInfo -Property OsName, OsBuildNumber | Format-List | Out-String | Write-Host
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $watch = [Diagnostics.Stopwatch]::StartNew()
-# GitHub の機械では、Windows Update のサービスが止めてあり、言語パックを取りに行けない。この使い捨ての機械の中だけで、動かす。
-Get-Service wuauserv, bits, UsoSvc, TrustedInstaller -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
 foreach ($name in 'wuauserv', 'bits', 'UsoSvc') { try { Set-Service -Name $name -StartupType Manual -ErrorAction Stop; Start-Service -Name $name -ErrorAction Stop } catch { Write-Host ($name + ' を始められない: ' + $_.Exception.Message) } }
-Get-Service wuauserv, bits, UsoSvc -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Write-Host
 $job = Start-Job { Install-Language -Language ja-JP -ExcludeFeatures -ErrorAction Stop | Out-String }
-while ($job.State -eq 'Running' -and $watch.Elapsed.TotalMinutes -lt 20) {
-    $null = Wait-Job $job -Timeout 60
-    Write-Host ($watch.Elapsed.TotalMinutes.ToString('0.0') + '分: ' + $job.State + '、System32\ja-JP のファイル ' + @(Get-ChildItem C:\Windows\System32\ja-JP -File -ErrorAction SilentlyContinue).Count + ' 個')
+while ($job.State -eq 'Running' -and $watch.Elapsed.TotalMinutes -lt 45) {
+    $null = Wait-Job $job -Timeout 120
+    Write-Host ($watch.Elapsed.TotalMinutes.ToString('0.0') + '分: ' + $job.State)
 }
 Receive-Job $job -ErrorAction Continue 2>&1 | Out-String | Write-Host
-Write-Host ('かかった時間 ' + $watch.Elapsed.TotalMinutes.ToString('0.0') + '分')
-Write-Host '######## PowerShell の文'
-$ja = [Globalization.CultureInfo]::GetCultureInfo('ja-JP')
-foreach ($assembly in [AppDomain]::CurrentDomain.GetAssemblies()) {
-    if ($assembly.GetName().Name -notmatch '^(Microsoft\.PowerShell\.(ConsoleHost|Security|Commands\.Utility)|System\.Management\.Automation)$') { continue }
-    foreach ($name in $assembly.GetManifestResourceNames()) {
-        if ($name -notmatch '^(?<base>CommandLineParameterParserStrings|DiscoveryExceptions|ExecutionPolicyCommands|Authenticode|MshSecurityPolicy.*|.*SecurityManager.*|ConsoleHostStrings|ManagedEntranceStrings)\.resources$') { continue }
-        $manager = [Resources.ResourceManager]::new($Matches['base'], $assembly)
-        try { $set = $manager.GetResourceSet($ja, $true, $false) } catch { $set = $null }
-        if ($null -eq $set) { Write-Host ($name + ': 日本語が無い'); continue }
-        foreach ($entry in $set) { if ([string]$entry.Value -match '実行が無効|デジタル署名|存在しません|認識されません|変更しますか|インストールしてください|はい\(|実行ポリシー') { Write-Host ('[' + $Matches[0] + '] ' + $name + ' ' + $entry.Key + ': ' + $entry.Value) } }
-    }
-}
-Write-Host '######## 画面の部品のファイル'
-$found = @(Get-ChildItem C:\Windows\System32\ja-JP, C:\Windows\SystemResources, C:\Windows\assembly, C:\Windows\Microsoft.NET\assembly -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(taskschd|TaskScheduler|miguiresource|mmc|mmcbase|mmcndmgr|shell32|zipfldr|Notepad|notepad|SystemSettings).*\.(mui|dll)$' -and $_.FullName -match 'ja-JP|_ja_|\\ja\\' })
-$found | ForEach-Object { Write-Host ($_.FullName + ' ' + $_.Length) }
-$words = @(
-    'タスクの作成', '基本タスクの作成', 'セキュリティ オプション', 'ユーザーがログオンしているかどうかにかかわらず実行する', 'ユーザーがログオンしているときのみ実行する', 'パスワードを保存しない', '最上位の特権で実行する'
-    'タスクの開始', 'スケジュールに従う', '毎週', '繰り返し間隔', '継続時間', '無期限', 'ログオン時', '特定のユーザー', 'プログラムの開始', 'プログラム/スクリプト', '引数の追加', '開始 (オプション)', '開始'
-    'コンピューターを AC 電源で使用している場合のみタスクを開始する', 'スケジュールされた時刻にタスクを開始できなかった場合', 'タスクを停止するまでの時間', 'タスクが既に実行中の場合に適用される規則', '新しいインスタンスを開始しない'
-    'タスク スケジューラ ライブラリ', '前回の実行結果', '前回の実行時刻', '実行する', '無効', '有効', '削除', '新規', '全般', 'トリガー', '操作', '条件', '設定', 'バッチ ジョブとしてログオン'
-    '許可する', 'すべて展開', 'プロパティ', '名前の変更', 'このファイルは他のコンピューターから', '展開'
-)
-foreach ($file in $found) {
-    $texts = [Collections.Generic.List[string]]::new()
-    if ($file.Name -match '\.resources\.dll$') {
-        try {
-            $library = [Reflection.Assembly]::LoadFile($file.FullName)
-            foreach ($name in $library.GetManifestResourceNames()) {
-                $stream = $library.GetManifestResourceStream($name)
-                try { $reader = [Resources.ResourceReader]::new($stream); foreach ($entry in $reader) { if ($entry.Value -is [string]) { $texts.Add([string]$entry.Key + ' = ' + $entry.Value) } } } catch { }
-            }
+
+function Read-Strings([string]$Path) {
+    # .resources.dll の中の、文字の項目だけを、「資源の名前 | 項目の名前 | 文」で返す。文字でない項目は、読まずに飛ばす。
+    $library = [Reflection.Assembly]::LoadFile($Path)
+    foreach ($name in $library.GetManifestResourceNames()) {
+        if ($name -notlike '*.resources') { continue }
+        try { $reader = [Resources.ResourceReader]::new($library.GetManifestResourceStream($name)) } catch { Write-Host ('読めない資源 ' + $name + ': ' + $_.Exception.Message); continue }
+        $entries = $reader.GetEnumerator()
+        while ($entries.MoveNext()) {
+            $key = [string]$entries.Key; $type = ''; $data = [byte[]]@()
+            try { $reader.GetResourceData($key, [ref]$type, [ref]$data) } catch { continue }
+            if ($type -cne 'ResourceTypeCode.String' -and $type -notlike 'System.String*') { continue }
+            $text = [IO.BinaryReader]::new([IO.MemoryStream]::new($data), [Text.Encoding]::UTF8).ReadString()
+            $name + ' | ' + $key + ' | ' + ($text -replace "`r?`n", '⏎')
         }
-        catch { Write-Host ('読めない: ' + $file.FullName + ' ' + $_.Exception.Message) }
-    }
-    else {
-        $bytes = [IO.File]::ReadAllBytes($file.FullName)
-        foreach ($shift in 0, 1) { foreach ($hit in [regex]::Matches([Text.Encoding]::Unicode.GetString($bytes, $shift, $bytes.Length - $shift - (($bytes.Length - $shift) % 2)), '[\u0020-\u007E\u3000-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]{4,200}')) { if ($hit.Value -match '[\u3040-\u30FF\u4E00-\u9FFF]') { $texts.Add($hit.Value) } } }
-    }
-    Write-Host ('==== ' + $file.Name + '（' + $texts.Count + ' 個）')
-    foreach ($word in $words) {
-        $hits = @($texts | Where-Object { $_.Contains($word) } | Select-Object -Unique -First 6)
-        if ($hits.Count -gt 0) { Write-Host ('  「' + $word + '」: ' + ((@($hits | ForEach-Object { if ($_.Length -gt 110) { $_.Substring(0, 110) + '…' } else { $_ } })) -join ' ｜ ')) }
     }
 }
+function Read-Native([string]$Path, [string]$Pattern) {
+    # 実行ファイルの言葉のファイル（.mui と .pri）の中の、Unicode の文のうち、Pattern に合うもの。
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    $found = foreach ($shift in 0, 1) { foreach ($hit in [regex]::Matches([Text.Encoding]::Unicode.GetString($bytes, $shift, $bytes.Length - $shift - (($bytes.Length - $shift) % 2)), '[\u0020-\u007E\u3000-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]{2,160}')) { if ($hit.Value -match $Pattern) { $hit.Value } } }
+    $found | Select-Object -Unique
+}
+
+$roots = 'C:\Windows\assembly', 'C:\Windows\Microsoft.NET\assembly'
+$satellites = @(Get-ChildItem $roots -Recurse -File -Filter '*.resources.dll' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '_ja_|\\ja\\' })
+Write-Host '######## タスク スケジューラ'
+foreach ($file in @($satellites | Where-Object { $_.Name -match '^TaskScheduler' })) {
+    Write-Host ('==== ' + $file.FullName)
+    Read-Strings $file.FullName | ForEach-Object { if ($_.Length -gt 320) { $_.Substring(0, 320) + '…' } else { $_ } } | ForEach-Object { Write-Host $_ }
+}
+Write-Host '######## PowerShell の文'
+foreach ($file in @($satellites | Where-Object { $_.Name -match '^(System\.Management\.Automation|Microsoft\.PowerShell\.(ConsoleHost|Security|Commands\.Utility))\.resources' })) {
+    Write-Host ('==== ' + $file.FullName)
+    Read-Strings $file.FullName | Where-Object { $_ -match '実行が無効|デジタル署名|存在しません|認識されません|変更しますか|インストールしてください|すべて続行|はい\(|実行ポリシー' } | ForEach-Object { Write-Host $_ }
+}
+Write-Host '######## 番号の文（Windows が番号を言い換えた日本語）'
+Add-Type -Namespace Probe -Name Message -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern uint FormatMessageW(uint flags, IntPtr source, uint id, uint language, System.Text.StringBuilder buffer, uint size, IntPtr args); [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern IntPtr LoadLibraryExW(string file, IntPtr zero, uint flags);'
+foreach ($from in '', 'taskschd.dll', 'schedsvc.dll', 'taskcomp.dll') {
+    $module = [IntPtr]::Zero; $flags = [uint32]0x1200
+    if ($from) { $module = [Probe.Message]::LoadLibraryExW('C:\Windows\System32\' + $from, [IntPtr]::Zero, 2); $flags = [uint32]0x0A00 }
+    foreach ($code in '0', '1', '2', '41301', '41303', '80070002', '8007010B', '8007052E', 'FFFD0000', '80070569') {
+        $buffer = [Text.StringBuilder]::new(2000)
+        $size = [Probe.Message]::FormatMessageW($flags, $module, [Convert]::ToUInt32($code, 16), 0x0411, $buffer, 2000, [IntPtr]::Zero)
+        if ($size -gt 0) { Write-Host ('0x' + $code + ' [' + $from + ']: ' + $buffer.ToString().Trim()) }
+    }
+}
+Write-Host '######## エクスプローラーと ZIP'
+foreach ($path in 'C:\Windows\System32\ja-JP\zipfldr.dll.mui', 'C:\Windows\System32\ja-JP\ExplorerFrame.dll.mui', 'C:\Windows\System32\ja-JP\shell32.dll.mui') {
+    if (-not [IO.File]::Exists($path)) { Write-Host ('無い: ' + $path); continue }
+    Write-Host ('==== ' + $path)
+    Read-Native $path '展開|アドレス バー|許可する|名前の変更' | Select-Object -First 40 | ForEach-Object { Write-Host ('  ' + $_) }
+}
+Write-Host '######## Windows の「設定」'
+$pages = @(Get-ChildItem C:\Windows\SystemResources, C:\Windows\ImmersiveControlPanel, C:\Windows\System32\ja-JP -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)setting' -and ($_.Name -match '(?i)ja-JP' -or $_.FullName -match '(?i)\\ja-JP\\') })
+foreach ($file in $pages) {
+    $hits = @(Read-Native $file.FullName '応答不可|^通知$|^電源|スリープ|休止|^システム$|アプリやその他の送信者' | Select-Object -First 60)
+    Write-Host ('==== ' + $file.FullName + ' ' + $file.Length + '（' + $hits.Count + ' 個）')
+    $hits | ForEach-Object { Write-Host ('  ' + $_) }
+}
+Write-Host '######## 終わり'
 exit 0
