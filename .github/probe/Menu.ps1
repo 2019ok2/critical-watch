@@ -1,4 +1,4 @@
-﻿# タスク スケジューラの右クリックの一覧が、2組ある言葉（MIGUICommon の Menu… と、TaskSchedulerResource の MMCActionName…）の、どちらを使うかを、プログラムの中身（IL）から読む。読むだけで、タスク スケジューラは動かさない。
+﻿# タスク スケジューラの右クリックの一覧に並ぶ言葉と、「前回の実行結果」の文と番号の並べ方を、プログラムの中身（IL）から読む。タスク スケジューラは動かさない。
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.Collections.Generic; using System.Reflection; using System.Reflection.Emit; using System.Text;
@@ -34,14 +34,26 @@ public static class IL {
 '@
 $paths = @(Get-ChildItem C:\Windows\Microsoft.NET\assembly, C:\Windows\assembly -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -in 'MIGUIControls.dll', 'TaskScheduler.dll', 'Microsoft.ManagementConsole.dll' } | ForEach-Object FullName)
 $paths | ForEach-Object { Write-Host ('見つけた: ' + $_) }
+$null = [Reflection.Assembly]::LoadFrom(@($paths | Where-Object { $_ -match 'ManagementConsole' })[0])
 foreach ($path in @($paths | Where-Object { $_ -notmatch 'ManagementConsole' })) {
     $library = [Reflection.Assembly]::LoadFrom($path)
-    Write-Host ('######## ' + $library.FullName)
+    Write-Host ('######## ' + $library.GetName().Name)
     foreach ($method in [IL]::Methods($library)) {
         $steps = @([IL]::Read($method))
-        $hit = @($steps | Where-Object { $_ -match 'MenuRunTask|MenuDisableTask|MenuEnableTask|MMCActionNameRunTask|MMCActionNameDisableTasks|MMCActionNameEnableTasks|ShowContextMenu|ContextMenuStrip' })
-        if ($hit.Count -eq 0) { continue }
-        Write-Host ('==== ' + $method.DeclaringType.FullName + '::' + $method.Name + '（手順 ' + $steps.Count + '）')
-        $steps | Where-Object { $_ -match 'Menu|MMCAction|ActionsPane|ContextMenu|Items|Click|Show' } | Select-Object -First 60 | ForEach-Object { Write-Host ('    ' + $_) }
+        if ($method.DeclaringType.Name -ceq 'TaskDetailControl' -and $method.Name -ceq 'SetListItemContextMenu') {
+            Write-Host ('==== ' + $method.DeclaringType.Name + '::' + $method.Name + ' の、分かれ道の条件と言葉')
+            $steps | Where-Object { $_ -match '^str |get_|Equals|Enabled|State' } | ForEach-Object { Write-Host ('    ' + $_) }
+        }
+        if (@($steps | Where-Object { $_ -match 'LastRunResult(Message|Number)Format' }).Count -eq 0 -or $method.Name -like 'get_LastRunResult*') { continue }
+        Write-Host ('==== ' + $method.DeclaringType.FullName + '::' + $method + ' static=' + $method.IsStatic)
+        $steps | ForEach-Object { Write-Host ('    ' + $_) }
+        $takes = @($method.GetParameters())
+        if (-not $method.IsStatic -or $takes.Count -ne 1) { continue }
+        foreach ($code in '0', '1', '2', '41301', '41303', '80070002', '8007010B', '8007052E', 'FFFD0000', '80070569') {
+            $number = [Convert]::ToUInt32($code, 16)
+            $value = if ($takes[0].ParameterType -eq [uint32]) { $number } elseif ($takes[0].ParameterType -eq [int]) { [BitConverter]::ToInt32([BitConverter]::GetBytes($number), 0) } else { $null }
+            try { Write-Host ('  0x' + $code + ' => ' + $method.Invoke($null, @($value))) } catch { Write-Host ('  0x' + $code + ' => 呼べない: ' + $_.Exception.Message) }
+        }
     }
 }
+Write-Host '######## 終わり'
