@@ -8,7 +8,7 @@
 #   (3) 調査の記録が、テストがファイルを JSON として読んだものと同じ。続きの位置より後に変わった CVE のうち、名前に当たるものと、スコアの表の CVE。
 #   (4) ファイルに、変更が抜けていない。続きの位置から、ファイルのいちばん新しい更新日時までの件数を、API の総件数と比べる。総件数は、NVD の機械が
 #       古くても、正しい（15章の実験 BR）。ファイルが作られた後に、また変わった CVE は、API の期間から出るので、その数までは、抜けを見分けられない。
-#   (5) 続けて、API にも、ファイルにもつながらない回: 前に補えたファイルが、作られてから6時間以内なので、補えているままにして、もう一度は知らせない。
+#   (5) 続けて、API にも、ファイルにもつながらない回: 前に補えたファイルが、配られてから6時間以内なので、補えているままにして、もう一度は知らせない。
 #   (6) API にもつなぐ回: 同じ続きの位置から読み直し、最後まで読め、位置が進み、失敗が終わる。そのときの NVD が古い応答しか返さなければ、本物の故障で、
 #       ファイルに切り替わることを確かめる。
 #   (7) 収集の時計を7時間後にして、どちらにもつながらない回: 観測の無い「取得できず」で終わり、続きの位置は、前のまま。補えなくなったことを知らせる。
@@ -250,7 +250,7 @@ $script:shift = [TimeSpan]::Zero
 $passed = [Collections.Generic.List[string]]::new()
 $context = [ordered]@{ Fetch = $fetch; Clock = $clock; Wait = { param($Seconds) Start-Sleep -Seconds $Seconds }; Echo = $true; Log = [IO.StreamWriter]::new([IO.Stream]::Null); Zone = [TimeZoneInfo]::Local }
 $middle = $sorted[[int]($sorted.Length / 2)]
-foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = @($oldest.AddDays(-1), $oldest.AddDays(-1)) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = @($newest.AddMinutes(-$script:CWNvdLagMinutes), $newest) })) {
+foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = $oldest.AddDays(-1) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = $newest.AddMinutes(-$script:CWNvdLagMinutes) })) {
     $passed.Clear()
     $was = [ordered]@{ Position = (Format-CWTimeText $case.Place) }
     if ($null -ne $case.Read) { $was['Reached'] = Format-CWTimeText $case.Read }
@@ -259,7 +259,7 @@ foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Re
     Assert-CWTrue ([Collections.Generic.HashSet[string]]::new($want)).SetEquals($passed) ('(9) 渡したものが、ファイルの ' + $want.Count + ' 件と同じ: ' + $case.Name + '。渡した ' + $passed.Count + ' 件')
     Assert-CWEqual $case.Covered $read.Place['Covered'] ('(9) 補えたか: ' + $case.Name + '。' + $read.Failure)
     $next = ConvertFrom-CWTimeText ([string]$read.Place['Reached'])
-    Assert-CWTrue ($next -ge $case.Next[0] -and $next -le $case.Next[1]) ('(9) 次に読む所: ' + $case.Name)
+    Assert-CWTrue ($next -eq $case.Next) ('(9) 次に読む所: ' + $case.Name)
     Write-Output ('確かめた: (9) ' + $case.Name + '。渡した ' + $passed.Count + ' 件。' + $read.Failure)
 }
 Write-Output ('合格 Test-RealNvdChanges（PowerShell ' + $PSVersionTable.PSVersion + '）')

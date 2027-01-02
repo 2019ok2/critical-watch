@@ -131,7 +131,7 @@ function Read-CWNvdChanges {
     # NVD の変更分のファイル（直近の約8日に変更された CVE。7.1 の「API から読めないとき」）から、From から後に変更された CVE を、Each に渡す
     # （Read-CWNvdRange と同じ形）。同じ収集の中の2つの NVD の調査は、同じ応答を使う。
     # 受け取れなければ、例外の Data['CWNvdDown'] に、印を付ける（Read-CWNvdRange と同じ）。
-    # 返すもの: @{ Total = 渡した CVE の数; Oldest、Newest = ファイルにある、いちばん古い更新日時と、いちばん新しい更新日時; Made = ファイルが作られた時刻 }。
+    # 返すもの: @{ Total = 渡した CVE の数; Oldest、Newest = ファイルにある、いちばん古い更新日時と、いちばん新しい更新日時; Made = ファイルが配られた時刻 }。
     param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$From, [Parameter(Mandatory = $true)][scriptblock]$Each)
     if ($null -eq $Context['NvdChanges']) {
         try { $Context['NvdChanges'] = Get-CWSiteResponse -Context $Context -Plan ([ordered]@{ Conditional = $false; Responses = @{} }) -Url ($script:CWNvdFeedUrl + 'modified.json.gz') -Packed -LimitSeconds $script:CWNvdChangesLimitSeconds }
@@ -203,16 +203,16 @@ function Read-CWNvdNext {
     }
     $last = $file.Newest
     if ($last -lt $from) { $last = $from }
-    # 更新されたばかりの記録は、遅れて現れる。ファイルが作られる直前の変更は、次のファイルでも読む（CWNvdLagMinutes と同じ理由）。
-    $reached = $file.Made.AddMinutes(-$script:CWNvdLagMinutes)
-    if ($last -lt $reached) { $reached = $last }
+    # 更新されたばかりの記録は、遅れて現れる。いちばん新しい変更の直前は、次のファイルでも読む（CWNvdLagMinutes と同じ理由）。ファイルが配られた時刻
+    # からは、数えない。作られてから配られるまでに、15分かかることがある（15章の実験 BS）。
+    $reached = $file.Newest.AddMinutes(-$script:CWNvdLagMinutes)
     if ($reached -lt $from) { $reached = $from }
     $covered = $false
     $made = Format-CWLogTime $Context (Format-CWTimeText $file.Made)
     # 抜けがあるあいだは、読んだ所を進めない。次の調査も、抜けに気づけるように。
     if ($file.Oldest -gt $from) { $reached = $from; $text = '変更分のファイルにあるのは、' + (Format-CWLogTime $Context (Format-CWTimeText $file.Oldest)) + ' から後の変更だけで、それより前が抜けている' }
     elseif (($now - $file.Made).TotalHours -gt $script:CWNvdChangesHours) { $text = '変更分のファイルも、' + $made + ' から、作り直されていない' }
-    else { $covered = $true; $text = '変更分のファイル（' + $made + ' に作成）で補った' }
+    else { $covered = $true; $text = '変更分のファイル（' + $made + ' に更新）で補った' }
     return [ordered]@{
         Start = $from; End = $last; Total = $file.Total; Failure = ($text + '。API から読めない理由: ' + $down)
         Place = [ordered]@{ Covered = $covered; Made = (Format-CWTimeText $file.Made); Reached = (Format-CWTimeText $reached) }
