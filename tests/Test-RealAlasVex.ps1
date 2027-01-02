@@ -21,6 +21,9 @@
 #     本当に待つのではなく、収集に渡す時計だけを進めます。
 # (5) 前に読んだときと時刻が違う文書と、まだ読んでいない文書だけを、もう一度取り、同じ内容になります。
 #     このために、前の記録の写しを、テストがわざと変えて使います。
+# (6) 最後に求めた文書だけを受け取れなかった回に、その文書が、黙って抜けません。読めない記録になり、
+#     次の収集で読み直します。このために、その1個の要求だけを、AWS に無いファイルに向けて、
+#     本物の失敗の応答を受け取ります。
 #
 # 1つでも違えば、その場でエラーとして止まります。最後まで進めば「合格」と表示します。
 # ここで取った記録は、ほかのテストも使います（tests\RealCount.ps1 の Copy-TestVex が写します）。
@@ -69,6 +72,8 @@ Write-CWNewFile -Path $settingsPath -Text (ConvertTo-CWJson ([ordered]@{
 $script:asked = 0
 # 文書をこの数だけ受け取ったら、その後は AWS につながらなくします。-1 なら、何もしません。(1) で使います。
 $script:cutAfter = -1
+# 「はい」にすると、次にまとめて頼まれた文書の、いちばん後ろの1個だけを、受け取れなくします。(6) で使います。
+$script:loseLast = $false
 # テストが数えた答えです。CVE ごとに、影響ありのパッケージと、修正版の有無と、スコアを入れます。
 $script:counted = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 # 文書から要る所を探すための、文字の並びの型です。上から順に、次のものを探します。
@@ -116,8 +121,14 @@ $fetch = {
     # ここからは、文書をまとめて頼まれたときです。(1) の間は、決めた数を受け取った後の要求を、
     # つながらない宛先に向けます。127.0.0.1:9 は、この PC の中の、ふつうは何も動いていない宛先です。
     if ($script:cutAfter -ge 0 -and $script:asked -ge $script:cutAfter) { $urls = [string[]]@($urls | ForEach-Object { $_.Replace('alas.aws.amazon.com', '127.0.0.1:9') }) }
+    # (6) の回は、いちばん後ろの文書の場所に余分な字を付けて、AWS に無いファイルにします。
+    #     1回使ったら、元に戻します。
+    $lost = $null
+    if ($script:loseLast) { $script:loseLast = $false; $lost = $urls[-1]; $urls = [string[]]$urls.Clone(); $urls[-1] = $lost + '.critical-watch-no-such-file' }
     # 文書を受け取り、収集に返す前に、同じものをテストも数えます。
     $response = Invoke-CWHttpGetMany -Urls $urls
+    # 付けた余分な字を、応答の側では取ります。収集からは、頼んだ文書そのものを受け取れなかったように見えます。
+    foreach ($item in $response['Items']) { if ($null -ne $lost -and $item['Url'] -ceq $urls[-1]) { $item['Url'] = $lost } }
     $script:asked += @($response['Items']).Count
     foreach ($item in $response['Items']) { if ($null -ne $item['Text']) { Add-TestDocument $item['Url'] $item['Text'] } }
     $response
@@ -248,4 +259,31 @@ $bad.Clear()
 foreach ($key in $whole['Records'].Keys) { if ($moved -cnotcontains $key -and (ConvertTo-CWJson $whole['Records'][$key]) -cne (ConvertTo-CWJson $later['Records'][$key])) { $bad.Add($key) } }
 Assert-CWEqual '' ($bad.ToArray() -join '、') '(5) 変わっていない文書の記録は、同じ。'
 Write-Output ('確かめた: (5) 取り直した文書 ' + $script:asked + ' 個。その間に AWS が変えたもの ' + $moved.Count + ' 個')
+
+# (6) 最後に求めた文書だけを受け取れなかったときを確かめます。まとめて取る部品に、最後のほうで失敗した文書を試し
+#     直さず、黙って抜かす誤りがあったためです（2027-01-03 に直した。設計書 12章）。
+# (2) の記録を写し、読み終えた文書の一覧（Read）から、初めの3個を抜きます。次の収集は、この3個を取りに行きます。
+#     間に AWS が変えた文書があれば、それも取ります。
+$older['Read'] = @($lines | Select-Object -Skip 3) -join "`n"
+$data = Join-Path $root 'lost'
+Write-CWNewFile -Path (Join-Path $data ('sites\AmazonLinuxVEX\' + $whole['RunId'] + '.json')) -Text (ConvertTo-CWJson $older)
+# いちばん後ろの1個だけを受け取れなくして、収集します。結果は「一部を読めず」（Partial）になり、その1個が、
+# 読めない記録（Unread）に、AWS の答えと一緒に載るはずです。
+$script:loseLast = $true
+$short = Invoke-TestVex
+$reason = [string]$short['Failure']
+Assert-CWEqual 'Partial' $short['Result'] ('(6) 最後の文書を受け取れなければ、「最後まで読めた」とは書かない。' + $reason)
+$names = @($short['Unread'] | ForEach-Object { [string]$_['Key'] })
+Assert-CWEqual 1 $names.Count ('(6) 受け取れない1個が、読めない記録になる。実際: ' + ($names -join '、'))
+$why = [string]$short['Unread'][0]['Detail']
+Assert-CWTrue ($why.StartsWith('文書を受け取れない: HTTP 4')) ('(6) 理由に、AWS の答えを書く: ' + $why)
+# もう一度収集します。今度は受け取れるので、最後まで読めるはずです（Complete）。
+$next = Invoke-TestVex
+$reason = [string]$next['Failure']
+Assert-CWEqual 'Complete' $next['Result'] ('(6) 次の収集で、最後まで読める。' + $reason)
+# その文書の行が、この回の読み終えた一覧（Read）にあり、受け取れなかった回の一覧には無いことを見ます。
+# 受け取れなかったのに、読んだことにすると、次に AWS が文書を変えるまで、抜けたままになるためです。
+$line = [string](@([string]$next['Read'] -split "`n") | Where-Object { $_.Contains('/' + $names[0].ToLowerInvariant() + '.json ') })
+Assert-CWTrue ($line -cne '' -and @([string]$short['Read'] -split "`n") -cnotcontains $line) ('(6) 受け取れない回は、読んだことにせず、次の収集で読み直す: ' + $line)
+Write-Output ('確かめた: (6) 最後に求めた文書（' + $names[0] + '）を受け取れない回は「一部を読めず」で、次の収集が読み直した')
 Write-Output ('合格 Test-RealAlasVex（PowerShell ' + $PSVersionTable.PSVersion + '）')

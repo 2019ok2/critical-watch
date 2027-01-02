@@ -292,11 +292,12 @@ function Invoke-CWHttpGetMany {
     #   Urls: 文書の場所の一覧
     #   TimeoutSeconds: 1つの文書を1回に待つ秒数の上限。指定が無ければ60秒
     # 返す値（表）
-    #   Items: 終えた文書の一覧。1つは、次の3つを持つ。ここに無い文書は、まだ受け取っていない
+    #   Items: 終えた文書の一覧。1つは、次の3つを持つ
     #     Url: 文書の場所
     #     Text: 受け取った中身の文字。受け取れなければ値なし（$null）
     #     Refused: 試し直しも3回とも失敗の応答だったときの、その結果の文。受け取れたら値なし（$null）
-    #   Stopped: 応答が無く、続きをやめたときの理由。最後まで終えたら値なし（$null）
+    #   Stopped: 応答が無く、続きをやめたときの理由。この理由があるときは、Items に無い文書を、
+    #     まだ受け取っていない。最後まで終えたら値なし（$null）で、頼んだ文書は、すべて Items にある
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Urls, [ValidateRange(1, 600)][int]$TimeoutSeconds = 60)
     # items は終えた文書、again は試し直す文書、running は受け取っている途中の文書を入れる場所です。next は、
     # 次に頼む文書が何番目かです。
@@ -304,8 +305,10 @@ function Invoke-CWHttpGetMany {
     $again = [Collections.Generic.List[string]]::new()
     $running = [Collections.Generic.List[object]]::new()
     $next = 0
-    # まだ頼んでいない文書か、受け取っている途中の文書がある間、くり返します。
-    while ($next -lt $Urls.Length -or $running.Count -gt 0) {
+    # まだ頼んでいない文書、受け取っている途中の文書、試し直しを待つ文書（again）の、どれかが残っている間、
+    # くり返します。again も見るのは、最後のほうで頼んだ文書が失敗したときに、試し直さないまま終わって、
+    # 黙って抜けることを防ぐためです。
+    while ($next -lt $Urls.Length -or $running.Count -gt 0 -or $again.Count -gt 0) {
         # 途中のものが16個になるまで、次の文書を頼みます。1つでも受け取れなければ、新しくは頼みません。
         # 取得元が止まっているときに、残りのすべてを試し続けないためです。
         while ($next -lt $Urls.Length -and $running.Count -lt $script:CWHttpParallel -and $again.Count -eq 0) {
