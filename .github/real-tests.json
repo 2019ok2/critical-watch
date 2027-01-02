@@ -54,7 +54,7 @@
     { "name": "kernel の部品での絞り込み: NVD が遅れて読めた回", "run": "tests/Test-RealServers.ps1 -Online -Part Late", "needs": ["vex", "lists"], "judges": true, "nvd": true, "sources": ["NVD のスコア", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
     { "name": "RHEL 8 の部品の期限: 定期報告", "run": "tests/Test-RealStreams.ps1 -Online -Part Report", "needs": ["scores", "lists"], "judges": true, "nvd": true, "sources": ["CISA KEV", "Red Hat", "RHEL 8 の部品の期限"] },
     { "name": "NVD の間隔と、範囲を広げた回", "run": "tests/Test-RealMonitor.ps1 -Online -Part Nvd", "needs": ["scores", "vex"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS"], "files": ["src/Monitor.ps1"] },
-    { "name": "NVD の取りこぼし", "run": "tests/Test-RealNvd.ps1 -Online -WaitMinute 5", "nvd": true, "sources": ["NVD"], "files": ["src/Names.ps1"] },
+    { "name": "NVD の取りこぼし", "run": "tests/Test-RealNvd.ps1 -Online", "nvd": true, "sources": ["NVD"], "files": ["src/Names.ps1"] },
     { "name": "NVD のスコアとソフトの、合わせた取り方", "run": "tests/Test-RealNvdScore.ps1 -Online -WithSoftware", "nvd": true, "sources": ["NVD", "NVD のスコア", "CISA KEV", "Oracle の MySQL", "RDS の修正版"], "files": ["src/Collect.ps1", "tests/RealCount.ps1"] },
     { "name": "個別に入れたソフトの版", "run": "tests/Test-RealSoftware.ps1 -Online -OldKev $OLD/kev.json", "needs": ["scores", "lists", "old"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] }
   ]
