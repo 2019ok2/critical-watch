@@ -591,9 +591,9 @@ function Test-TestWanted($Cve) {
 function Test-TestRecent($Cve) { return $script:kev.Contains([string]$Cve['id']) -or [DateTimeOffset]::Parse([string]$Cve['lastModified'], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal) -ge $script:since }
 
 function Read-TestSearch([string]$Cpe) {
-    # NVD の公式の検索: その CPE に影響ありの CVE。
+    # NVD の公式の検索: その CPE に影響ありの CVE。収集した原文より前の中身が返ったら、聞き直す。比べずに、飛ばすことになるため。
     $url = 'https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:' + $Cpe.Replace('\', '%5C') + '&isVulnerable&resultsPerPage=2000&startIndex=0'
-    $found = ConvertFrom-CWJson -Text (Get-TestNvdAnswer $url).Text
+    $found = ConvertFrom-CWJson -Text (Get-TestNvdAnswer -Url $url -Known $script:cves).Text
     Assert-CWEqual ([int]$found['totalResults']) @($found['vulnerabilities']).Count ('NVD の検索の答えが、1つの応答に収まった: ' + $Cpe)
     return , @(foreach ($item in $found['vulnerabilities']) { $item['cve'] })
 }

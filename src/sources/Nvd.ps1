@@ -41,21 +41,17 @@ function Get-CWNvdUrl {
 }
 
 function Read-CWNvdTimes {
-    # API の応答（Text。記録は Count 件）の、CVE の ID と更新日時を読む。Start は、求めた期間の始め。ID は、Ids に加える。
+    # API の応答（Text。記録は Count 件）の、更新日時を読む。Start は、求めた期間の始め。
     # 更新日時は、世界時で、要求の期間と同じ書き方なので、文字のまま比べる。
     # 返すもの: @{ Old = 更新日時が、期間の始めより前の記録の数。変わる前の中身で返ったもの; Newest = いちばん新しい更新日時（記録が無ければ $null） }
     # （7.1 の「NVD のページの読み方」）。
-    param(
-        [Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.HashSet[string]]$Ids
-    )
+    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][DateTimeOffset]$Start)
     $found = $script:CWNvdRecordTime.Matches($Text)
     if ($found.Count -ne $Count) { throw ('NVD の応答に、更新日時を読めない記録があります（' + $Count + ' 件のうち、読めたのは ' + $found.Count + ' 件）。') }
     $from = $Start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $script:CWObservationInvariant)
     $old = 0
     $newest = ''
     foreach ($one in $found) {
-        [void]$Ids.Add($one.Groups[1].Value)
         $time = $one.Groups[2].Value
         if ([string]::CompareOrdinal($time, $from) -lt 0) { $old++ }
         if ([string]::CompareOrdinal($time, $newest) -gt 0) { $newest = $time }
@@ -473,14 +469,4 @@ function Read-CWNvdNamed {
     }
     Remove-CWUnreadRecords $records $unread.ToArray()
     foreach ($entry in $unread) { $Found.Unread[[string]$entry['Key'] + ' ' + [string]$entry['Detail']] = $entry }
-}
-
-function ConvertFrom-CWNvdPage {
-    # NVD CVE API 2.0 の1ページ: @{ Total; Start; Count = ページの CVE の数; Records = CVE -> 観測;
-    # Unread = 読めない記録 }。Names は、個別に入れたソフトの名前。観測にするのは、どれかの名前に当たった CVE だけ（7.1）。
-    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Names)
-    $pageSearch = New-CWNvdSearch $Names
-    $pageFound = @{ Records = [ordered]@{}; Unread = [ordered]@{} }
-    $read = Read-CWNvdRecords -Reader ([IO.StringReader]::new($Text)) -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdNamed -Ids $Ids -Bodies $Bodies -Search $pageSearch -Found $pageFound }
-    return [ordered]@{ Total = $read.Total; Start = $read.Start; Count = $read.Count; Records = $pageFound.Records; Unread = [object[]]@($pageFound.Unread.Values) }
 }

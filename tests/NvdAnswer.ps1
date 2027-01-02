@@ -19,23 +19,29 @@ function Read-TestNvdAnswer([string]$Text) {
     return [pscustomobject]@{ Text = $Text; Count = $count; Start = [int]$head.Groups[2].Value; Total = [int]$head.Groups[3].Value; Ids = $ids; Times = $times }
 }
 
-function Get-TestNvdFault($Answer, [string]$From) {
-    # 応答が、そろっていない理由の文。そろっていれば、空。From は、求めた期間の始め（2027-01-02T08:17:25.123 の形。期間で聞いていなければ、空）。
+function Get-TestNvdFault($Answer, [string]$From, $Known = $null) {
+    # 応答が、そろっていない理由の文。そろっていれば、空。変わる前の中身かどうかは、From か Known があるときだけ、見分けられる。
+    # From は、求めた期間の始め（2027-01-02T08:17:25.123 の形）。Known は、CVE の ID -> 先に受け取った記録（応答の cve の部分）。
     $expected = [Math]::Min(2000, [Math]::Max(0, $Answer.Total - $Answer.Start))
     if ($Answer.Count -ne $expected) { return ([string]$expected + ' 件のはずが、' + $Answer.Count + ' 件') }
-    $old = @($Answer.Times | Where-Object { [string]::CompareOrdinal($_, $From) -lt 0 }).Count
+    $old = 0
+    for ($at = 0; $at -lt $Answer.Count; $at++) {
+        $least = $From
+        if ($null -ne $Known -and $Known.ContainsKey($Answer.Ids[$at])) { $least = [string]$Known[$Answer.Ids[$at]]['lastModified'] }
+        if ([string]::CompareOrdinal($Answer.Times[$at], $least) -lt 0) { $old++ }
+    }
     if ($old -gt 0) { return ('変わる前の中身のものが、' + $old + ' 件') }
     return ''
 }
 
-function Get-TestNvdAnswer([string]$Url, [string]$From = '') {
-    # NVD に聞き、そろった応答だけを返す。そろっていなければ、10回まで聞く。要求の前に、いつも6.5秒空ける。
+function Get-TestNvdAnswer([string]$Url, [string]$From = '', $Known = $null) {
+    # NVD に聞き、そろった応答だけを返す（From と Known は、Get-TestNvdFault）。そろっていなければ、10回まで聞く。要求の前に、いつも6.5秒空ける。
     # NVD が一時の失敗（HTTP 500 など。約9分続いたことがある。15章の実験 BQ）を返すと、長いテストを、初めからやり直すことになる。それを
     # 避けるため、1回の要求ごとに、合わせて約31分まで待つ。最後まで答えなければ、失敗する。
     for ($try = 1; $try -le 10; $try++) {
         Start-Sleep -Milliseconds 6500
         $answer = Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url $Url -WaitSeconds 10, 30, 60, 120, 240, 480, 900)['Text'])
-        $fault = Get-TestNvdFault $answer $From
+        $fault = Get-TestNvdFault $answer $From $Known
         if (-not $fault) { $script:nvdAnswers++; return $answer }
         Write-Host ('  テストの要求への、NVD の応答が、そろっていない（' + $fault + '）。もう一度聞く: ' + $Url)
     }
@@ -65,10 +71,11 @@ function Read-TestNvdRange([DateTimeOffset]$Start, [DateTimeOffset]$End) {
     $pages = @($pages | Where-Object { $_.Count -gt 0 })
     if ($pages.Count -eq 0) { return }
     $pages
-    # 期間の途中で更新が止まった機械が答えると、止まった後の変更は、そろった応答にも、前の中身で入っている。返った中でいちばん新しい更新日時の
-    # 後を、0件になるまで聞く。
+    # 期間の途中で更新が止まった機械が答えると、止まった後の変更は、そろった応答にも、前の中身で入っている。返った中でいちばん新しい更新日時から
+    # 後を、0件になるまで聞く。その時刻から進まなければ、次の1ミリ秒から聞く。
     $newest = [string[]]@(foreach ($page in $pages) { $times = $page.Times.ToArray(); [Array]::Sort($times, [StringComparer]::Ordinal); $times[-1] })
     [Array]::Sort($newest, [StringComparer]::Ordinal)
-    $rest = [DateTimeOffset]::Parse($newest[0], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal).AddMilliseconds(1)
+    $rest = [DateTimeOffset]::Parse($newest[0], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal)
+    if ($newest[0] -ceq $from) { $rest = $rest.AddMilliseconds(1) }
     if ($rest -le $End) { Read-TestNvdRange $rest $End }
 }

@@ -45,9 +45,9 @@ function Invoke-CWNvdScoreInvestigation {
         }
         else {
             $start = ConvertFrom-CWTimeText ([string]$previous['Position'])
-            $read = Read-CWNvdRange -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Parse { param($Text) ConvertFrom-CWNvdScorePage -Text $Text }
-            $table = $read.Records
-            $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $read.Total) + ' 件'
+            $table = [ordered]@{}
+            $changed = Read-CWNvdRange -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table }
+            $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $changed) + ' 件'
         }
         # すべてを書く記録では、スコアの無い CVE は書かない。変更分の記録では、無くなったことが分かるように、番号だけを書く。
         # kernel の CVE の、直したファイルの名前は、別に書く。

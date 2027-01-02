@@ -229,7 +229,8 @@ else {
 # (8) そろっていない応答の後。
 $partial = [Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $script:requests.Count; $i++) {
-    if (-not $script:requests[$i].Fault) { continue }
+    # 総件数が増えた応答では、そろっていなくても、聞き直さずに終わる（(3)）。
+    if (-not $script:requests[$i].Fault -or ($more -gt 0 -and $i + 1 -eq $script:requests.Count)) { continue }
     $partial.Add($script:requests[$i].Fault)
     Assert-CWTrue ($i + 1 -lt $script:requests.Count -and $script:requests[$i + 1].From -ceq $script:requests[$i].From -and $script:requests[$i + 1].Start -eq $script:requests[$i].Start) ('(8) そろっていない応答の次に、同じ位置を、もう一度求める。' + ($i + 1) + ' 回目の要求: ' + $script:requests[$i].Fault + '。調査の失敗の理由: ' + $failure)
 }
@@ -315,7 +316,9 @@ else { Write-Output ('確かめた: (7) 監視の開始の ' + $begun.Count + ' 
 # (4) 取りこぼしが無い。
 $times = $script:modified.ToArray()
 [Array]::Sort($times, [StringComparer]::Ordinal)
-Assert-CWTrue ($last.Total -eq 0 -and [string]::CompareOrdinal($last.From, $times[-1]) -gt 0) ('(4) 収集は、受け取った中でいちばん新しい更新日時の後に、変更が無いことを確かめて終わる。いちばん新しい更新日時: ' + $times[-1] + '、最後の要求の期間の始め: ' + $last.From + '、総件数: ' + $last.Total)
+# 最後の要求が、いちばん新しい更新日時の次の1ミリ秒より後からなら、その間を確かめていない。前からのことは、ある（読んだ後に、また更新されて、期間から出た回）。
+$next = [DateTimeOffset]::Parse($times[-1], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal).AddMilliseconds(1).UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $invariant)
+Assert-CWTrue ($last.Total -eq 0 -and [string]::CompareOrdinal($last.From, $next) -le 0) ('(4) 収集は、受け取った中でいちばん新しい更新日時の後に、変更が無いことを確かめて終わる。いちばん新しい更新日時: ' + $times[-1] + '、最後の要求の期間の始め: ' + $last.From + '、総件数: ' + $last.Total)
 $reference = Read-NvdReference -Start $start -End $end
 $used = $script:nvdAnswers
 $missing = [Collections.Generic.List[string]]::new()
