@@ -160,7 +160,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 - 使う取得元は、設定に書いた製品で決まります。RHEL 8 は Red Hat、Amazon Linux 2023 は ALAS、MySQL は Oracle、個別に入れたソフトは NVD です。RHEL 8、Amazon Linux 2023、MySQL のスコアには、NVD の値も使います。MySQL では、AWS の RDS のページも読み、修正版の有無を決め、「RDS のどの版で直ったか」を知らせに添えます。CISA KEV は、いつも使います。取得元への通信は HTTPS の GET だけで、秘密や PC の情報は送りません。プロキシは、Windows の設定に従います。Windows の認証を使うプロキシには、収集を動かしているアカウントで応じます。名前とパスワードを入力させる方式（Basic）のプロキシには、対応していません。
 - Teams には、送り先を最初に保存した後の結果だけを、古い順に送ります。1通につき3回試し、送れなければ、次の収集で続きから送ります。続けて送るときは、Teams の制限に合わせて、13秒空けます。
 - 最初の回は、その時点で当たるものを「監視の開始」にまとめます。すぐに知らせるものは、すべての名前を、パッケージごとに載せます。1通に収まらなければ、何通かに分けます。同じ内容の一覧（CSV）を、`records\lists\` に作ります。Excel で開いて、並べ替えられます。2回目からは、変わったものだけを出来事にします。
-- 取得元が前から変わっていなければ、本文を受け取りません。NVD は、前の続きだけを取ります。
+- 取得元が前から変わっていなければ、本文を受け取りません。NVD は、前の続きだけを取ります。NVD の API から読めないときは、NVD が約2時間おきに作っている、変更分のファイルで補い、「取得元の警告」として知らせます。
 - 最初の回は、NVD のすべてのスコア（約260 MB）と、Amazon Linux 2023 の CVE ごとの文書（約4万個、約1.5 GB）を取るので、時間がかかります。開発用の PC では、約25分でした。そのうち、NVD が約7分、Amazon Linux の文書が約8分、判定が約6分です（RHEL 8、Amazon Linux 2023、MySQL と、個別に入れたソフト8つの設定で、1月1日に測った値）。11月と12月は、11月1日からの変更も取るので、NVD が、長いときで約9分延びます。その間に来た次の予定の収集は、始まらずに終わります。2回目からは、変わった分だけです。NVD は、約2時間おきに取り、90日ごとに、すべて取り直します。
 - 個別に入れたソフトの分は、NVD のスコアと同じファイルから読みます。最初の回に、取るものは増えません。ソフトの名前を後から加えた回だけは、NVD のすべてのファイルを、もう一度読みます（約15分）。ソフトの版を変えた回と、`Except` から名前を外した回は、取り直しません。
 - 記録は `records\` に保存します（`lists` は監視の開始の一覧、`sites` は調査、`judgements` は判定とメッセージ、`teams` は Teams に受け取られたメッセージ、`runs` は収集、`logs` は進行ログ）。Git の管理には入りません。別の場所を使うときは、`-DataDirectory <フォルダー>` を渡します。
@@ -342,7 +342,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `src\Schedule.ps1` | 登録されているタスクの予定の読み取り。登録も変更もしない |
 | `src\Monitor.ps1` | 1回の監視。表示していない知らせ、収集の止まり、Teams への送信の失敗を見つける |
 | `src\WindowsNotification.ps1` | Windows 通知の表示 |
-| `src\investigations\Nvd.ps1` | NVD の調査。後ろのページから前へ読み、そろっていないページは、もう一度求める |
+| `src\investigations\Nvd.ps1` | NVD の調査。後ろのページから前へ読み、そろっていないページは、もう一度求める。API から読めないときは、変更分のファイルで補う |
 | `src\investigations\NvdScore.ps1` | NVD のスコアの調査。初めの回は年ごとのファイル、2回目からは変更分 |
 | `src\investigations\CisaKev.ps1` | CISA KEV の調査 |
 | `src\investigations\Alas.ps1` | Amazon Linux 2023 の調査 |
@@ -369,6 +369,7 @@ powershell -NoProfile -File .\Collect-CriticalWatch.ps1
 | `tests\Test-RealNvd.ps1` | 実際の NVD から取って、最後まで読めることと、取りこぼしが無いことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealSoftware.ps1` | 個別に入れたソフトの版の比べ方を、NVD の検索の答えと比べる。版の無いソフト、版の切り替え、製品名の書かれていない CVE、定期報告にまとめる、ほかの開発元の製品も確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealNvdScore.ps1` | 実際の NVD からスコアを取って、別に読んだものと比べる。取った記録を、ほかのテストが使うので、先に動かす。`-Online` を付けたときだけ動く |
+| `tests\Test-RealNvdChanges.ps1` | NVD の API から読めないときに、NVD が配る変更分のファイルで補って、API から読めるようになったら読み直すことを確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealAlas.ps1` | 実際の AWS の RSS から、Amazon Linux 2023 の勧告の一覧を取って、AWS の人が見るページと、すべての勧告で同じことを確かめる。取得できないときの知らせと、復旧も確かめる。`-Online` を付けたときだけ動く |
 | `tests\Test-RealAlasVex.ps1` | 実際の AWS から、Amazon Linux 2023 の未修正の一覧（CVE ごとの文書の約4万個）を取って、別に数えたものと比べる。取った記録を、ほかのテストが使うので、先に動かす。`-Online` を付けたときだけ動く |
 | `tests\Test-RealNew.ps1` | 公開の何日か後に一覧に載った脆弱性が、公開日から10日目までなら「新規」、それより前なら「既公開・今回初検知」と書かれることを、実際の AWS の文書で確かめる。`-Online` を付けたときだけ動く |

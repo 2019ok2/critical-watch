@@ -6,6 +6,7 @@
 powershell.exe -NoProfile -File tests\Test-RealNvd.ps1 -Online -WaitMinute 5
 powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealNvdScore.ps1 -Online -WithSoftware
+powershell.exe -NoProfile -File tests\Test-RealNvdChanges.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealSoftware.ps1 -Online -OldKev <控えた、前の KEV の一覧>
 powershell.exe -NoProfile -File tests\Test-RealAlas.ps1 -Online
 powershell.exe -NoProfile -File tests\Test-RealAlasVex.ps1 -Online
@@ -27,6 +28,8 @@ powershell.exe -NoProfile -File tests\Test-RealMonitor.ps1 -Online
 `tests\Test-RealNvd.ps1` は、実際の NVD から、すべての CVE（年ごとのファイルと、その後の変更）を、収集のコードで取ります。最後まで読めること、取りこぼしが無いことと、変わる前の中身を読んでいないこと（テストが自分で同じ期間を取り直して比べる）、余分に読んだ記録が、どれも期間から出たものであること、名前に当たる CVE を落としていないことを確かめます。約25分かかります（始める分まで待つ時間は除く。変更分の少ない日は、GitHub で6分から12分）。NVD の毎時の更新（16〜20分ごろ）をまたぐように、`-WaitMinute` で始める分を選びます。GitHub では、待たずに動かします。NVD を使うテストは1つずつ動くので、待つ間、ほかのテストも止まるためです。1月から10月は、年ごとのファイルの後の変更分が数日分だけなので、ふつうは1回の要求（2,000件まで。2027-01-02 は 929件）で済みます。そのときは、更新をまたぐことと、2ページ以上の読み取りは確かめられず、「注意」と「確かめていない」の行が出ます。NVD のページの読み方を変えたときは、`-ManyPages` と `-WaitMinute` を付けて動かし、この2つの行が出なくなるまで、確かめたことにしません。`-ManyPages` は、今の年のファイルだけを、無い名前で求めて、NVD の 404 を受け取ります。年が明けてすぐと同じ動きになり、前の年の11月1日からの変更（2027-01-02 は 56,308件）を、2ページ以上で読みます。取り直しは、1つの応答に収まる短い期間に分けます。1つの応答は、その時点の写しなので、NVD が更新されている間でも、読み飛ばしません。古い応答（`.claude/rules/nvd.md`）にも気づけるように、いちばん新しい更新日時の後を、0件になるまで聞きます（`tests\NvdAnswer.ps1` の `Read-TestNvdRange`）。`-ClockAheadMinute 5` を付けると、収集の時計だけを進めて、期間の終わりを「今」にします。一覧が増えた回が、「取得できず」で終わることを確かめるためです。
 
 `tests\Test-RealNvdScore.ps1` は、実際の NVD の年ごとのファイル（約260 MB）と変更分を、収集のコードで取り、スコアと、kernel の CVE の、直したファイルの名前を、テストが JSON として読んだものと比べます。ほかの取得元のテスト（Fix、Level、Servers、Rds、Monitor、InstalledList、Teams）は、このテストが残した記録（`%TEMP%\CriticalWatchTests\*-real-nvd-score-*`）を写して使うので、先に動かしておきます。`-WithSoftware` を付けると、個別に入れたソフトのある設定で、ソフトの調査とスコアの調査が、年ごとのファイルを1回だけ取ることを確かめます。
+
+`tests\Test-RealNvdChanges.ps1` は、NVD の API から読めないときに、NVD が配っている変更分のファイルで補うことを、実際の NVD で確かめます。@TIME2@ NVD が古い応答しか返さないあいだに動かすと、「確かめていない: (5)」と出ます。合格ですが、API から読めるようになった回の読み直しは、NVD が直ってから、もう一度動かして確かめます。
 
 `tests\Test-RealSoftware.ps1` は、個別に入れたソフトの、版の比べ方を確かめます。実際の NVD と KEV から、収集のコードで取り、知らせるものを、NVD の検索（版を書いた CPE で、影響ありのもの）の答えと比べます。もう直っている版に、知らせないことも確かめます。版の無いソフトが直近2か月だけになること、版を加える回に取り直さないこと、製品名が `n/a` だけの CVE が当たること、公開元が違う名前で書いた CVE（Node.js の `nodejs / node`、Dovecot の `OX Dovecot CE` など）が当たることも確かめます。(8) は、サーバーの一覧とソフトを両方書いた設定の、続けての収集の確かめです（先に、`tests\Test-RealInstalledList.ps1` と `tests\Test-RealNvdScore.ps1` を動かしておく）。(9) は、後から KEV に載った CVE の確かめで、`-OldKev` に、控えておいた前の KEV の一覧（CISA の公式サイトの、実際の応答）を渡したときだけ動きます。(10) は、名前の一部だけが同じで、開発元も違う製品（`docs/design.md` 7.1 の「ほかの開発元の製品」）の確かめです。`-Part Servers` は (8) だけ、`-Part Kev` は (9) だけ、`-Part Others` は (4)、(5)、(10) だけを動かします。1回動かした後は、`-Again <前の回の記録の場所>` で、前の回に NVD から取った記録を使って、判定からやり直せます。答え合わせには NVD の検索を使うので、NVD を使うほかのテストと、同時に動かしません。版の比べ方（`src\SoftwareVersion.ps1`）や判定を直している間は、これで確かめます。ソフトの名前を加えたときと、NVD の読み取り（`src\investigations\Nvd.ps1`、`src\sources\Nvd.ps1`、名前の当て方）を変えたときは、`-Again` を付けずに動かします（ほかのテストと同時で、約65分）。NVD の検索が答えないときは、1つの版で、約31分まで待って聞き直すので、止まったように見えることがあります。
 
