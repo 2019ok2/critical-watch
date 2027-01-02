@@ -22,9 +22,26 @@ env:
   OWN: ${{ github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 jobs:
+  # 下書きかどうかは、動き始めたときに聞く。知らせに付いている値は、プッシュしたときのもので、すぐ後に「レビューできる」にすると、もう違う。
+  # その値で決めると、テストが1つも動かないのに、失敗が無いので、合格に見える（2027-01-02 に起きた）。
+  draft:
+    name: 下書きかを見る
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: { pull-requests: read }
+    outputs: { draft: '${{ steps.ask.outputs.draft }}' }
+    steps:
+      - id: ask
+        env: { GH_TOKEN: '${{ github.token }}', NUMBER: '${{ github.event.pull_request.number }}' }
+        run: |
+          draft=false
+          if [ -n "$NUMBER" ]; then draft=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .draft); fi
+          echo "draft=$draft" >> "$GITHUB_OUTPUT"
+
   plan:
     name: テストを選ぶ
-    if: github.event_name == 'push' || !github.event.pull_request.draft
+    needs: draft
+    if: needs.draft.outputs.draft != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: read, actions: read }
