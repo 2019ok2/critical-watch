@@ -129,10 +129,11 @@ function New-CWNvdFeedReader {
 
 function Read-CWNvdChanges {
     # NVD の変更分のファイル（直近の約8日に変更された CVE。7.1 の「API から読めないとき」）から、From から後に変更された CVE を、Each に渡す
-    # （Read-CWNvdRange と同じ形）。同じ収集の中の2つの NVD の調査は、同じ応答を使う。
+    # （Read-CWNvdRange と同じ形）。同じ収集の中の2つの NVD の調査は、同じ応答を使う。Known は、前の調査が読んだファイルの、配られた時刻。同じ
+    # ファイルを、From まで読み終えていれば、何も渡さない。新しい観測が無いのに、収集のたびに判定し直すことを防ぐため。
     # 受け取れなければ、例外の Data['CWNvdDown'] に、印を付ける（Read-CWNvdRange と同じ）。
     # 返すもの: @{ Total = 渡した CVE の数; Oldest、Newest = ファイルにある、いちばん古い更新日時と、いちばん新しい更新日時; Made = ファイルが配られた時刻 }。
-    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$From, [Parameter(Mandatory = $true)][scriptblock]$Each)
+    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$From, [Parameter(Mandatory = $true)][scriptblock]$Each, [AllowNull()]$Known)
     if ($null -eq $Context['NvdChanges']) {
         try { $Context['NvdChanges'] = Get-CWSiteResponse -Context $Context -Plan ([ordered]@{ Conditional = $false; Responses = @{} }) -Url ($script:CWNvdFeedUrl + 'modified.json.gz') -Packed -LimitSeconds $script:CWNvdChangesLimitSeconds }
         catch { $_.Exception.GetBaseException().Data['CWNvdDown'] = $true; throw }
@@ -161,8 +162,10 @@ function Read-CWNvdChanges {
         $newIds.Add($fileIds[$at])
         $newBodies.Add($fileBodies[$at])
     }
+    $last = ConvertFrom-CWTimeText $newest
+    if ($null -ne $Known -and $Known -eq $made -and $From -ge $last.AddMinutes(-$script:CWNvdLagMinutes)) { $newIds.Clear(); $newBodies.Clear() }
     if ($newIds.Count -gt 0) { & $Each $newIds.ToArray() $newBodies.ToArray() }
-    return [ordered]@{ Total = $newIds.Count; Oldest = (ConvertFrom-CWTimeText $oldest); Newest = (ConvertFrom-CWTimeText $newest); Made = $made }
+    return [ordered]@{ Total = $newIds.Count; Oldest = (ConvertFrom-CWTimeText $oldest); Newest = $last; Made = $made }
 }
 
 function Read-CWNvdNext {
@@ -191,8 +194,10 @@ function Read-CWNvdNext {
     # 位置を進めなかった前の調査が、もう読んだ更新日時より前は、渡さない。ファイルの古い中身に、戻さないため。
     $from = $start
     if (Test-CWKey $Previous 'Reached') { $from = ConvertFrom-CWTimeText ([string]$Previous['Reached']) }
+    $known = $null
+    if (Test-CWKey $Previous 'Made') { $known = ConvertFrom-CWTimeText ([string]$Previous['Made']) }
     $now = & $Context.Clock
-    try { $file = Read-CWNvdChanges -Context $Context -From $from -Each $Each }
+    try { $file = Read-CWNvdChanges -Context $Context -From $from -Each $Each -Known $known }
     catch {
         $down = '変更分のファイルも読めない: ' + $_.Exception.Message + '。API から読めない理由: ' + $down
         # 前に補えたファイルが、まだ古くなければ、補えている。ファイルの受け取りが1回失敗するたびに、知らせないため。受け取れても読めないときは、

@@ -4,7 +4,8 @@
 #   (1) 初めの回: 年ごとのファイルのすべてを取る。API を使わずに済むように、収集の時計を3日前にする。11月か12月になるなら、10月31日にする（その2か月は、
 #       API も使うので。7.1 の「年の変わり目」）。続きの位置は、ファイルが作られた時刻の1日前になる。
 #   (2) API にだけつながらない回: どちらの調査も、変更分のファイルを1つの応答で分け合い、「取得できず」で終わる。API には、1つ目の調査だけが聞く。続きの
-#       位置は進まない。取得元の失敗の知らせに、ファイルで補っていることを書く。ファイルの中身を、判定に使う。
+#       位置は進まない。取得元の失敗の知らせに、ファイルで補っていることを書く。ファイルの中身を、判定に使う。続けて
+#       もう一度動かすと、同じファイルなので、何も足さず、判定し直さない。
 #   (3) 調査の記録が、テストがファイルを JSON として読んだものと同じ。続きの位置より後に変わった CVE のうち、名前に当たるものと、スコアの表の CVE。
 #   (4) ファイルに、変更が抜けていない。続きの位置から、ファイルのいちばん新しい更新日時までの件数を、API の総件数と比べる。総件数は、NVD の機械が
 #       古くても、正しい（15章の実験 BR）。ファイルが作られた後に、また変わった CVE は、API の期間から出るので、その数までは、抜けを見分けられない。
@@ -79,10 +80,10 @@ $script:shift = $first - [DateTimeOffset]::UtcNow
 $clock = { [DateTimeOffset]::UtcNow + $script:shift }
 
 function Invoke-TestTurn {
-    # 1回収集し、@{ Nvd; Score = 調査の記録; Judgement = 判定の記録; Api、File = API と、ファイルへの要求の数 } を返す。
+    # 1回収集し、@{ Nvd; Score = 調査の記録; Judged = 脆弱性を判定したか; Judgement = 判定の記録; Api、File = API と、ファイルへの要求の数 } を返す。
     $script:asked.Clear()
     $result = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $fetch -Clock $clock -Echo
-    $turn = @{ Nvd = $null; Score = $null; Judgement = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value }
+    $turn = @{ Nvd = $null; Score = $null; Judged = $result.Judged; Judgement = (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $result.JudgementId + '.json'))).Value }
     $turn['Api'] = @($script:asked | Where-Object { $_ -clike 'https://services.nvd.nist.gov/*' }).Count
     $turn['File'] = @($script:asked | Where-Object { $_ -clike '*.json.gz' }).Count
     foreach ($step in $result.Steps) { foreach ($name in $sources.Keys) { if ([string]$step.Kind -ceq $sources[$name]) { $turn[$name] = Read-CWSiteRecord -DataDirectory $data -Source $sources[$name] -Id ([string]$step.RunId) } } }
@@ -195,6 +196,17 @@ $shown = Format-CWTimeText $newest
 Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は、ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件。その後の変更 ' + $later + ' 件')
 $most = $before + $later - $times.Count
 if ($most -gt 0) { Write-Output ('確かめていない: (4) ファイルの抜けが 0 件であること。その後の変更のうち、ファイルに前の中身があるものの数が分からないので、多くて ' + $most + ' 件の抜けは、見分けられない') }
+
+# (2) の続き。同じファイルを、もう一度読む。
+$same = Invoke-TestTurn
+Assert-TestFailed $same '(2) 続けて' @('Nvd', 'Score') $whole $true
+Assert-CWEqual 0 (Get-TestRaised $same) '(2) 続けて補えた回は、もう一度は知らせない。'
+if ([string]$same.Nvd['Made'] -ceq [string]$turn.Nvd['Made']) {
+    foreach ($name in $sources.Keys) { Assert-CWEqual 0 $same[$name]['Count'] ('(2) 同じファイルからは、何も足さない: ' + $name) }
+    Assert-CWTrue (-not $same.Judged) '(2) 同じファイルを続けて読んだ回は、判定し直さない。'
+    Write-Output '確かめた: (2) 同じファイルを続けて読んだ回は、何も足さず、判定し直さない'
+}
+else { Write-Output '確かめていない: (2) 同じファイルを続けて読んだ回に、判定し直さないこと（間に、新しいファイルが配られた）' }
 
 # (5) どちらにもつながらないが、前のファイルが新しい。
 $script:cut = 'https://*nvd.nist.gov/*'
