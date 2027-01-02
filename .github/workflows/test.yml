@@ -1,15 +1,29 @@
-# プルリクエストと、rebuild、main へのプッシュのたびに、オフラインの全テストを、GitHub の Windows の Windows PowerShell 5.1 で動かす。
+# GitHub に、オフラインの全テストを自動で動かしてもらうための指示書です。
+#
+# 「オフライン」とは、脆弱性の情報の取得元につながないことです。設定の読み取り方や、プログラムの書き方の決まりなど、
+# つながなくても確かめられることを、1分ほどで確かめます（Test-CriticalWatch.ps1）。
+#
+# 動くのは、次のときです。GitHub が貸し出す Windows の中で動くので、人の PC は使いません。
+# - プルリクエスト（直したものを入れてほしい、という申し込み）を出したとき、直しを足したとき、開き直したとき
+# - rebuild か main に、直したものが入ったとき
+#
+# 合格か失敗かは、プルリクエストのページに出ます。取得元に実際につなぐテストは、real.yml にあります。
+# このファイルの書き方（on、jobs、steps など）と用語の説明は、docs/code-guide.md にあります。
 name: テスト
 
+# いつ動かすかを決めます。
 on:
+  # rebuild か main に、直したものが入ったとき。
   push:
     branches: [main, rebuild]
+  # プルリクエストを出したとき、直しを足したとき、開き直したとき。下書きの間も動かします。
   pull_request:
 
+# この仕事に許すことです。リポジトリのファイルを読むことだけを許し、書き換えは許しません。
 permissions:
   contents: read
 
-# 同じブランチに続けてプッシュしたら、古いほうを止める。
+# 同じブランチに、続けて直しを送ったときは、先に動いていたほうを止めて、新しいほうだけを動かします。
 concurrency:
   group: test-${{ github.ref }}
   cancel-in-progress: true
@@ -17,14 +31,21 @@ concurrency:
 jobs:
   offline:
     name: オフラインの全テスト
+    # 借りる機械の種類です。Windows PowerShell 5.1 が、初めから入っています。
     runs-on: windows-2025
+    # 20分たっても終わらなければ、そこで止めます。合格にはなりません。
     timeout-minutes: 20
     steps:
+      # リポジトリのファイルを、借りた機械に写します。@ の後の長い番号は、使う道具の版を1つに決めるものです。
+      # 道具が知らないうちに別の中身に替わることを防ぎます。
+      # persist-credentials: false は、GitHub に入るための鍵を、写した場所に残さない指定です。
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
+      # 借りた機械の時刻は、そのままでは日本の時刻ではありません。人の PC で動かすときと、同じにそろえます。
       - name: 時刻の地域と、日付や数の書き方を、人のパソコンと同じ日本にする
         shell: cmd
         run: powershell.exe -NoProfile -Command "Set-TimeZone 'Tokyo Standard Time'; Set-Culture ja-JP"
+      # テストを動かします。1つでも失敗すると、この仕事が失敗になり、プルリクエストのページに赤く出ます。
       - name: オフラインの全テスト
         shell: cmd
         run: powershell.exe -NoProfile -File Test-CriticalWatch.ps1
