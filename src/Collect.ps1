@@ -21,6 +21,8 @@ $script:CWUnreadReasonLength = 80
 $script:CWCveKeyPattern = [regex]::new('"(CVE-[0-9]{4}-[0-9]{4,})":\{')
 # Red Hat のファイルが、調査を始めた時刻より、この時間を超えて古ければ、取得元の警告（7.1）。
 $script:CWRedHatStaleHours = 24
+# NVD の変更分のファイルの、いちばん新しい変更が、調査を始めた時刻より、この時間を超えて古ければ、警告に書く（7.1 の「API から読めないとき」）。
+$script:CWNvdChangesStaleHours = 24
 $script:CWProblemNames = @{
     SourceFailed = 'source-failed'; SourceWarning = 'source-warning'; SourceUnread = 'source-unread'; UnreadableFile = 'unreadable-file'
     SettingsProblem = 'settings-problem'; ListProblem = 'list-problem'; SecretUnreadable = 'secret-unreadable'; CollectionStopped = 'collection-stopped'
@@ -528,6 +530,18 @@ function Get-CWRedHatFileWarning {
     return 'Red Hat のファイルが、' + $script:CWRedHatStaleHours + '時間を超えて作り直されていない（ファイルの時点 ' + (Format-CWShownTime -Time ([string]$Record['Updated']) -Zone $Zone) + '）。内容は判定に使った。それより後の Red Hat の変更は入っていない'
 }
 
+function Get-CWNvdFileWarning {
+    # NVD の API から読めず、変更分のファイルで補った回の、警告の文（7.1 の「API から読めないとき」）。API から読めた回は $null。
+    # ふだんは、時刻を書かない。ファイルは約2時間おきに新しくなるので、書くと、そのたびに新しい警告になるため（5.6）。ファイルも新しく
+    # ならないときは、補えていないので、どこまでの変更が入っているかを書く。
+    param([Parameter(Mandatory = $true)]$Record, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
+    if (-not (Test-CWKey $Record 'Failure')) { return $null }
+    $after = '。API から読めるようになったら、同じ範囲を読み直す'
+    $age = (ConvertFrom-CWTimeText ([string]$Record['Started'])) - (ConvertFrom-CWTimeText ([string]$Record['End']))
+    if ($age.TotalHours -le $script:CWNvdChangesStaleHours) { return 'NVD の API から読めないので、NVD が配る変更分のファイルで補っている。ファイルは約2時間おきに作られるので、知らせが遅れることがある' + $after }
+    return 'NVD の API から読めない。NVD が配る変更分のファイルも、' + $script:CWNvdChangesStaleHours + '時間を超えて新しくなっていない（入っている最後の変更 ' + (Format-CWShownTime -Time ([string]$Record['End']) -Zone $Zone) + '）。それより後の NVD の変更は入っていない' + $after
+}
+
 function Get-CWProblemKey {
     # 同じ問題かどうかを決める文。取得元の警告、設定の問題、サーバーの一覧の問題は、内容が変わったら新しい問題。
     # 読めない記録は、顔ぶれ（Items）が変わったら新しい問題（5.6）。
@@ -953,8 +967,7 @@ function Invoke-CWCollection {
                 $unread = Get-CWItems $newest['Unread']
                 if ($unread.Count -gt 0) { $current.Add((Get-CWUnreadProblem -Source $name -Unread $unread)) }
                 if ($name -ceq 'RedHat') { $parts['File'] = Get-CWRedHatFileWarning -Record $newest -Zone $Zone }
-                # NVD の API から読めず、変更分のファイルで補った回（7.1）。時刻を入れないのは、続く間、同じ警告のままにするため（5.6）。
-                if (@('NVD', 'NVDScore') -ccontains $name) { $parts['File'] = $null; if (Test-CWKey $newest 'Failure') { $parts['File'] = 'NVD の API から読めないので、NVD が配る変更分のファイルで補っている。ファイルは約2時間おきに作られるので、知らせが遅れることがある。API から読めるようになったら、同じ範囲を読み直す' } }
+                if (@('NVD', 'NVDScore') -ccontains $name) { $parts['File'] = Get-CWNvdFileWarning -Record $newest -Zone $Zone }
             }
             # 判定の知らない状態名（5.2）。判定しなかった回は、前の判定のままにする。
             if ($null -ne $judged) {

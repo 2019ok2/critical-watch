@@ -10,6 +10,7 @@
 #   (5) API にもつなぐ回: 同じ続きの位置から読み直し、最後まで読め、位置が進み、警告が終わる。そのときの NVD が古い応答しか返さなければ、ファイルで
 #       補って終わることだけを確かめる。
 #   (6) API にも、ファイルにもつながらない回: 「取得できず」で終わり、続きの位置は、前のまま。
+#   (7) 収集の時計を2日後にして、API にだけつながらない回: ファイルも24時間を超えて新しくないので、入っている最後の変更の時刻を、警告に書く。
 #   動かし方: tests\Test-RealNvdChanges.ps1 -Online
 param([switch]$Online)
 $ErrorActionPreference = 'Stop'
@@ -61,14 +62,14 @@ function Invoke-TestTurn {
 
 function Get-TestPlace($Record) { return ([string]$Record['Position'] + '|' + [string]$Record['Base']) }
 
-function Assert-TestFile($Turn, [string]$Part) {
-    # ファイルで補って終わった回。
-    foreach ($name in @('Nvd', 'Score')) {
+function Assert-TestFile($Turn, [string]$Part, [string[]]$Names, $Before) {
+    # ファイルで補って終わった調査（Names）。Before = 続きの位置を比べる、前の回。
+    foreach ($name in $Names) {
         $record = $Turn[$name]
         $reason = [string]$record['Failure']
         Assert-CWEqual 'Partial' $record['Result'] ($Part + ' ファイルで補って、「一部を読めず」で終わった: ' + $name + '。' + $reason)
         Assert-CWTrue $reason ($Part + ' API から読めなかった理由が、記録にある: ' + $name)
-        Assert-CWEqual (Get-TestPlace $whole[$name]) (Get-TestPlace $record) ($Part + ' 続きの位置と、すべてを取った回は、前のまま: ' + $name)
+        Assert-CWEqual (Get-TestPlace $Before[$name]) (Get-TestPlace $record) ($Part + ' 続きの位置と、すべてを取った回は、前のまま: ' + $name)
         $source = @{ Nvd = 'NVD'; Score = 'NVDScore' }[$name]
         Assert-CWTrue ($Turn.Problems.ContainsKey('SourceWarning ' + $source) -and -not $Turn.Problems.ContainsKey('SourceFailed ' + $source)) ($Part + ' 取得元の失敗ではなく、取得元の警告にする: ' + $name)
     }
@@ -90,7 +91,7 @@ Write-Output ('確かめた: (1) すべてを取った。続きの位置（世�
 $script:shift = [TimeSpan]::Zero
 $script:cut = 'https://services.nvd.nist.gov/*'
 $turn = Invoke-TestTurn
-Assert-TestFile $turn '(2)'
+Assert-TestFile $turn '(2)' @('Nvd', 'Score') $whole
 Assert-CWEqual 1 $turn.Api '(2) API には、1つ目の調査だけが聞く。'
 $warning = $turn.Problems['SourceWarning NVD']
 Write-Output ('確かめた: (2) API につながらない回。警告: ' + $warning)
@@ -132,20 +133,21 @@ Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は
 # (5) API にもつなぐ。
 $script:cut = ''
 $again = Invoke-TestTurn
-if ($again.Nvd['Result'] -ceq 'Partial') {
-    Assert-TestFile $again '(5)'
-    Write-Output ('確かめた: (5) NVD が、そろった応答を返さなかったので、ファイルで補った。API への要求 ' + $again.Api + ' 回')
-    Write-Output '確かめていない: (5) API から読めるようになった回に、同じ続きの位置から読み直し、警告が終わること'
+$partial = [string[]]@(@('Nvd', 'Score') | Where-Object { $again[$_]['Result'] -ceq 'Partial' })
+foreach ($name in @(@('Nvd', 'Score') | Where-Object { $partial -cnotcontains $_ })) {
+    $reason = [string]$again[$name]['Failure']
+    Assert-CWEqual 'Complete' $again[$name]['Result'] ('(5) API から、最後まで読めた: ' + $name + '。' + $reason)
+    Assert-CWEqual ([string]$whole[$name]['Position']) ([string]$again[$name]['Start']) ('(5) 前と同じ位置から読み直した: ' + $name)
+    Assert-CWEqual ([string]$again[$name]['End']) ([string]$again[$name]['Position']) ('(5) 続きの位置が進んだ: ' + $name)
+    $source = @{ Nvd = 'NVD'; Score = 'NVDScore' }[$name]
+    Assert-CWTrue (-not $again.Problems.ContainsKey('SourceWarning ' + $source) -and -not $again.Problems.ContainsKey('SourceFailed ' + $source)) ('(5) 警告が終わった: ' + $name)
+    Write-Output ('確かめた: (5) API から、同じ続きの位置から読み直し、警告が終わった: ' + $name)
 }
-else {
-    foreach ($name in @('Nvd', 'Score')) {
-        $reason = [string]$again[$name]['Failure']
-        Assert-CWEqual 'Complete' $again[$name]['Result'] ('(5) API から、最後まで読めた: ' + $name + '。' + $reason)
-        Assert-CWEqual ([string]$whole[$name]['Position']) ([string]$again[$name]['Start']) ('(5) 前と同じ位置から読み直した: ' + $name)
-        Assert-CWEqual ([string]$again[$name]['End']) ([string]$again[$name]['Position']) ('(5) 続きの位置が進んだ: ' + $name)
-    }
-    Assert-CWEqual 0 @($again.Problems.Keys | Where-Object { $_ -clike '* NVD*' }).Count '(5) NVD の警告が終わった。'
-    Write-Output '確かめた: (5) API から、同じ続きの位置から読み直し、警告が終わった'
+if ($partial.Count -gt 0) {
+    $shown = $partial -join '、'
+    Assert-TestFile $again '(5)' $partial $whole
+    Write-Output ('確かめた: (5) NVD が、そろった応答を返さなかったので、ファイルで補った: ' + $shown + '。API への要求 ' + $again.Api + ' 回')
+    Write-Output ('確かめていない: (5) API から読めるようになった回に、同じ続きの位置から読み直し、警告が終わること: ' + $shown)
 }
 
 # (6) どちらにもつながらない。
@@ -158,4 +160,15 @@ foreach ($name in @('Nvd', 'Score')) {
 }
 $reason = [string]$failed.Nvd['Failure']
 Write-Output ('確かめた: (6) どちらにもつながらない回。理由: ' + $reason)
+
+# (7) API につながらず、ファイルも古い。
+$script:cut = 'https://services.nvd.nist.gov/*'
+$script:shift = [TimeSpan]::FromDays(2)
+$old = Invoke-TestTurn
+Assert-TestFile $old '(7)' @('Nvd', 'Score') $again
+$shown = Format-CWShownTime -Time ([string]$old.Nvd['End']) -Zone ([TimeZoneInfo]::Local)
+$warning = $old.Problems['SourceWarning NVD']
+Assert-CWTrue $warning.Contains($shown) ('(7) ファイルに入っている最後の変更（' + $shown + '）を、警告に書く。警告: ' + $warning)
+Assert-CWTrue (-not $turn.Problems['SourceWarning NVD'].Contains($shown.Substring(0, 10))) '(7) ファイルが新しい回の警告には、時刻を書かない。'
+Write-Output ('確かめた: (7) ファイルも古い回。警告: ' + $warning)
 Write-Output ('合格 Test-RealNvdChanges（PowerShell ' + $PSVersionTable.PSVersion + '）')
