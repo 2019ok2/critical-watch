@@ -3,7 +3,8 @@
 # RDS は、AWS が運用するデータベースのサービスです。MySQL の脆弱性は Oracle が発表しますが、
 # RDS の修正版は AWS が出します。Oracle の勧告だけでは、RDS をどの版に上げれば直るかが分かりません。そこで、
 # AWS の使い方の案内（RDS のユーザーガイド）にある、版の一覧のページを読みます。版ごとに、
-# 直した CVE が書いてあります。
+# 直した CVE が書いてあります。ただし、ふつうの版（8.4.13 など）で直った CVE は載りません。載っていなくても、
+# 直っていないとは限りません（設計書 7.1）。
 # ページの場所: https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/MySQL.Concepts.VersionMgmt.md
 #
 # 読んだ結果は、設定に書いた、使っている版（Version）と比べます。もう直っているか、どの版に上げれば直るかが
@@ -49,8 +50,8 @@ function ConvertFrom-CWRdsVersions {
     #   Unread: 読めない記録の一覧
     #   Count: 版の見出しの数
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
-    # 読みながら覚えておくものの入れ物です。found は CVE ごとの直った版、topics は目次にある版、
-    # versions は見出しのあった版、version はいま読んでいる版です。
+    # 読みながら覚えておくものの入れ物です。found は CVE ごとの直った版、unread は読めない記録、
+    # topics は目次にある版、versions は見出しのあった版、version はいま読んでいる版です。
     $found = [ordered]@{}
     $unread = [Collections.Generic.List[object]]::new()
     $topics = [Collections.Generic.List[string]]::new()

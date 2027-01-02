@@ -20,7 +20,8 @@
 # - 中身を読めない文書と、Oracle が失敗（404 など）を答えた文書は、「読めない記録」として知らせます。
 #   読めた文書は使います。
 # - Oracle から応答が無いときと、失敗を答えた文書に、合計で3分を超えて費やしたときは、「取得できず」
-#   と記録して知らせます。判定は、前に読めた記録を使います。次の収集（30分後）が、すべてを受け取り直します。
+#   と記録して知らせます。文書の一覧を受け取れないか読めないときと、読めた文書が1つも無いときも、同じです。
+#   判定は、前に読めた記録を使います。次の収集（30分後）が、すべてを受け取り直します。
 #
 # 「設計書」は docs/design.md です。くわしい決まりは、その 7.1 にあります。
 # 記号と用語の読み方は、docs/code-guide.md にあります。
@@ -32,10 +33,10 @@ $script:CWOracleRefusedSeconds = 180
 function Get-CWOracleRefusal {
     # 文書を受け取れなかったのが、Oracle が「失敗」と答えたためかを調べます。
     #
-    # Oracle が 404 などを答えたのなら、試した回ごとの結果の文（「HTTP 404、HTTP 404、HTTP 404」など）
-    # を返します。その文書だけの問題なので、呼んだ側は、ほかの文書へ進みます。
-    # 応答そのものが無かったのなら、値なし（$null）を返します。Oracle か通信の全体が止まっているので、
-    # 呼んだ側は、調査をやめます。
+    # 3回とも、Oracle が 404 などを答えたのなら、試した回ごとの結果の文（「HTTP 404、HTTP 404、HTTP 404」など）
+    # を返します。その文書だけの問題とみなして、呼んだ側は、ほかの文書へ進みます。
+    # 応答の無い回が1回でもあれば、値なし（$null）を返します。呼んだ側は、調査をやめます。
+    # 通信の全体が止まっているときに、文書の数だけ待ち続けないためです（設計書 7.1）。
     # 見分けるための目印（CWAnswered）は、通信の部品（src\Http.ps1）が、エラーに付けています。
     param([Parameter(Mandatory = $true)][Exception]$Problem)
     return $Problem.GetBaseException().Data['CWAnswered']
@@ -131,14 +132,15 @@ function Invoke-CWOracleMySqlInvestigation {
             try { $response = Get-CWSiteResponse -Context $Context -Plan $Plan -Url $url -Unconditional }
             catch {
                 # 受け取れなかったときです。応答が無いか、費やした時間の合計が上限（3分）を超えたら、
-                # エラーとして止めます。そうでなければ、その文書を読めない記録に入れます。番号の代わりに、
+                # エラーとして止めます。そうでなければ、その文書を読めない記録に入れます。CVE の番号の代わりに、
                 # 文書のファイルの名前（cspudec2026csaf.json など）を書きます。
                 $reason = Get-CWOracleRefusal $_.Exception
                 $refused += $watch.Elapsed
                 if ($null -eq $reason -or $refused.TotalSeconds -gt $script:CWOracleRefusedSeconds) { throw }
                 $broken.Add((New-CWUnread $url.Split('/')[-1] ('文書を受け取れない: ' + $reason)))
-                # 次の調査が、この文書を、前の値を付けずにもう一度頼むための目印（Refused）を残して、
-                # 次の文書へ進みます。
+                # 次の調査が、この文書をもう一度頼むように、場所を控えに残して、次の文書へ進みます。
+                # 更新時刻と印が無いので、次の調査は、前の値を付けずに頼みます。Refused は、
+                # 受け取れなかったことの目印です。次の調査の、上の確かめで使います。
                 $responses.Add([ordered]@{ Url = $url; LastModified = $null; ETag = $null; Refused = $true })
                 continue
             }

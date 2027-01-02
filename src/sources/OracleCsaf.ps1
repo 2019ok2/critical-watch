@@ -32,7 +32,7 @@
 # 記号と用語の読み方は、docs/code-guide.md にあります。
 
 # 文書は、製品ごとの影響を、決まった区分（product_status の中の名前）で書いています。次の表は、その区分を、
-# このシステムで使う状態に直すためのものです。
+# このシステムで使う状態に直すためのものです（設計書 7.1）。
 # - 影響あり（Affected）: known_affected、first_affected、last_affected（影響を受ける版）と、fixed、
 #   first_fixed（修正された版）。修正された版があるのは、その製品が影響を受けたということなので、
 #   これも影響ありにする
@@ -304,7 +304,7 @@ function ConvertFrom-CWOracleCsaf {
     # 3. この文書に載っているサーバー本体の、系列の一覧（listed）を作ります。系列は、版の始めの2つの数です。
     # 例: 「MySQL Server Version 8.4.0-8.4.12」の系列は「8.4」
     # ここに無い系列は、サポートが終わったか、まだ出ていない系列です。判定は、設定に書いた版の系列が、
-    # ある CVE に書いていないときに、この一覧を見ます。「影響なし」なのか、「影響するかは確かめられない」
+    # ある CVE に書いていないときに、この一覧を見ます。影響が無いと読めるのか、「影響するかは確かめられない」
     # のかを、見分けるためです（設計書 7.1 の「MySQL の版の比べ方」）。
     $listed = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
     foreach ($productId in $mysql.Keys) {

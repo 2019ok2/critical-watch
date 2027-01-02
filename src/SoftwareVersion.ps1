@@ -30,8 +30,8 @@
 # 比べられる版は、「.」で区切った数（9.0.113）か、その後に次のどれかが付いた形だけです。
 # - 正式版の印（Final、GA、RELEASE）: 4.1.130.Final など。印の無いものと、同じ版とする
 # - 正式版より前の印: 10.1.0-M1、3.0.0-rc2、Python の 3.15.0a7 と 3.15.0b1 など。正式版より古い
-# - 英字1つか2つと番号: 1.1.1w、2.3.0p15、2.4.7-p3 など。付いていないものより新しい。その後ろに、
-#   正式版より前の印が付くこともある（0.9.5a-beta1）
+# - 英字1つか2つ: 1.1.1w など。その後に、番号か、正式版より前の印が付いてもよい（2.3.0p15、2.4.7-p3、
+#   0.9.5a-beta1）。付いていないものより新しい
 # - 「-」と番号: 7.1.2-13 など。付いていないものより新しい。前の数が3つ以上のものだけを読む。
 #   2つまでのもの（8-11 や 2019-2021）は、範囲のことが多いため
 # Java の 8u391 と 1.8.0_391 は、どちらも 1.8.0.391 と読みます。組み立ての番号や、性能を上げた版の印は、
@@ -57,20 +57,20 @@
 # 「設計書」は docs/design.md です。くわしい決まりは、その 7.1 の「個別に入れたソフト」にあります。
 # 記号と用語の読み方は、docs/code-guide.md にあります。
 
-# 版の文を、部分に分けて取り出すための、文字の並びの型（正規表現）です。設定に書いた版を確かめるのにも使います。
-# 長いので、前から順に説明します。「(?<numbers> … )」のような書き方は、当たった部分に名前を付けて、
-# 後で取り出すためのものです。
-# 1. 初めの「v」は、あってもなくてもよい。例: 「v1.2.3」
-# 2. 次に、版の数がある。形は、次の3つのどれか
-#    - Java の短い書き方: 「8u391」「8u511b33-perf」。8 を java、391 を update という名前で取り出す
-#    - Java の長い書き方: 「1.8.0_391」「1.8.0_472-b08」。取り出すものは、上と同じ
-#    - 「.」で区切った数。1つだけでもよい: 「9.0.113」「30」。全体を numbers という名前で取り出す
-# 3. その後ろは、何も無いか、次のどれか
-#    - 正式版の印: 「4.1.130.Final」
-#    - 正式版より前の印（stage）と番号（number）: 「10.1.0-M1」「3.0.0-rc2」「3.15.0a7」。a、b、m は、
-#      すぐ後に番号があるときだけ、この印とする。「1.1.1a」の a は、いちばん下の英字として読む
-#    - 「-」と番号（number）。前に数が3つ以上あるときだけ: 「7.1.2-13」
-#    - 英字1つか2つ（letters）と、番号か、正式版より前の印: 「1.1.1w」「2.3.0p15」「2.4.7-p3」「0.9.5a-beta1」
+# 版の文を、部分に分けて取り出すための、文字の並びの型（正規表現）です。設定に書いた版を確かめるのにも
+# 使います。当たるのは、このファイルの初めに書いた「比べられる版」です。その前に「v」
+# が付いていてもかまいません（v1.2.3）。
+# 「(?<numbers> … )」のような書き方は、当たった部分に名前を付けて、後で取り出すためのものです。
+# 取り出す部分は、次のとおりです。
+# - numbers: 「.」で区切った数の全体。数は、1つだけでもよい。例: 「9.0.113」「30」
+# - java と update: Java の版の、8 などの数と、更新の番号。「8u391」「8u511b33-perf」「1.8.0_391」
+#   「1.8.0_472-b08」などの形
+# - stage と number: 正式版より前の印と番号。例: 「10.1.0-M1」「3.0.0-rc2」「3.15.0a7」。a、b、m は、
+#   すぐ後に番号があるときだけ、この印とする。「1.1.1a」の a は、次の letters として読む
+# - letters と number: 英字1つか2つと番号。例: 「1.1.1w」（番号は無い）、「2.3.0p15」、「2.4.7-p3」。
+#   「0.9.5a-beta1」では、a が letters、beta が stage
+# - number だけ: 「-」の後の番号。前に数が3つ以上あるときだけ。例: 「7.1.2-13」の 13
+# 正式版の印（「4.1.130.Final」の Final）は、付いていても当たりますが、取り出しません。
 # 当たらない例は、次のとおりです。
 # - 「8-11」: 範囲のことが多い
 # - 「9.0.x」: 系列の全体を指す。下の CWSoftwareSeriesPattern で読む
@@ -90,7 +90,8 @@ $script:CWJavaCpeProducts = @('jdk', 'jre', 'openjdk', 'java_se')
 # 「(?<= … )」は、すぐ前に「 … 」があるときだけ当たる、という書き方です。「(?! … )」は、すぐ後に「 … 」
 # が無いときだけ当たる、という書き方です。
 # - 当たる例: 「8-update202」の「8」（「1.8.0」になる）、「<= 1.6.0-update19」の「1.6.0」
-# - 当たらない例: 「11.0.29」（1 から 8 までの版ではない）、「1.4.2_37」と「8u202」（そのままで読める）
+# - 当たらない例: 「11.0.29」（1 から 8 までの版ではない）、「1.4.2_37」と「8u202」
+#   （始めをそろえなくても読める）
 $script:CWJavaCpeNumbers = [regex]::new('(?<=^|[<>=]\s*)(?:1\.)?([1-8])(?:\.0)*(?![0-9.u])', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # 3つ目は、終わりにある更新の番号を見つける型です。見つけた所を、「.202」の形に置き換えます。
 # - 当たる例: 「1.8.0-update202」の「-update202」、「1.4.2_37」の「_37」、「1.6.0-19」の「-19」
@@ -223,7 +224,7 @@ function ConvertTo-CWSoftwareEdge {
     $key = ConvertTo-CWSoftwareVersion $Text
     if ($null -ne $key -and ($After -or $Text -cnotmatch '^v?[0-9.]+-[0-9]+$')) { return $key }
     # ここからは、数の部分だけを使います。数だけの文字は、数が同じどの版よりも前に並びます。
-    # 後ろに ~ を付けた文字は、どの版よりも後に並びます。
+    # 後ろに ~ を付けた文字は、数が同じどの版よりも後に並びます。
     $match = $script:CWSoftwareEdgePattern.Match($Text)
     if (-not $match.Success) { return $null }
     $key = Get-CWSoftwareNumbersKey $match.Groups[1].Value
@@ -256,7 +257,8 @@ function Test-CWSoftwareEmpty {
 }
 
 function ConvertTo-CWSoftwareConditions {
-    # 「>= 8.0.0, < 8.1.6」の形の文（Text）を、範囲に直します。読めなければ、値なし（$null）を返します。
+    # 「>= 8.0.0, < 8.1.6」の形の文（Text）を、範囲に直します。読めないときと、どの版も入らない範囲のときは、
+    # 値なし（$null）を返します。
     # この形の文は、2つの所にあります。NVD の CPE の範囲（src\sources\Nvd.ps1 の Get-CWNvdScope が作る）と、
     # 届け出た組織が版の欄に書いた範囲です。
     #
@@ -269,7 +271,7 @@ function ConvertTo-CWSoftwareConditions {
     #   To: 終わりの版。比べるための文字。終わりが無ければ、値なし（$null）
     #   ToIn: 終わりの版そのものも、範囲に含むなら「はい」
     #   Start、End: 始めと終わりの版の、書いてあるとおりの文字。書いてあるときだけ付く。
-    #     1つの版だけを指すときは、End を付けない
+    #     1つの版だけを指すときと、終わりを「8.1.*」の形で書いたときは、End を付けない
     #   Startless: 始めが失われた範囲の印。次の ConvertTo-CWSoftwareRange だけが付ける
     param([Parameter(Mandatory = $true)][string]$Text, [switch]$Narrow)
     $range = @{ From = ''; FromIn = $true; To = $null; ToIn = $false }
@@ -302,20 +304,18 @@ function ConvertTo-CWSoftwareRange {
     #   lessThanOrEqual: 終わりの版。その版も含む（8.1.6 なら「8.1.6 まで」）
     #   status: 状態。affected（影響あり）、unaffected（影響なし）、unknown（不明）
     #
-    # この関数は、次の順に進みます。
-    # 1. 始めと終わりの版を取り出す。終わりが無ければ、version に範囲を1つの文で書いたものかを見る。
-    # 2. それでも終わりが無ければ、範囲の書き方か、1つの版かを、順に当ててみる。
-    # 3. 終わりがあれば、始めと終わりを、それぞれ読む。
-    #
     # どの版も入らない範囲も、値なし（$null）にします。書き間違いで、どの版のことかが分からないためです。
     # 例: Samba の「4.22.0 から 4.21.5 より前」
-    # ただし、影響ありの「… から … より前」で、始めと終わりに同じ文を書いたものは、終わりだけを使います。
+    # ただし、「… から … より前」で、始めと終わりに同じ文を書いたものは、終わりだけを使います。
     # 古い形の情報を、今の形に直したときに、始めが失われたものだからです。この範囲には、
     # Startless という印を付けます（設計書 7.1 の「版と比べる」）。
     # 例: Rails の「7.0.4.3 から 7.0.4.3 より前」は、「7.0.4.3 より前」と読む
+    # 影響なしの範囲では、こう読まずに、値なし（$null）にします。「それより前は影響なし」
+    # と「それから後は影響なし」の、どちらの意味でも使われているためです。取り違えると、
+    # 影響のある版を「影響なし」としてしまいます。
     param([Parameter(Mandatory = $true)]$Entry)
-    # 1. 始め（from）と終わり（end）の版を取り出します。within は、終わりの版を含むかどうかです。narrow は、
-    #    影響なしの範囲かどうかで、境目の版の読み方を変えるのに使います。
+    # 始め（from）と終わり（end）の版を取り出します。within は、終わりの版を含むかどうかです。narrow は、
+    # 影響なしの範囲かどうかで、境目の版の読み方を変えるのに使います。
     $narrow = (Test-CWKey $Entry 'status') -and [string]$Entry['status'] -ceq 'unaffected'
     $from = ''
     if (Test-CWKey $Entry 'version') { $from = ([string]$Entry['version']).Trim() }
@@ -327,7 +327,7 @@ function ConvertTo-CWSoftwareRange {
         $span = $script:CWSoftwareSpanPattern.Match($from)
         if ($span.Success) { $from = $span.Groups[1].Value; $end = $span.Groups[2].Value; $within = $true }
     }
-    # 2. 終わりの無い記載です。「< 8.1.6」のような条件の文、すべての版、系列の全体の順に当ててみます。
+    # それでも終わりが無い記載です。「< 8.1.6」のような条件の文、すべての版、系列の全体の順に当ててみます。
     if ($null -eq $end) {
         if ($from -cmatch '^[<>=]') { return ConvertTo-CWSoftwareConditions $from -Narrow:$narrow }
         if ($script:CWSoftwareAllPattern.IsMatch($from)) { return @{ From = ''; FromIn = $true; To = $null; ToIn = $false } }
@@ -339,7 +339,7 @@ function ConvertTo-CWSoftwareRange {
         if ($null -eq $start) { return $null }
         return @{ From = (ConvertTo-CWSoftwareEdge $from -After:$narrow); FromIn = $true; To = $start; ToIn = $true; Start = $from }
     }
-    # 3. 終わりのある記載です。まず、始めの版を読みます。「0」や「*」などは、始めが無いという意味です。
+    # ここからは、終わりのある記載です。まず、始めの版を読みます。「0」や「*」などは、始めが無いという意味です。
     $start = ''
     if (@('', '0', '*', 'unspecified', 'n/a') -cnotcontains $from) {
         $start = ConvertTo-CWSoftwareSeries $from
@@ -356,7 +356,8 @@ function ConvertTo-CWSoftwareRange {
         $range.To = ConvertTo-CWSoftwareEdge $end -After:(-not $narrow)
         $range.ToIn = $within
         $range.End = $end
-        # 始めと終わりに同じ文を書いた、影響ありの範囲です。始めは無いものとし、印（Startless）を付けます。
+        # 始めと終わりに同じ文を書いた範囲です（影響なしの範囲を除く）。始めは無いものとし、
+        # 印（Startless）を付けます。
         if (-not $narrow -and -not $within -and $from -ceq $end) { $range.From = ''; $range.Remove('Start'); $range.Startless = $true }
     }
     if ($null -eq $range.To -or (Test-CWSoftwareEmpty $range)) { return $null }
@@ -482,20 +483,16 @@ function Test-CWSoftwareBetween {
     # と決めないために、見分けます。
     # ただし、古い系列のほうが設定の版に近ければ、「いいえ」です。その系列で、もう直った後の版だからです。
     # 例: Node.js の 24.24.0 は、「24.0.0 から 24.22.3 より前」と「26.0.0 から後」の間にあるが、24 系に近い
-    #
-    # この関数は、次の順に進みます。
-    # 1. 設定の版の前にも後にも、範囲があるかを見る。片方にしか無ければ、「いいえ」を返す。
-    # 2. 範囲を1つずつ見て、設定の版と同じ系列があれば、「いいえ」を返す。無ければ、古い側と新しい側の、
-    #    いちばん近い系列の近さを覚える。
-    # 3. 新しい側のほうが近いか、同じ近さなら、「はい」を返す。
     param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Ranges)
     $key = ConvertTo-CWSoftwareVersion $Text
-    # 1. ほとんどの版は、どの範囲よりも後にあります。系列を1つずつ比べるのは遅いので、
-    #    前にも後にも範囲があるときだけ、先へ進みます。
+    # ほとんどの版は、どの範囲よりも後にあります。系列を1つずつ比べるのは遅いので、前にも後にも
+    # 範囲があるときだけ、先へ進みます。
     $places = @{}
     foreach ($range in $Ranges) { $places[[string]::CompareOrdinal($key, [string]$range.From) -lt 0] = $true }
     if ($places.Count -lt 2) { return $false }
-    # 2. before は古い側、after は新しい側の、いちばん近い系列の近さです。-1 は、まだ無いという意味です。
+    # 範囲を1つずつ見て、設定の版と同じ系列のものがあれば、「いいえ」を返します。無ければ、
+    # いちばん近い系列の近さを、古い側（before）と新しい側（after）に分けて覚えます。-1 は、
+    # まだ無いという意味です。
     $before = -1
     $after = -1
     foreach ($range in $Ranges) {
@@ -513,12 +510,12 @@ function Test-CWSoftwareBetween {
         $near = Get-CWSoftwareShared $edge $Text
         if ($later) { $after = [Math]::Max($after, $near) } else { $before = [Math]::Max($before, $near) }
     }
-    # 3. 両方の側にあって、新しい側のほうが近いか、同じ近さなら、「はい」です。
+    # 両方の側にあって、新しい側のほうが近いか、同じ近さなら、「はい」です。
     return $before -ge 0 -and $after -ge $before
 }
 
 function Select-CWSoftwareNested {
-    # 1つの行に、系列ごとの範囲を並べ、どれも始めの版から書く公開元があります。たとえば Redis は、
+    # 1つの行に、系列ごとの範囲を並べ、どれも、いちばん古い版から書く公開元があります。たとえば Redis は、
     # 「0 から 7.2.16 より前」と「0 から 8.2.9 より前」を並べます。そのまま読むと、もう直っている 7.2.17 も、
     # 2つ目の範囲に入ってしまいます。この関数は、そういう範囲を除いて返します（設計書 7.1 の「版と比べる」）。
     #
@@ -529,7 +526,7 @@ function Select-CWSoftwareNested {
     # 返す値: Hits から、次のすべてに当たるものを除いた残り
     # - 同じ行に、設定の版の系列の、直った版が書いてある
     # - その範囲が、ほかの系列の版で終わる
-    # - その範囲が、直った版より前から始まる。直った版より後から始まる範囲は、
+    # - その範囲が、直った版より前から始まる。直った版か、それより後から始まる範囲は、
     #   後から入った別の影響なので、除かない
     param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][object[]]$Hits, [Parameter(Mandatory = $true)][object[]]$Ranges)
     # 設定の版の系列の、直った版（fixes）を探します。「7.2.16 より前」のように、終わりの版を含まない
@@ -593,7 +590,7 @@ function Test-CWSoftwareNewest {
     #
     # Node.js は、サポート中の系列ごとに、「22.23.3 から 22.23.3 まで」のように、始めと終わりに同じ版を
     # 書きます。いちばん新しい版の名前だけを書いたものなので、もっと古い版にも影響があると読みます。
-    # 例: 22.20.0 は「はい」、22.23.3 は「いいえ」
+    # 例: 22.20.0 は「はい」。22.23.3 は「いいえ」だが、書いてある版そのものなので、ほかの所で影響ありと決まる
     # 初めの数が同じ版が2つ以上あれば、「いいえ」です。影響のある版を1つずつ並べたもの（curl の書き方）なので、
     # 書いてある版だけに影響があると読みます。
     #
@@ -613,9 +610,9 @@ function Test-CWSoftwareNewest {
 }
 
 function Test-CWSoftwareStarts {
-    # 公開元が、影響の始まりの版だけを、範囲にせずに並べることがあります。設定の版（Text）が、
-    # そのどれかより後にあれば、影響するかを決められません。そのときに「はい」を返します
-    # （設計書 7.1 の「版と比べる」）。
+    # 公開元が、影響の始まりの版だけを、範囲にせずに並べることがあります。書いてある版だけに影響があるのか、
+    # そこから後の版にも影響があるのかが、分かりません。設定の版（Text）が、そのために決められない版なら、
+    # 「はい」を返します（設計書 7.1 の「版と比べる」）。
     # 例: Grafana が「12.0.0」「12.3.0」「12.4.0」「13.0.0」とだけ書いた。12.3.1 に影響があるかは、
     #     これだけでは分からない
     #
@@ -749,19 +746,13 @@ function Get-CWSoftwareMakers {
     # 使うのは、NVD のすべての CVE を取った回だけです。一度決めた開発元は、後から変えません。後から変えると、
     # 知らせるものが、黙って増えたり減ったりするためです。
     #
-    # この関数は、次の順に進みます。
-    # 1. すべての CVE の行を、同じ製品ごとにまとめる。
-    # 2. ソフトごとに、そのソフトそのものの製品を選び、開発元の名前ごとに CVE を数える。
-    # 3. 5% 以上の名前と、ソフトの名前そのものを、開発元とする。
-    #
     # 受け取る値
     #   Records: NVD のすべての CVE を取った回の観測。CVE の番号 -> 観測 の表
-    #   Keys: 設定に書いたソフトの名前の一覧。比べるためにそろえたもの
+    #   Keys: 設定に書いたソフトのうち、開発元をまだ決めていないものの名前の一覧。比べるためにそろえたもの
     # 返す値: ソフトの名前 -> 開発元の名前の一覧 の表。開発元の名前は、上の Get-CWRowMaker と同じ形
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Records, [Parameter(Mandatory = $true)][string[]]$Keys)
-    # 1. 同じ製品の行は、多くの CVE に現れます。1つずつ調べずに済むように、先に製品ごとにまとめます。
-    #    CPE の行は、版の前まで（開発元と製品の部分）が同じなら、同じ製品です。
-    #    NVD が取り下げた CVE は、数えません。
+    # 同じ製品の行は、多くの CVE に現れます。1つずつ調べずに済むように、先に製品ごとにまとめます。CPE の行は、
+    # 版の前まで（開発元と製品の部分）が同じなら、同じ製品です。NVD が取り下げた CVE は、数えません。
     $places = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
     foreach ($id in $Records.Keys) {
         if ($Records[$id]['Rejected'] -eq $true) { continue }
@@ -779,8 +770,8 @@ function Get-CWSoftwareMakers {
             [void]$place.Ids.Add([string]$id)
         }
     }
-    # 2. ソフトごとに、そのソフトそのものの製品を選びます。all は、そのソフトの CVE のすべて、counts は、
-    #    開発元の名前 -> CVE の番号 の表です。
+    # ソフトごとに、そのソフトそのものの製品を選び、開発元の名前ごとに CVE を集めます。all は、
+    # そのソフトの CVE のすべて、counts は、開発元の名前 -> CVE の番号 の表です。
     $makers = [ordered]@{}
     foreach ($key in $Keys) {
         $phrases = Get-CWNamePhrases $key
@@ -798,7 +789,7 @@ function Get-CWSoftwareMakers {
             if (-not $counts.ContainsKey($maker)) { $counts[$maker] = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal) }
             $counts[$maker].UnionWith($place.Ids)
         }
-        # 3. ソフトの名前そのものと、5% 以上の CVE に書いてある開発元の名前を、まとめて一覧にします。
+        # ソフトの名前そのものと、5% 以上の CVE に書いてある開発元の名前を、まとめて一覧にします。
         $names = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
         foreach ($phrase in $phrases) { [void]$names.Add($phrase.Replace(' ', '')) }
         foreach ($maker in $counts.Keys) { if ($counts[$maker].Count -ge $script:CWMakerShare * $all.Count) { [void]$names.Add($maker) } }
@@ -953,7 +944,7 @@ function Get-CWSoftwareRowState {
     #     中身の無い表（@{}）にする。読めない記載か、「不明」と書いた記載に当たって
     #     決められないときは、値なし（$null）
     #   Written: 書いてある影響ありの範囲。設定の版の系列で、影響が終わっているかを探すのに使う。
-    #     届け出た組織の行では、すべて。CPE の行では、設定の版が入らないときだけ
+    #     届け出た組織の行では、すべて。CPE の行では、答えが影響なしのときだけ
     #   Silent: 影響なしとした理由が、どの記載にも当たらないことだけなら「はい」
     #   Doubt: 届け出た組織が、設定の版を、影響するかは不明（unknown）と書いているなら「はい」
     param([Parameter(Mandatory = $true)]$Row, [Parameter(Mandatory = $true)][string]$Text)
@@ -1030,7 +1021,7 @@ function Get-CWSoftwareRowState {
             # 「9.9.8 まで」は 9.9.8-P4 を含みます。版だけを書いた CPE で、次の欄が「*」のものも、同じです。
             elseif ((Test-CWSoftwareRange $range $key) -or ($plain -and ($scope -or $parts[6] -ceq '*') -and $range.ToIn -and [string]$range.To -ceq $plain)) { $state.Ranges = [object[]]@($range) }
             elseif (Test-CWSoftwareOlder $Text $stated) { $state.Older = $true; $state.Near = Get-CWSoftwareShared $Text $stated }
-            elseif ($null -ne $series -and (Test-CWSoftwareRange $series $key)) { $state.State = 'Unsure'; $state.Ranges = $null }  # 「7.0」の「update3」は、7.0.3 のことなので、7.0.3 は決められない
+            elseif ($null -ne $series -and (Test-CWSoftwareRange $series $key)) { $state.State = 'Unsure'; $state.Ranges = $null }  # 次の欄の字が、続きの数を示すことがあるため。例: 「7.0」の「update3」は、7.0.3 のこと
             else { $state.State = 'Out'; $state.Silent = $true; $state.Ranges = [object[]]@(); $state.Written = [object[]]@($range) }
         }
         $script:CWSoftwareCpeStates[$place] = $state
@@ -1100,8 +1091,9 @@ function Get-CWSoftwareRowState {
         }
         # 設定の版が、この範囲に入らないときの処理です。
         if (-not (Test-CWSoftwareRange $range $key)) {
-            # 「2.3.0」とだけ書いた影響ありの記載が、2.3.0p15 を含むかは、公開元によって違います。
-            # Checkmk では含み、Adobe Commerce では含みません。どちらか分からないので、「不明」とします。
+            # 番号の無い版で終わる影響ありの記載が、番号の付いた版を含むかは、公開元によって違います。
+            # Checkmk の「2.3.0」は、2.3.0p15 を含みます。Adobe Commerce の「2.4.3 まで」は、
+            # 2.4.3-p1 を含みません。どちらか分からないので、「不明」とします。
             if ($plain -and $status -ceq 'affected' -and $range.ToIn -and [string]$range.To -ceq $plain) { $found.Add('unknown'); continue }
             # 影響ありで、いちばん新しい版だけを書いたかもしれない記載を、覚えておきます。1つの版だけの記載と、
             # 始めと終わりに同じ版を書いた範囲です。ほかの記載は、とばします。
@@ -1146,9 +1138,9 @@ function Get-CWSoftwareRowState {
     #    届け出た組織が、行ごとに書きます。書いていなければ、「不明」と同じに扱います。
     $default = [string]$Row['Default']
     $state = @{ State = 'Unsure'; Named = $false; Older = $false; Near = $near; Ranges = [object[]]@(); Written = $ranges.ToArray(); Silent = $false; Doubt = $doubt }
-    # 系列ごとの範囲を、どれも始めの版から書いた行があります。設定の版の系列がもう直っていれば、
+    # 系列ごとの範囲を、どれも、いちばん古い版から書いた行があります。設定の版の系列がもう直っていれば、
     # ほかの系列の範囲に入っていても、数えません（上の Select-CWSoftwareNested）。inside は、
-    # 除いた後に残った範囲です。「不明」の記載か、読めない記載があるときは、この見分けを使いません。
+    # 除いた後に残った範囲です。「不明」の記載に当たるか、読めない記載があるときは、この見分けを使いません。
     $inside = $hits.ToArray()
     if ($hits.Count -gt 0 -and $ranges.Count -gt $hits.Count -and -not $found.Contains('unknown')) { $inside = Select-CWSoftwareNested -Text $Text -Hits $inside -Ranges $state.Written }
     # 上から順に見て、初めに当たったものを答えにします。
@@ -1157,8 +1149,8 @@ function Get-CWSoftwareRowState {
     # - 影響ありの範囲に入ったが、上の理由で、すべて除かれた: 影響なし
     # - いちばん新しい版だけを書いた記載から、影響があると分かる: 影響あり（Older）。影響なしの記載に
     #   当たるときは、使わない。1つの版だけの記載は、default が影響なしのときも使わない
-    # - 「不明」の記載に当たる: 決められない
-    # - 影響なしの記載だけに当たる: 影響なし
+    # - 「不明」の記載に当たるか、読めない記載がある: 決められない
+    # - 影響なしの記載だけに当たる（範囲の途中で直ったと書いたものも含む）: 影響なし
     # - どの記載にも当たらず、default が影響なし: 影響なし。ただし、影響の始まりの版だけを並べた書き方なら、
     #   決められない（上の Test-CWSoftwareStarts）
     # - どの記載にも当たらず、default が影響あり: 影響ありの記載が1つも無ければ、影響あり
@@ -1196,7 +1188,7 @@ function Get-CWSoftwareState {
     # 返す値（表）
     #   State: 答え。In（影響あり）、Out（影響なし）、Unsure（決められない）
     #   Rows: 根拠になった行の番号。影響ありなら、影響ありの行。影響なしなら、空。決められないなら、
-    #     そのソフトそのもので影響なしの行を、除いた残り。影響なしの根拠にしなかった行は、残す
+    #     影響なしの行（ほかの製品の行も）を除いた残り。ただし、影響なしの根拠にしなかった行は、残す
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Rows, [Parameter(Mandatory = $true)][string[]]$Phrases, [Parameter(Mandatory = $true)][string]$Text)
     # 1. 数えた結果を入れる場所を用意します。
     #    in: 影響ありの行の番号
@@ -1211,7 +1203,8 @@ function Get-CWSoftwareState {
     # 次も、結果を入れる場所です。2から4で使います。
     #   sides、nears: older の行が、どちらの側か。書いてある新しい版との近さ（Near）
     #   inside、written: 側ごとの、設定の版が入る影響ありの範囲と、書いてある影響ありの範囲
-    #   unread: 側ごとの、読めない行があったか。あれば、その側を「細かく書いたほう」とはしない
+    #   unread: 側ごとの、決められない行があったか。数えるのは、読めない記載か、「不明」
+    #     の記載のために決められない行だけ。あれば、その側を「細かく書いたほう」とはしない
     #   silent: 側ごとの、どの記載にも当たらないことだけで、影響なしとした行の番号
     #   named、stated、doubt: 届け出た組織が、影響なしと名指ししたか。影響ありと書いたか。不明と書いたか
     $sides = @{}
@@ -1280,7 +1273,8 @@ function Get-CWSoftwareState {
         #    RabbitMQ）。もう一方の側に細かく書いてあり、設定の版が影響を受けないと分かれば、
         #    影響なしに直します（上の Test-CWSoftwareFiner）。coarse は、まとめて書いた側、fine は、
         #    細かく書いた側です。どちらの側が細かいかは分からないので、両方を試します。
-        #    細かいほうに、読めない行か、設定の版が入る影響ありの範囲があるときは、直しません。
+        #    細かいほうに、決められない行（unread）か、設定の版が入る影響ありの範囲（inside）
+        #    があるときは、直しません。
         foreach ($pair in @(@('Nvd', 'Reporter'), @('Reporter', 'Nvd'))) {
             $fine, $coarse = $pair
             if ($unread[$fine] -or $inside[$fine].Count -gt 0 -or -not (Test-CWSoftwareFiner -Text $Text -Coarse $inside[$coarse].ToArray() -Fine $written[$fine].ToArray())) { continue }
@@ -1305,15 +1299,9 @@ function Select-CWSoftwareRows {
     # 知らせるものは、次のとおりです。
     # - 版を設定に書いていないソフト: 「最近のもの」だけ
     # - 版を設定に書いたソフト: どれかの版に影響があるもの。決められないものは、「最近のもの」だけ。
-    #   どの版にも影響が無いものは、知らせない
+    #   どの版にも影響が無いものは、悪用が確認されていても、知らせない
     # 「最近のもの」は、NVD の情報が、Target の Since 以後に変わった CVE と、悪用が確認された CVE です。
     # Since は、ソフトの名前を設定に加えた回の、2か月前の時刻です。
-    #
-    # この関数は、次の順に進みます。
-    # 1. NVD と CISA KEV の行のうち、ソフトの名前に当たるものを集める。
-    # 2. 最近のものか、ほかの開発元の製品だけのものかを調べる。
-    # 3. 版を書いていないソフトなら、最近のものだけを返す。
-    # 4. 版を書いたソフトなら、版ごとに影響を調べて、知らせる行を選ぶ。
     #
     # 受け取る値
     #   Sources: 取得元 -> その CVE の観測 の表
@@ -1324,9 +1312,9 @@ function Select-CWSoftwareRows {
     #   Rows: 取得元 -> 知らせる行の一覧 の表。版と比べた行は、写しに、Label（ソフトの名前と版）か、
     #     Unsure（影響するかを確かめられない）を付けたもの
     #   Other: 名前に当たった NVD の行が、どれも、ほかの開発元の製品のものなら、その行（上の
-    #     Test-CWSoftwareOther）。違えば空。悪用が確認された CVE では、いつも空
+    #     Test-CWSoftwareOther）。違えば空。悪用が確認された CVE と、「最近のもの」でない CVE では、いつも空
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.IDictionary]$Sources, [Parameter(Mandatory = $true)]$Target, [bool]$Kev)
-    # 1. 取得元ごとに、ソフトの名前に当たる行を集めます。modified は、NVD の情報が最後に変わった時刻です。
+    # 取得元ごとに、ソフトの名前に当たる行を集めます。modified は、NVD の情報が最後に変わった時刻です。
     $hits = [ordered]@{}
     $modified = ''
     foreach ($source in @('NVD', 'CISAKEV')) {
@@ -1341,18 +1329,18 @@ function Select-CWSoftwareRows {
         if ($rows.Length -gt 0) { $hits[$source] = $rows }
     }
     if ($hits.Count -eq 0) { return @{ Rows = $hits; Other = [object[]]@() } }
-    # 2. 最近のものか（recent）を調べます。own は、名前に当たった NVD の行です。最近のもので、
-    #    悪用が確認されていなければ、ほかの開発元の製品だけのものかも調べます。
+    # 最近のものか（recent）を調べます。own は、名前に当たった NVD の行です。最近のもので、
+    # 悪用が確認されていなければ、ほかの開発元の製品だけのものかも調べます。
     $recent = $Kev -or (Test-CWSoftwareRecent $modified ([string]$Target.Since))
     $own = [object[]]@()
     if ($hits.Contains('NVD')) { $own = $hits['NVD'] }
     $other = [object[]]@()
     if ($recent -and -not $Kev -and $own.Length -gt 0 -and (Test-CWSoftwareOther -Hits $own -Phrases $Target.Phrases -Makers $Target.Makers -Text ([string]$Sources['NVD']['Content']['Description']))) { $other = $own }
-    # 3. 版を書いていないソフトなら、ここで終わりです。最近のものなら、集めた行をすべて返します。
+    # 版を書いていないソフトなら、ここで終わりです。最近のものなら、集めた行をすべて返します。
     if ($Target.Versions.Length -eq 0) { if (-not $recent) { $hits = [ordered]@{} }; return @{ Rows = $hits; Other = $other } }
-    # 4. 版を書いたソフトです。found は、知らせる行を、取得元ごとに集める表です。
-    #    add は、行を1つ加える処理です。同じ行は、ほかの製品の判定でも使います。もとの行には書き込まずに、
-    #    写しを作って印を付けます。
+    # ここからは、版を書いたソフトです。found は、知らせる行を、取得元ごとに集める表です。
+    # add は、行を1つ加える処理です。同じ行は、ほかの製品の判定でも使います。もとの行には書き込まずに、
+    # 写しを作って印を付けます。
     $found = [ordered]@{}
     $add = {
         param([string]$From, $Row, [string]$Label)

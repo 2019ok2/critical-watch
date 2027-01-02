@@ -76,8 +76,8 @@ Assert-CWTrue (-not (Test-Hit '' 'F5 NGINX Plus')) '空の名前は、何にも�
 Assert-CWTrue (-not (Test-Hit 'nginx' '')) '空の製品名には、何も当たらない。'
 
 # 3. 設定の名前と一緒に当てる、ほかの名前を確かめます（設計書 7.1 の表）。
-# 公開元は、「MongoDB Server」を「MongoDB」とだけ書いたり、「Node.js」を「nodejs」の「node」と書いたりします。
-# そこで、終わりの語を除いた名前と、公開元が書く別の名前でも当てます。
+# 取得元の情報には、「MongoDB Server」が「MongoDB」とだけ書いてあったり、「Node.js」が、開発元「nodejs」
+# の製品「node」と書いてあったりします。そこで、終わりの語を除いた名前と、公開元が書く別の名前でも当てます。
 
 # このテストだけで使う関数です。設定の名前1つについて、当てる名前をすべて求め、「|」でつないで返します。
 # 名前と順番を、1つの文にして比べるためです。
@@ -92,7 +92,8 @@ Assert-CWEqual 'sql server 2019' (Get-TestPhrases 'SQL Server 2019') '除くと�
 # 公開元が、別の名前で書くものです。「Java 17」では、番号を除いた「java」の、別の名前も加わります。
 Assert-CWEqual 'node js|nodejs node' (Get-TestPhrases 'Node.js') '公開元が書く、ほかの名前でも当てる。'
 Assert-CWEqual 'java 17|java|java se|oracle jdk|oracle jre|oracle openjdk' (Get-TestPhrases 'Java 17') '終わりの語を除いた名前の、ほかの名前でも当てる。'
-# 終わりの「Data Center」と「Open Source」も、除いた名前で当てます。空の名前には、当てる名前がありません。
+# 終わりに「Data Center」や「Open Source」が付く名前は、それを除いた名前でも当てます。空の名前には、
+# 当てる名前がありません。
 Assert-CWEqual 'confluence data center|confluence' (Get-TestPhrases 'Confluence Data Center') '終わりの Data Center を除いた名前でも当てる。'
 Assert-CWEqual 'redis open source|redis' (Get-TestPhrases 'Redis Open Source') '終わりの Open Source を除いた名前でも当てる。'
 Assert-CWEqual '' (Get-TestPhrases '') '空の名前には、当てる名前が無い。'
@@ -119,8 +120,8 @@ Assert-CWEqual 'f5 nginx plus' (Get-CWRowWords ([ordered]@{ Name = 'F5 NGINX Plu
 # 当たらないことを見ます。
 $plugin = Get-CWRowWords ([ordered]@{ Name = 'cpe:2.3:a:example:gallery_plugin:1.0:*:*:*:*:wordpress:*:*' })
 Assert-CWTrue (-not (Test-CWNamePhrase -Words $plugin -Phrase 'wordpress')) '動作環境が wordpress のプラグインの CPE に、WordPress は当たらない。'
-# CPE では、製品名の中の空白を「_」と書きます。「http_server」は、そろえると「http server」になるので、
-# 設定の「Apache HTTP Server」に当たります。
+# CPE では、製品名の中の空白を「_」と書きます。「http_server」は、そろえると「http server」になります。
+# 開発元の「apache」とつなぐと「apache http server」なので、設定の「Apache HTTP Server」に当たります。
 Assert-CWTrue (Test-CWNamePhrase -Words (Get-CWRowWords ([ordered]@{ Name = 'cpe:2.3:a:apache:http_server:2.4.1:*:*:*:*:*:*:*' })) -Phrase (ConvertTo-CWNameWords 'Apache HTTP Server')) 'CPE の http_server は、http と server の2語になる。'
 
 # 最後に、名前を比べる部品の書き方を調べます。規則 R1（ファイルは新しく作るだけで、扱うのは src\Store.ps1 だけ）

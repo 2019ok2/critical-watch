@@ -34,18 +34,19 @@ Set-StrictMode -Version 2.0
 try {
     if ($Test -and $Remove) { throw '-Test と -Remove は、どちらか1つだけを付けてください。' }
     # URL を保存するフォルダーの場所と、今のアカウントの名前を調べます。名前は、この後の文に入れます。
-    # 収集を動かすアカウントで保存したかを、人が見て確かめられるようにするためです。
+    # 保存した URL を読めるのは、保存したのと同じアカウントだけだからです（設計書 4.7）。
     $folder = Get-CWSecretFolder
     $account = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-    # 使うのをやめるとき（-Remove）は、「送り先は無い」と書いた新しいファイルを作って終わります。
-    # 前に保存したファイルは消しません。有効なのは、いちばん新しいファイルだけだからです（設計書 4.7）。
+    # 使うのをやめるとき（-Remove）は、「送り先は無い」と書いた新しいファイルを作って終わります。有効なのは、
+    # いちばん新しいファイルだけです。前に保存したファイルは、消さずに残します。ほかのソフトが開いている
+    # ファイルは、消せないことがあるためです（設計書 4.7）。
     if ($Remove) {
         $id = Save-CWSecret -Folder $folder -Kind 'TeamsWebhook'
         Write-Host ('次の収集から、Teams に送りません（アカウント ' + $account + '、保存 ' + $id + '）。')
         exit 0
     }
-    # 試すとき（-Test）は、保存してある URL を読みます。一度も保存していないとき、元の形に戻せないとき、
-    # 使うのをやめているときは、その理由を出して終わります。
+    # 試すとき（-Test）は、保存してある URL を読みます。一度も保存していないとき、ファイルを開けないとき、
+    # 元の文字に戻せないとき、使うのをやめているときは、その理由を出して終わります。
     if ($Test) {
         $secret = Read-CWSecret -Folder $folder -Kind 'TeamsWebhook'
         if ($null -eq $secret) { throw ('アカウント ' + $account + ' では、Webhook の URL を保存していません。') }

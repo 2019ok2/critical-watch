@@ -26,7 +26,7 @@
 #   (1) AWS のページから読んだ版ごとの CVE が、テストが別の方法で数えたものと同じ。
 #   (2) 続けての収集と、翌日の収集は、「変わっていない」で終わる。
 #   (3) 監視の開始で数えるものと、その修正版の有無が、設定の版でテストが数えたものと同じ。監視の開始は、
-#       見張り始めたときに、もう問題になっているものを、まとめて知らせること。
+#       見張り始めたときや、見張る範囲が広がったときに、もう問題になっているものを、まとめて知らせること。
 # - Notice（知らせ）
 #   (4) AWS のページと、Oracle の2026年11月の文書が 404 のときも、MySQL の判定は進む。
 #       RDS の修正版を取れなかったことを知らせる。
@@ -110,8 +110,8 @@ function Read-TestPage([string]$Text) {
     # ページには、版ごとの説明の前に、<a name="…"></a> という目印があります。目印の名前には、版が入っています。
     # 目印から次の目印の手前までを、その版の説明として切り出し、中にある CVE の番号を拾います。
     # AWS は、ふつうのサポートが終わった系列にも、修正を出し続けています。これを「延長サポートの版」と呼びます。
-    # 古い延長サポートの版は、目印の名前に「RDS.」が入っていません。そこで、版を比べるときは、
-    # どちらの版からも「RDS.」を除きます。
+    # 古い延長サポートの版は、目印の名前に「RDS.」が入っていません。そこで、テストが数えた版と、
+    # このシステムの記録の版を比べるときは、どちらからも「RDS.」を除きます。
     #
     # 返す値: 表。見出しは CVE の番号、中身は直った版の一覧
     $found = @{}
@@ -218,8 +218,8 @@ function Write-TestSettings([string]$Name, [string]$Version = $script:testVersio
 }
 
 function New-TestData([string]$Name) {
-    # 1つの部分のために、新しい記録のフォルダーを用意します。部分ごとに別のフォルダーなので、同時に動かしても、
-    # 記録は混ざりません。
+    # 1つの部分のために、新しい記録のフォルダーと、設定ファイルを用意します。部分ごとに別のフォルダーなので、
+    # 同時に動かしても、記録は混ざりません。
     # 前に取った NVD のスコアの記録を写し、テストの側でも読んでおきます。終わりに、フォルダーの場所を画面に
     # 出します。失敗したときに、残った記録を見て調べられるようにするためです。
     $script:root = New-CWTestFolder $Name
@@ -347,7 +347,8 @@ if (@('All', 'Notice') -ccontains $Part) {
         # 前から載っていたもので、いつ載ったかが分からないためです（設計書 7.1）。
         foreach ($reason in $event['Reasons']) { Assert-CWTrue ([string]$reason['Name'] -cne 'Fix') ('(5) 初めて読めた回は、修正版が出たとは知らせない: ' + $cve) }
         # サーバー本体の CVE で、更新先の版が AWS のページに無いときは、その理由を1行で書く決まりです
-        # （設計書 5.8）。その行が、当てはまる CVE にだけあることを確かめます。
+        # （設計書 5.8）。その行を作る部品（Get-CWRdsLine）が、当てはまる CVE のときだけ、
+        # 行を返すことを確かめます。
         $line = Get-CWRdsLine -Product $event['Now']['Products']['MySQL'] -Rds @{ Records = @{}; Failed = $false; Version = $script:testVersion }
         Assert-CWEqual ($own.Server -and $own.Fix -cne 'Fixed') ($null -ne $line) ('(5) 更新先の版が無い本体の CVE にだけ、理由の行がある: ' + $cve)
         if ($own.Fix -ceq 'Fixed') { $listed++ }
@@ -582,9 +583,9 @@ if (@('All', 'Unsure') -ccontains $Part) {
     $script:testConnectors = [ordered]@{}
     Write-Output ('確かめた: (11) 後から公開された ' + $added.Count + ' 件のうち、影響するかを確かめられないもの ' + ($levels.Critical + $levels.Important) + ' 件が、そう書いて届いた')
 }
-# ここから、部分 Series です。(9) Oracle は 8.0 系を勧告に書かなくなったので、8.0 系に関係するかは、
-# AWS のページで決めます（設計書 7.1）。そのページを、初めの回に読めず、次の回に読めたときに、
-# ページから分かったものが届くことを確かめます。
+# ここから、部分 Series です。(9) Oracle は、新しい勧告に 8.0 系を書かなくなりました。そこで、
+# 8.0 系のことが書いていない CVE は、8.0 系に関係するかを、AWS のページで決めます（設計書 7.1）。そのページを、
+# 初めの回に読めず、次の回に読めたときに、ページから分かったものが届くことを確かめます。
 # RHEL 8 も見張る設定にします。同じ CVE を、RHEL 8 の分として先に知らせていても、MySQL の分を「もう知らせた」
 # として落とさないことを見るためです。
 if (@('All', 'Series') -ccontains $Part) {
@@ -652,17 +653,20 @@ if (@('All', 'NvdLater') -ccontains $Part) {
     Write-Output ('記録の場所: ' + $script:root)
     # テストの数え方も、NVD のスコアが無い状態にします。ほかの部分を先に動かしていると、
     # 前に読んだスコアが残っているためです。
-    # testQuiet は、NVD の API への要求に、控えておいた「0件」の応答を使うかの印です。ここでは使いません。
+    # testQuiet は、NVD の API への要求に、控えておいた「0件」の応答を使うかの印です。初めの回では使いません。
+    # 後で記録を写すと、使うようになります。
     $script:testNvd = @{}
     $script:testQuiet = $false
-    # NVD のファイルへの要求だけを、つながらない宛先（この PC 自身の、ふつうは何も動いていない番号）に向けます。
+    # NVD のファイルへの要求だけを、つながらない宛先に向けます。宛先は、この PC 自身（127.0.0.1）の、
+    # ふつうは何も使っていない通信の番号（ポート）です。
     $cut = {
         param($Request)
         if ([string]$Request['Url'] -clike 'https://nvd.nist.gov/*') { $Request['Url'] = 'https://127.0.0.1:9/none' }
         & $receive $Request
     }
     # 時計を2日戻して収集します。この後で写す NVD の記録より、前の時刻に失敗したことにするためです。
-    # 失敗のほうが後の時刻だと、次の回は、NVD のすべてを取り直してしまいます。
+    # 失敗のほうが後の時刻だと、次の回は、NVD のすべてを取り直してしまいます。写す記録が2日より
+    # 古いときも、そうなります。
     $first = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Fetch $cut -Clock { [DateTimeOffset]::UtcNow.AddDays(-2) } -Echo
     # NVD のスコアは「取得できず」になるはずです。その間は、Oracle が付けた値だけで決めます。
     # 監視の開始で知らせたものが、テストが Oracle の値だけで数えたものと同じことを確かめます。

@@ -12,9 +12,10 @@
 #   Stop: このファイルができたら、見張るのをやめて終わる
 #   Count: 終わるときに、開いたファイルの数を書くファイル
 #   Ready: 見張る用意ができたことを知らせるために、作るファイル
-#   HoldMilliseconds: 1つのファイルを開いたままにする時間。1000 で1秒
+#   HoldMilliseconds: 1つのファイルを開いたままにする時間。1000 で1秒。指定が無ければ0.2秒
 #
 # なぜこのようなプログラムを動かして試すかは、tests/Assert.ps1 の初めに書いてあります。
+# 記号と用語の読み方は、docs/code-guide.md にあります。
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Stop,

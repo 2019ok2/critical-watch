@@ -262,8 +262,8 @@ function ConvertFrom-CWJson {
 
 function ConvertTo-CWJson {
     # 表や一覧を、JSON の文字にして書き出します。空白や改行は入れません。
-    # 入れてよいのは、表、一覧、文字、数、はいといいえ（$true、$false）だけです。ほかの種類の値は、
-    # 保存する記録に入れません。
+    # 入れてよいのは、表、一覧、文字、数、はいといいえ（$true、$false）、値なし（$null）だけです。
+    # ほかの種類の値は、保存する記録に入れません。
     param([Parameter(Mandatory = $true)][AllowNull()]$Value)
     $serializer = New-Object Web.Script.Serialization.JavaScriptSerializer
     # 読むときと同じように、上限を広げます。
@@ -289,8 +289,8 @@ function Read-CWJsonFile {
     #     NotAnObject はいちばん外側が「{ }」でない
     param([Parameter(Mandatory = $true)][string]$Path, [ValidateRange(0, 600000)][int]$WaitMilliseconds = 60000)
     $text = Read-CWText -Path $Path -WaitMilliseconds $WaitMilliseconds
-    # 停電の後は、まだ書かれていない部分を、Windows が「0」という目に見えない文字で埋めて見せることがあります。
-    # それを除いて何も残らなければ、空のファイルとします。
+    # 停電の後は、まだ書かれていない部分を、Windows が、番号 0 の目に見えない文字で埋めて見せることがあります。
+    # その文字と空白を除いて何も残らなければ、空のファイルとします。
     if ([string]::IsNullOrWhiteSpace($text.Replace([string][char]0, ''))) { return [pscustomobject]@{ Path = $Path; Ok = $false; Value = $null; Reason = 'Empty' } }
     try { $value = ConvertFrom-CWJson -Text $text }
     catch [ArgumentException] { return [pscustomobject]@{ Path = $Path; Ok = $false; Value = $null; Reason = 'InvalidJson' } }
@@ -316,7 +316,7 @@ function Open-CWLog {
 
 function Test-CWFileInUse {
     # ほかのプログラムが、書き込むためにファイルを開いたままにしているかを調べます。
-    # 前の収集がまだ動いているかを、進行ログで見分けるために使います（設計書 4.1）。動いている収集は、
+    # 収集がまだ動いているかを、進行ログで見分けるために使います（設計書 4.1）。動いている収集は、
     # 進行ログを開いたままにしているためです。
     # 調べるには、「ほかに書き込むプログラムがいないなら」という条件を付けて、読むために開いてみます。
     # 書き込むプログラムがいれば、Windows が断ります。読んでいるだけのソフトがいても、

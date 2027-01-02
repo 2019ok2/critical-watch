@@ -60,13 +60,13 @@ $script:CWListSystems = @(
 $script:CWListBegin = '# critical-watch 4'
 $script:CWListSoftware = '# software'
 $script:CWListParts = '# kernel'
-# パッケージの行にある、欄の数です。違う数の行があれば、ファイルは使えません。
+# パッケージの行にある、欄の数です。これより少ない行があれば、ファイルは使えません。
 $script:CWListFields = 8
 # 最後の行（終わりの印）の形です。一覧を取った時刻、サーバーが起動した時刻（1970年からの秒数）、
 # 動いている kernel の版、その前の行の数を取り出します。
 # 例: # end 2027-01-04T01:00:00Z boot=1798700000 kernel=4.18.0-553.6.1.el8_10.x86_64 lines=2345
 $script:CWListEnd = [regex]::new('^# end ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) boot=([0-9]+) kernel=(\S+) lines=([0-9]+)$')
-# パッケージ（RPM）の記録に出ないものの種類と、画面に出す名前です。Flatpak は、RPM とは別の、
+# パッケージ（RPM）の記録に出ないものの種類と、人に見せる文に書くときの名前です。Flatpak は、RPM とは別の、
 # アプリの配り方です。サーバーで使っているかは、一覧の「# software」の後の行で決めます。
 $script:CWListOutside = [ordered]@{ Container = 'コンテナー'; Flatpak = ' Flatpak ' }
 # kernel の、元のパッケージの名前の形です。kernel、kernel-rt、kernel6.12 などに当たります。
@@ -110,7 +110,7 @@ function Read-CWServerFile {
     #   Taken: 一覧を取った時刻
     #   Packages: 入っているパッケージの一覧。1つずつに、名前（Name）、版（Version）、説明（Summary）、
     #     公開元が使うことのある名前（Names）がある
-    #   Software: OS の配布元のほかから入れたものの一覧。1つずつに、種類、名前、版、場所がある
+    #   Software: OS の配布元のほかから入れたものの一覧。1つずつに、種類、名前、版、場所か提供元がある
     #   Uses: コンテナーと Flatpak を使っているか。None は「使っていない」、Used は「使っている」、
     #     Unknown は「分からない」
     #   Updates: 更新済みかを決めるための値（下の Get-CWServerUpdates が返すもの）
@@ -121,7 +121,7 @@ function Read-CWServerFile {
     # 変わることがあるので、先にそろえます。
     $lines = (Read-CWText -Path $Path).Replace("`r", '').TrimEnd("`n").Split("`n")
     # 最後の行が、終わりの印かを確かめます。サーバーの命令は、すべてを書き終えてから、この行を書きます。
-    # 無ければ、途中で止まったか、途中で切れたファイルです。
+    # 無ければ、途中で止まったか、途中で切れたファイルか、前の形の一覧です。
     $end = $script:CWListEnd.Match($lines[$lines.Length - 1])
     if (-not $end.Success) { $list.Reason = '最後の行が、終わりの印（# end）の形ではない。途中で終わったか、持ち出す途中で切れているか、前の形の一覧。docs\server-list.md の手順で取り直す'; return $list }
     # 始めの印と、行の数を確かめます。行の数が終わりの印の lines= と違えば、途中の行が抜けています。
@@ -146,7 +146,7 @@ function Read-CWServerFile {
     # 1つ目の部分（入っているパッケージ）を、1行ずつ読みます。
     for ($i = 1; $i -lt $software; $i++) {
         # 1行を8つの欄に分けます。順番は、名前、エポック、版とリリース、CPU の種類、元のパッケージ、
-        # モジュールの名札、入れた時刻、説明です。欄の数が違う行が1つでもあれば、
+        # モジュールの名札、入れた時刻、説明です。欄が足りない行か、名前が空の行が1つでもあれば、
         # ファイルが崩れているので、使いません。
         $fields = $lines[$i].Split([char[]]"`t", $script:CWListFields)
         if ($fields.Length -ne $script:CWListFields -or -not $fields[0]) { $list.Reason = [string]($i + 1) + '行目の欄が ' + $script:CWListFields + ' つではない。タブで分けた、rpm の結果のままのファイルが要る'; return $list }
@@ -185,7 +185,8 @@ function Read-CWServerFile {
     $rows = [string[]]::new($lines.Length - $parts - 2)
     [Array]::Copy($lines, $parts + 1, $rows, 0, $rows.Length)
     $list.Kernel = Get-CWServerKernel -Lines $rows -Release $end.Groups[3].Value
-    # OS の版を示すパッケージが1つも無ければ、どの製品の一覧かが分からないので、使えません。
+    # RHEL 8 か Amazon Linux 2023 だと分かるパッケージが無ければ、どの製品の一覧かが決まらないので、使えません。
+    # ほかの版の OS（RHEL 9 など）の一覧も、これに当たります。
     if ($null -eq $list.System) { $list.Reason = 'OS が決まらない。RHEL 8 の redhat-release も、Amazon Linux 2023 の system-release も入っていない' }
     return $list
 }
@@ -201,8 +202,9 @@ function Get-CWServerUpdates {
     #   Kernel: 動いている kernel の版。例: 4.18.0-553.6.1.el8_10.x86_64
     # 返す値: 公開元が書く名前（元のパッケージか、モジュール）ごとに、「版 エポック 状態」の文を入れた表。
     # 名前は、比べやすいように書き方をそろえてある。例: openssl の所に「1.1.1k-14.el8_6 1 Booted」
-    #   - 版: 元のパッケージの版。違う版が入っていれば、いちばん古いもの。一部だけを更新したサーバーを
-    #     「更新済み」と間違えないため。モジュールでは、名札の3つ目の数の、いちばん古いもの
+    #   - 版: 元のパッケージの版。違う版が入っていれば、いちばん古いもの。
+    #     一部だけを更新したサーバーを「更新済み」と間違えないため。モジュールでは、
+    #     名札の3つ目の数の、いちばん古いもの（初めに「0-」を付ける）
     #   - エポック: rpm が版より先に比べる数。いくつもあれば、「,」でつなぐ
     #   - 状態: 次のどれか。動いている kernel では、その代わりに、動いている版が入る
     #       Booted: サーバーが起動した後には、入れても更新してもいない。今の版で動いている
@@ -275,7 +277,8 @@ function Get-CWUpdateState {
     # 公開元が書いた修正版1つについて、すべてのサーバーで「更新済み」かを決めます（設計書 7.4）。
     #
     # 「更新済み」は、修正版以上の版が入っていて、再起動も済んでいることです。更新済みの分は、知らせません。
-    # 1台でも古いか、確かめられなければ、知らせます。
+    # 1台でも古いか、確かめられなければ、知らせます。更新が入っていても、再起動がまだのサーバーがあれば、
+    # 「再起動が要る」と知らせます。
     #
     # 受け取る値
     #   Table: 更新済みの判定に使う表（下の New-CWUpdateTable が作るもの）。Packages は、
@@ -378,7 +381,7 @@ function Get-CWOutsideKinds([string]$Item) {
     # 1. 「:flatpak」がある: Flatpak。例: gimp:flatpak/OpenEXR
     # 2. 「/」が無く、「-container」で終わらない: RPM の名前なので、空の一覧。例: openssl
     # 3. 「flatpak」がある: 両方。Flatpak を配るための、コンテナーのイメージのため。例: rhel8/firefox-flatpak
-    # 4. そのほか: コンテナー
+    # 4. そのほか（「/」があるか、「-container」で終わる）: コンテナー。例: rhel8/httpd-24
     if ($Item.Contains(':flatpak')) { return , [string[]]@('Flatpak') }
     if (-not $Item.Contains('/') -and -not $Item.EndsWith('-container', [StringComparison]::Ordinal)) { return , [string[]]@() }
     if ($Item.Contains('flatpak')) { return , [string[]]@('Container', 'Flatpak') }
@@ -432,7 +435,7 @@ function Get-CWInstalledKind {
     #   Item: 公開元が書く名前
     # 返す値（表）
     #   Kind: Installed（入っている）、Unsure（決められない）、Absent（入っていない）のどれか
-    #   Reason: そう決めた理由の文。New-InstalledList.ps1 が作る表に出る
+    #   Reason: そう決めた理由の文。New-InstalledList.ps1 が作る表に出る。「入っている」なら空
     #   Unused: コンテナーか Flatpak をどのサーバーでも使っていないので「入っていない」としたなら、「はい」。
     #     定期報告に、その件数を書くため
     param([Parameter(Mandatory = $true)]$Index, [Parameter(Mandatory = $true)][string]$Item)
@@ -626,7 +629,7 @@ function Get-CWEndingStreams {
 
 function Get-CWOldestServer {
     # サーバーの一覧のうち、取った時刻がいちばん古いサーバーを返します。いつの時点の一覧で絞っているかを、
-    # 定期報告と進行ログに書くためです。
+    # 定期報告、監視の開始の知らせ、進行ログに書くためです。
     # 返す値: サーバーの名前（Server）と、一覧を取った時刻（Taken）
     param([Parameter(Mandatory = $true)]$List)
     $oldest = $null

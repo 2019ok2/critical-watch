@@ -14,11 +14,14 @@
 #    例: drivers/media/usb/uvc/uvc_driver.c
 # 3. 対応の表（src\KernelParts.txt）で、そのファイルがどの部品に入るかを調べます。上の例なら、
 #    USB カメラの部品 uvcvideo です。
-# 4. 直したファイルのすべてが、どのサーバーでも動くことの無い部品のものなら、「動くことが無い」とします。
+# 4. 直したファイルが、どれも、どのサーバーでも動くことの無い部品のものなら、「動くことが無い」とします。
 #    そうした部品は、機器をつなぐか、管理者が設定するまで動きません。
+#    サーバーで動かないファイル（開発用の道具、例、説明など）は、数えません。x86 でない CPU 用のファイルは、
+#    動くことの無いものとします。
 #
 # 分からないときは、いつも知らせる側にします。見逃しを防ぐためです。たとえば、次のときは知らせます。
 # - 直したファイルの名前が書かれていないか、対応の表に無い。
+# - 直したファイルの中に、コードが1つも無い。例: 開発用の道具だけの変更
 # - kernel の本体（いつも動いている部分）に入ることのあるファイルを直している。
 # - kernel の部品を調べられなかったサーバーが、1台でもある。その製品では、部品で絞ることをしません。
 # 悪用が確認されたもの（CISA KEV）も、どの部品のものでも知らせます。それを決めるのは src\Judge.ps1 です。
@@ -45,14 +48,14 @@ $script:CWKernelSeries = [ordered]@{
     '3' = '^6\.12\.[0-9]+-[0-9.]+\.amzn2023\.x86_64$'
     '4' = '^6\.18\.[0-9]+-[0-9.]+\.amzn2023\.x86_64$'
 }
-# 判定が部品で絞るパッケージの、公開元が書く名前です。kernel（kernel6.12 なども）と、kernel を動いたまま直す
-# パッケージ（kernel-livepatch-… と kpatch-patch）に当たります。同じ脆弱性に、ほかのパッケージも書いてあれば、
-# そちらは部品で絞りません。
+# 判定が部品で絞るパッケージの、公開元が書く名前です。kernel（kernel-rt と kernel6.12 なども）と、
+# kernel を動いたまま直すパッケージ（kernel-livepatch-… と kpatch-patch）に当たります。同じ脆弱性に、
+# ほかのパッケージも書いてあれば、そちらは部品で絞りません。
 $script:CWKernelItem = [regex]::new('^(kernel([0-9.]+|-rt)?|kernel-livepatch-[0-9].*|kpatch-patch(-.*)?)$')
 # 一般の利用者（root でない人）が使おうとするだけで、kernel が自分で読み込む部品を見分けるための、名前の形です。
 # kernel は、部品が要るときに、決まった形の名前で頼みます。たとえば、XFS というファイルシステムを使うときは
-# 「fs-xfs」、暗号を使うときは「crypto-」で始まる名前です。頼むときの名前がこの形の部品は、「動くことがある」
-# とします。「-」は「_」にそろえてから比べます。
+# 「fs-xfs」、暗号を使うときは「crypto-」で始まる名前です。頼むときの名前か、部品の名前そのものが、
+# この形に当たる部品は、「動くことがある」とします。「-」は「_」にそろえてから比べます。
 # 形は、kernel のソース（もとのプログラム）の、部品を頼む命令（request_module）から集めました（実験 BO）。
 # ここに無い形は、機器をつないだときか、管理者だけができる操作で使うものです。
 $script:CWKernelAsked = [regex]::new('^(net_pf_|bt_proto_|can_proto_|fs_|binfmt_|crypto_|algif_|rtnl_link_|rtnl_lwt_|net_sch_|net_cls_|net_act_|sch_|cls_|act_|ematch_kind_|em_|ts_|xt_|ipt_|ip6t_|arpt_|ebt_|iptable_|ip6table_|arptable_|ebtable_|nft_|nf_flowtable_|nf_nat|nf_log|nf_conntrack|ip_conntrack|ip_nat|nfct_helper_|nfnetlink_subsys_|ip_set_|ip_vs_|br_netfilter$|bridge$|8021q$|dlci$|br2684$|clip$|lec$|mpoa$|pppoatm$|atm_device_|net_l2tp_type_|vport_type_|xfrm_|nhc_|rds_|rdma_client_|rdma_netlink_subsys_|rpc|nfsv|nfs_layouttype4_|nls_|quota_v|ppp_compress_|tty_ldisc_|tcp_|team_mode_|snd_seq_client_|snd_timer_|cryptomgr$|bpfilter$|bpf_preload$|lustre$|lnet$|ksocklnd$|kefalnd$|ptlrpc|obdclass$|osc$|mdc$|lov$|lmv$|mgc$|fid$|fld$|devname:)')
@@ -70,8 +73,9 @@ function Read-CWKernelTable {
     # 例:  1234 USB_VIDEO_CLASS:uvcvideo uvc_ctrl uvc_debugfs uvc_driver …
     # この例の「1234」は、当てはまる系列の番号を、1字ずつ並べたものです。「USB_VIDEO_CLASS」
     # は kernel の設定の名前、「uvcvideo」は部品の名前です。その後は、ファイルの名前です（拡張子は付けない）。
-    # 対応が2つ以上あれば、「|」で並べてあります。「-」は、いつも kernel の本体に入るか、
-    # どの部品か決められないファイルです。ファイルの名前が「*」なら、そのフォルダーのすべてのファイルです。
+    # 対応が2つ以上あれば、「|」で並べてあります。「-」は、kernel の本体に入ることのあるファイルの印です。
+    # いつも本体に入るものと、組み立てる条件が分からないものに付いています。ファイルの名前が「*」なら、
+    # そのフォルダーのすべてのファイルです。
     #
     # 返す値（表）
     #   Folders: フォルダーの名前ごとの、その下の行（下の Get-CWKernelFolder が、使うときに細かく分ける）
@@ -224,7 +228,7 @@ function Get-CWServerKernel {
     # 動いている部品のファイルを、サーバーに無い部品のものと間違えます。
     # そこで、動くことがある kernel の部品に、表に無いものが1つでもあれば、このサーバーに無い部品は、
     # どれも「動くことがある」とします。「動くことが無い」とするのは、サーバーにあって、
-    # 動いていない部品だけになります。
+    # この関数の初めに書いた3つに当たらない部品だけになります。
     $known = $table.Parts[$found.Series]
     $found.Strange = [string[]]@(foreach ($name in $found.Parts) { if ($places[$name] -ceq 'kernel' -and -not $known.Contains($name)) { $name } })
     if ($found.Strange.Length -gt 0) { foreach ($name in $known) { if (-not $places.ContainsKey($name)) { [void]$found.Parts.Add($name) } } }
@@ -243,7 +247,8 @@ function Join-CWServerKernels {
     #   Series: 系列の番号ごとの、設定の名前（Options）と、動くことがある部品の名前（Parts）。どちらも、
     #     名前を空白で区切った1つの文
     #   Unknown: 調べられなかったサーバーと、その理由
-    #   Strange: 対応の表に無い部品が動くサーバーと、その部品の名前。表を作り直すことを、人に知らせるため
+    #   Strange: 動くことがある部品に、対応の表に無いものがあるサーバーと、その部品の名前。
+    #     表を作り直すことを、人に知らせるため
     param([Parameter(Mandatory = $true)][Collections.IDictionary]$Servers)
     $unknown = [Collections.Generic.List[string]]::new()
     $strange = [Collections.Generic.List[string]]::new()
@@ -253,8 +258,8 @@ function Join-CWServerKernels {
         $kernel = $Servers[$server]
         if ($kernel.Reason) { $unknown.Add($server + ': ' + $kernel.Reason); continue }
         if ($kernel.Strange.Length -gt 0) { $strange.Add($server + ' の ' + ($kernel.Strange -join '、')) }
-        # その系列で初めてのサーバーなら、入れ物を作ります。そこに、このサーバーの名前を加えます。
-        # 同じ名前は、1つになります。
+        # その系列で初めてのサーバーなら、入れ物を作ります。そこに、このサーバーの、設定の名前と、
+        # 動くことがある部品の名前を加えます。同じ名前は、1つになります。
         if (-not $sets.ContainsKey($kernel.Series)) { $sets[$kernel.Series] = @{ Options = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal); Parts = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal) } }
         $sets[$kernel.Series].Options.UnionWith($kernel.Options)
         $sets[$kernel.Series].Parts.UnionWith($kernel.Parts)

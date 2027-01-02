@@ -106,15 +106,15 @@ function ConvertFrom-CWAlasVex {
     # 調査中のパッケージも、行にします。修正版は、まだ無いものとします。
     foreach ($name in $names['under_investigation']) { $rows.Add([ordered]@{ Name = 'Amazon Linux 2023 ' + $name; Item = $name; Scope = $null; Status = 'UnderInvestigation'; Fix = 'Pending' }) }
     $observation.Rows = $rows.ToArray()
-    # 行が1つでもあれば、公開日、リンク、説明を読みます。行の無い文書では読みません。Amazon Linux 2023 に
-    # 影響する所が無く、知らせに使わないためです。
+    # 行が1つでもあれば、公開日、リンク、説明、スコアを読みます。行の無い文書では読みません。その文書は、
+    # 調査の部品が、記録に加えないか、前の観測の説明とスコアを使うためです。
     if ($rows.Count -gt 0) {
         $observation.Published = Get-CWJsonValue $tracking 'initial_release_date' 'Text' $Cve
         $observation.Url = $script:CWAlasCveUrl + $Cve + '.html'
         foreach ($note in (Get-CWItems (Get-CWJsonValue $item 'notes' 'List' $Cve -Optional))) { if ([string]$note['category'] -ceq 'description') { $observation.Description = [string]$note['text'] } }
         # スコアを読みます。文書の中の製品に共通の、1つのスコアが付いています。付いていなければ「記載なし」
-        # とし、値なし（$null）のままにします。知っているのは CVSS 3.x の形（cvss_v3）だけです。
-        # ほかの形のスコアがあれば、読み落とさないように止めます。
+        # とし、値なし（$null）のままにします。読むのは CVSS 3.x の形（cvss_v3）です。
+        # この形の無いスコアがあれば、読み落とさないように止めます。
         $observation.Scores = $null
         $scores = [Collections.Generic.List[object]]::new()
         foreach ($entry in (Get-CWItems (Get-CWJsonValue $item 'scores' 'List' $Cve -Optional))) {

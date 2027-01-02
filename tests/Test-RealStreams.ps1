@@ -151,8 +151,9 @@ Write-Output ('一覧に入っている、期限のある部品: ' + ($shown -jo
 # 日付と時刻は、日本の時刻で数えます。どこの PC で動かしても、同じ日付になるようにするためです。
 $tokyo = [TimeZoneInfo]::FindSystemTimeZoneById('Tokyo Standard Time')
 # 収集に使うフォルダーと設定を、新しく用意します。NVD のスコアは、前に tests\Test-RealNvdScore.ps1 が取った
-# 記録を写します。約260 MB を取り直さないためです。サーバーの一覧は、web01 というサーバーの分として置きます。
-# 設定には、RHEL 8 だけを書き、Servers に web01 を書きます。
+# 記録を写します。始めるたびに、約260 MB を取り直さないためです。ただし、(4) で時計を90日以上先に進めると、
+# 収集がスコアをすべて取り直すので、そのときに1回受け取ります。サーバーの一覧は、web01 というサーバーの分として
+# 置きます。設定には、RHEL 8 だけを書き、Servers に web01 を書きます。
 $root = New-CWTestFolder 'real-streams'
 $data = Join-Path $root 'records'
 Copy-TestNvd $data
@@ -186,7 +187,8 @@ $fetch = {
 function Invoke-TestDay([DateTime]$Day) {
     # Day の日の 10:00（日本の時刻）に動いたことにして収集し、その判定の記録を返します。
     # 今の時刻との差（$script:offset）を先に計算しておきます。収集には、今の時刻にその差を足した時計を渡します。
-    # くり返しの間に時間をかけないように、待つ処理は、何もしないものに替えます。
+    # NVD の API への要求の間を空ける待ち時間は、無くします。その要求には、取っておいた応答を返すので、
+    # 待たなくてよいためです。
     $script:offset = [DateTimeOffset]::new([DateTime]::SpecifyKind($Day.Date.AddHours(10), [DateTimeKind]::Unspecified), [TimeSpan]::FromHours(9)) - [DateTimeOffset]::UtcNow
     $made = Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -ListDirectory $lists -Fetch $fetch -Clock { [DateTimeOffset]::UtcNow + $script:offset } -Zone $tokyo -Wait { param($Seconds) }
     return (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $made.JudgementId + '.json'))).Value
@@ -238,7 +240,7 @@ $first = Invoke-TestDay $day
 Assert-CWTrue ($null -ne $first['Start'] -and [int]$first['Start']['Count'] -gt 0) '最初の収集は、脆弱性の判定をする'
 # 次の日の収集が、最初の定期報告を作ります。そこに、テストが数えた部品が、過不足なく載ることを確かめます。
 # 数えた部品が1つも無ければ、確かめたことにならないので、失敗にします。そのまた次の日の報告には、
-# 同じ部品が載らないことも確かめます。
+# 部品が1つも載らないことも確かめます。
 $day = $day.AddDays(1)
 $wanted = [string[]](Get-TestStreams $day)
 Assert-CWTrue ($wanted.Length -gt 0) 'サポートの終わった部品が、一覧に入っている'

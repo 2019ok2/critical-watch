@@ -123,8 +123,8 @@ function New-InstalledTable {
     #
     # パッケージの名前と、公開元が脆弱性の情報に書く名前は、違うことがあります。たとえば openssl-libs の
     # 脆弱性は、元のパッケージの名前の openssl で書かれます。そこで、パッケージごとに、
-    # 公開元が使うことのある名前をすべて用意してあります。そのどれかが同じなら、「入っている」
-    # とします（設計書 7.4 の「名前の合わせ方」）。
+    # 比べる名前を3つまで用意してあります。パッケージの名前、元のパッケージの名前、モジュールの名前とストリーム
+    # （httpd:2.4 など）です。そのどれかが同じなら、「入っている」とします（設計書 7.4 の「名前の合わせ方」）。
     #
     # 受け取る値
     #   Lists: サーバーごとの一覧（src\InstalledList.ps1 の Read-CWServerFile が返したもの）
@@ -156,21 +156,22 @@ function New-InstalledTable {
             # 加えるだけにします。
             $id = $package.Name + ' ' + $package.Version
             if ($packages.ContainsKey($id)) { if (-not $packages[$id].Servers.Contains($list.Server)) { $packages[$id].Servers.Add($list.Server) }; continue }
-            # 公開元が使うことのある名前を1つずつ、上で作った表から探します。
+            # 比べるために用意してある名前（上の説明の、3つまでの名前）を1つずつ、上で作った表から探します。
             $vendorNames = [Collections.Generic.List[string]]::new()
             foreach ($name in $package.Names) {
                 $words = ConvertTo-CWNameWords $name
                 if ($byWords.ContainsKey($words)) { foreach ($item in $byWords[$words]) { if (-not $vendorNames.Contains($item)) { $vendorNames.Add($item); [void]$matched.Add($item) } } }
                 Add-CWInstalledName -Index $index -Name $name -Package $package.Name
             }
-            # 初めて出てきたパッケージを、入っているサーバーと、見つかった公開元の名前を付けて覚えます。
+            # 初めて出てきた名前と版の組に、入っているサーバーと、見つかった公開元の名前を付けて覚えます。
             $servers = [Collections.Generic.List[string]]::new()
             $servers.Add($list.Server)
             $packages[$id] = [ordered]@{ Package = $package; Servers = $servers; VendorNames = $vendorNames }
         }
     }
-    # 入っているパッケージ1つを、表の1行にします。CVE の数は、見つかった公開元の名前の分を合わせて数えます。
-    # 同じ CVE は、1件と数えます。
+    # 入っているパッケージの、1つの版を、表の1行にします。カーネルのように、
+    # 版が2つ以上入っていれば、行も2つ以上になります。CVE の数は、見つかった公開元の名前の分を
+    # 合わせて数えます。同じ CVE は、1件と数えます。
     $installed = foreach ($entry in $packages.Values) {
         $cves = [Collections.Generic.HashSet[string]]::new()
         $problems = [Collections.Generic.HashSet[string]]::new()

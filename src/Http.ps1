@@ -11,7 +11,8 @@
 # - 前に受け取った中身の更新時刻か、中身を見分ける印を付けて、頼むことがあります。取得元が「変わっていない」
 #   （304）と答えたら、失敗ではなく、その答えをそのまま返します。同じ中身を、受け取り直さずに済みます。
 # - そのほかのコードの応答と、応答が無いことは、理由を問わず失敗です。少し待ってから試し直します。
-#   すべて失敗したら、エラーとして止めます。止まるのは、その取得元の調査だけです。ほかの取得元の調査は続きます。
+#   すべて失敗したら、エラーとして止めます。影響を受けるのは、その取得元の調査だけです。
+#   ほかの取得元の調査は続きます。
 #
 # 中身の返し方は、3通りあります。
 # - ふつうは、文字に直して返します（文字コードは UTF-8）。gzip という形で縮めてあれば、先に元に戻します。
@@ -55,7 +56,7 @@ function Get-CWHttpClient {
     # どのプロキシを通るかは、Windows の設定に従います。プロキシの確認に応じる設定は、上で済ませてあります。
     if ($null -eq $script:CWHttpClient) {
         # 縮めてある中身を自動で元に戻す働きは、使いません。使うと、Red Hat のファイルも元に戻されて、
-        # 縮めたまま受け取れないためです。元に戻すのは、下の Expand-CWHttpGzip が行います。
+        # 縮めたまま受け取れないためです。ふつうの中身を元に戻すのは、下の Expand-CWHttpGzip です。
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.AutomaticDecompression = [Net.DecompressionMethods]::None
         # 待つ時間の上限も、ここでは付けません。上限は、頼むたびに決めます。
@@ -127,15 +128,16 @@ function Invoke-CWHttpGet {
     #
     # どの回にも応答があったうえでの失敗（404 など）なら、そのエラーに目印（CWAnswered）を付けます。
     # 「その文書だけが受け取れない」のか、「通信の全体が止まっている」のかを、呼んだ側が見分けるためです。
-    # Oracle と Amazon Linux の VEX の調査は、目印があれば、決めた上限までは次の文書へ進みます。
-    # 目印が無ければ、そこでやめます。
+    # Oracle と Amazon Linux の VEX の調査は、目印があれば、決めた上限までは次の文書へ進みます。目印が無ければ、
+    # そこでやめます。全体の時間（LimitSeconds）を使い切ったときのエラーには、目印を付けません。
     #
     # 受け取る値
     #   Url: 受け取りに行く場所
-    #   TimeoutSeconds: 1回に待つ秒数の上限。頼んでから、中身を受け取り終えるまでを数える
+    #   TimeoutSeconds: 1回に待つ秒数の上限。頼んでから、中身を受け取り終えるまでを数える。指定が無ければ60秒
     #   WaitSeconds: 試し直す前に待つ秒数の一覧。秒数が2つなら、初めの1回と合わせて3回まで試す
     #   LimitSeconds: 待ち時間と試し直しを含めて、全体で使える秒数。0 より小さければ、上限を付けない
-    #   KeepGzip: 付けると、gzip で縮めたままのデータを返す。縮めていない応答は失敗とし、中身を受け取らない
+    #   KeepGzip: 付けると、gzip で縮めたままのデータを返す。gzip で縮めていない応答は失敗とし、
+    #     中身を受け取らない
     #   Packed: 付けると、受け取ったままのデータを返す。「縮めてある」と書かれた応答は失敗とする
     #   IfModifiedSince、IfNoneMatch: 前に受け取った中身の更新時刻と、印。付けると「変わっていれば、ください」
     #     という頼み方になる
@@ -173,7 +175,8 @@ function Invoke-CWHttpGet {
             if ($LimitSeconds -ge 0 -and ($clock.Elapsed.TotalSeconds + $wait) -ge $LimitSeconds) { $outOfTime = $true; break }
             if ($wait -gt 0) { Start-Sleep -Seconds $wait }
         }
-        # この回に待つ時間を決めます。全体の残り時間のほうが短ければ、それに合わせます。
+        # この回に待つ時間を決めます。全体の残り時間のほうが短ければ、それに合わせます。残り時間が無ければ、
+        # ここで終わります。
         $timeout = [double]$TimeoutSeconds
         if ($LimitSeconds -ge 0) {
             $left = $LimitSeconds - $clock.Elapsed.TotalSeconds
@@ -213,7 +216,7 @@ function Invoke-CWHttpGet {
             elseif ($Packed -and $packing -ne '') { $failure = '圧縮の印のある応答（' + $packing + '）' }
             elseif ($packing -ne '' -and $packing -ne 'gzip') { $failure = '知らない圧縮（' + $packing + '）' }
             else {
-                # 成功です。次の調査で付ける更新時刻と印を、控えておきます。
+                # 受け取ってよい応答です。次の調査で付ける更新時刻と印を、控えておきます。
                 $result = [ordered]@{
                     Status       = $status
                     LastModified = (Get-CWHttpHeader $response.Content.Headers 'Last-Modified')
@@ -241,8 +244,9 @@ function Invoke-CWHttpGet {
             }
         }
         catch {
-            # 通信のエラーが起きた回です。理由を問わず、試し直します。待つ時間を過ぎたときも、ここに来ます。
-            # そのときのエラーの形は .NET の版で違うので、取り消しの仕掛けが働いたかどうかで見分けます。
+            # 通信のエラーが起きた回です。理由を問わず、試し直します。待つ時間を過ぎて、
+            # 上の仕掛けが頼みを取り消したときも、ここに来ます。そのときのエラーの形は .NET の版で違うので、
+            # 仕掛けが働いたかどうかで見分けます。
             if ($cancel.IsCancellationRequested) { $late = $true }
             else { $silent = $true; $failure = '応答なし（' + $_.Exception.GetBaseException().Message + '）' }
         }
@@ -286,7 +290,7 @@ function Invoke-CWHttpGetMany {
     #
     # 受け取る値
     #   Urls: 文書の場所の一覧
-    #   TimeoutSeconds: 1つの文書を待つ秒数の上限
+    #   TimeoutSeconds: 1つの文書を1回に待つ秒数の上限。指定が無ければ60秒
     # 返す値（表）
     #   Items: 終えた文書の一覧。1つは、次の3つを持つ。ここに無い文書は、まだ受け取っていない
     #     Url: 文書の場所
@@ -337,9 +341,9 @@ function Invoke-CWHttpGetMany {
             if ($null -ne $text) { $items.Add([ordered]@{ Url = $entry.Url; Text = $text; Refused = $null }) } else { $again.Add($entry.Url) }
             continue
         }
-        # 途中のものがすべて終わりました。受け取れなかった文書を、1つずつ試し直します。応答の無い失敗なら、
-        # 取得元か通信が止まっているので、続きをやめて、そこまでの結果を返します。失敗の応答なら、
-        # その結果を書いて、次の文書へ進みます。
+        # 途中のものがすべて終わりました。受け取れなかった文書を、1つずつ試し直します。
+        # 応答の無い回が1回でもあれば、取得元か通信が止まっているとみなし、続きをやめて、
+        # そこまでの結果を返します。3回とも失敗の応答なら、その結果を書いて、次の文書へ進みます。
         foreach ($url in $again) {
             try { $items.Add([ordered]@{ Url = $url; Text = (Invoke-CWHttpGet -Url $url -TimeoutSeconds $TimeoutSeconds)['Text']; Refused = $null }) }
             catch {

@@ -3,7 +3,7 @@
 # 送り先は Webhook です。決まった URL に文を送ると、Teams のチャネルに投稿される仕組みです。
 # 収集の進行役（src\Collect.ps1）が、判定の記録を保存した後に、この部品を使って、まだ送っていない知らせを
 # 送ります（設計書 8章の手順7）。
-# 送るのは、判定の記録に保存したメッセージだけです。先に保存してあるので、送れなくても、途中で止まっても、
+# 収集が送るのは、判定の記録に保存したメッセージだけです。先に保存してあるので、送れなくても、途中で止まっても、
 # 次の収集が同じものを送れます。
 #
 # 送り方の決まりは、次のとおりです（設計書 5.7）。
@@ -13,7 +13,7 @@
 #   受理記録のあるメッセージは、もう送りません。
 # - 3回とも受け取られなければ、その回は、そこで送るのをやめます。後のメッセージも送りません。次の収集が、
 #   古いものから送ります。
-# - そのため、まだ送っていないのは、いちばん新しい受理記録のメッセージより後の、すべてです。
+# - そのため、まだ送っていないのは、読める受理記録のうち、いちばん新しいもののメッセージより後の、すべてです。
 #
 # 受け取られたかどうかが分からないときは、もう一度送ります。分からなくなるのは、次のようなときです。
 # - Webhook は受け取ったのに、応答だけが、途中で失われた
@@ -48,8 +48,8 @@ $script:CWTeamsWaitSeconds = @(5, 10)
 # 1回送るごとに、応答を待つ秒数の上限です（設計書 5.7）。
 $script:CWTeamsTimeoutSeconds = 30
 # 続けて送るときに、間に空ける秒数です。Teams の Workflows（Webhook が受け取った文を、チャネルに投稿する仕組み）
-# は、300秒に25回まで、つまり12秒に1回までしか投稿できません。それより速く送ると、受け取られた後で投稿が
-# 断られます。断られたことは、こちらには知らされません。そこで、断られない間隔を空けています。
+# が投稿できるのは、300秒に25回までです。ならすと、12秒に1回です。これを超えると、受け取られた後で、
+# 投稿が断られます。断られたことは、こちらには知らされません。そこで、断られない間隔を空けています。
 # 縮めてはいけません（設計書 5.7）。
 $script:CWTeamsGapSeconds = 13
 # 送れなかった理由の文を、記録に書くときの、長さの上限（文字の数）です。知らせに載せるエラーの文と、
@@ -91,8 +91,8 @@ function Hide-CWTeamsUrl {
     $parts = [Collections.Generic.List[string]]::new()
     foreach ($part in @($Uri.OriginalString, $Uri.AbsoluteUri, $Uri.PathAndQuery, $Uri.Query, $Uri.AbsolutePath, $Uri.Host)) { $parts.Add($part) }
     foreach ($part in $Uri.PathAndQuery.Split([char[]]'/?&=')) { if ($part.Length -ge $script:CWTeamsSecretLength) { $parts.Add($part); $parts.Add([Uri]::UnescapeDataString($part)) } }
-    # 集めたものを、1つずつ文の中から探して消します。1文字のもの（「/」だけなど）は、URL と関係のない所まで
-    # 消してしまうので、使いません。
+    # 集めたものを、1つずつ文の中から探して消します。空のものと、1文字のもの（「/」だけなど）は、
+    # URL と関係のない所まで消してしまうので、使いません。
     foreach ($part in $parts) {
         if ($part.Length -gt 1) { $Text = [regex]::Replace($Text, [regex]::Escape($part), '［Webhook の URL］', 'IgnoreCase') }
     }
@@ -248,7 +248,7 @@ function Send-CWUnsentMessages {
     #   Receipt: いちばん新しい受理記録。無ければ値なし（$null）
     # 返す値（表）。収集の記録に書かれる（設計書 7.2 の Teams）
     #   Sent: 送った数
-    #   Unsent: まだ残っている数
+    #   Unsent: まだ残っている数。判定の記録を開けずに、途中で読むのをやめたときは、読めた所までの数
     #   Failure: 送れなかった理由。無ければ値なし（$null）
     param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)]$Secret, [AllowNull()]$Receipt)
     # まだ送っていないメッセージを集めます。sent は送った数、failure は送れなかった理由を入れる場所です。

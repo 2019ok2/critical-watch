@@ -5,7 +5,8 @@
 # 設定ファイルは、人が手で書きます。書き間違いに誰も気づかないと、監視しているつもりの製品が監視されず、
 # 脆弱性を見逃します。そのため、この部品は、全体が正しいときだけ設定を使います。1か所でも間違いがあれば、
 # 場所と理由を返します。
-# このテストは、設計書 7.3 の「書き間違いの扱い」の表を、1行ずつ確かめます。
+# このテストは、設計書 7.3 の「書き間違いの扱い」の表のうち、設定ファイルを読むときに分かるものを、
+# 1行ずつ確かめます。
 #
 # 確かめ方: 正しい設定の例（下の $sample）を、1か所ずつ書き換えて読ませます。
 # - 正しい書き方に変えたもの: 通ることと、書いたとおりに読めることを見ます。
@@ -105,8 +106,9 @@ Assert-CWTrue ($settings.ScoreChange.MinimumDifference -is [decimal] -and $setti
 Assert-CWEqual 'NVD,NVDScore,CISAKEV,AmazonLinux2023,AmazonLinuxVEX,OracleMySQL,RdsMySQL,RedHat' ((Get-CWUsedSources $settings) -join ',') '使う取得元は、監視製品が決める。調査を行う順に並ぶ。'
 
 # 2. 監視製品が違えば、調べる取得元も変わります。
-# 悪用が確認された脆弱性の一覧（CISAKEV）は、いつも使います。NVD の脆弱性（NVD）は、個別に入れた
-# ソフトがあるときだけ、NVD が付けたスコア（NVDScore）は、基本の製品があるときだけ使います。
+# 悪用が確認された脆弱性の一覧（CISAKEV）は、いつも使います。NVD の脆弱性（NVD）を使うのは、
+# 個別に入れたソフトがあるときだけです。NVD に載っているスコア（NVDScore）を使うのは、
+# 基本の製品があるときだけです。
 # 初めは、RHEL 8 だけを監視する設定です。次に、RHEL 8 にサーバーの名前（Servers）を書きます。このときは、
 # RHEL 8 の部品のサポートの期限（RedHatStreams）も調べます。
 $only = (Read-Text '{"Products":[{"Name":"RHEL 8"}],"Software":[],"ScoreChange":{"Notify":true,"Direction":"Up","MinimumDifference":10,"NotifyNewScorer":false}}').Settings
@@ -133,7 +135,8 @@ Assert-CWEqual 'Important|Critical|Important|Important|Critical' (@($levels.Sett
 $written = Get-CWSettingsText $settings
 Assert-CWTrue ((Get-CWSettingsText $levels.Settings) -cne $written) '範囲が違えば、違う設定（次の収集で判定し直す）。'
 Assert-CWEqual $written (Get-CWSettingsText (Read-Text $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "Amazon Linux 2023", "Level": "Important" }')).Settings) '省いたときと、重要までと書いたときは、同じ設定。'
-# その文は、判定の記録に残ります。後の収集が読み直しても、範囲がもとのままであることを見ます。
+# 判定の記録には、設定の中身を、この文と同じ形で残します。後の収集が読み直しても、
+# 範囲がもとのままであることを見ます。
 $again = ConvertTo-CWSettings (ConvertFrom-CWJson -Text (Get-CWSettingsText $levels.Settings))
 Assert-CWEqual 'Critical' $again.Products[1].Level '記録に残した設定からも、範囲を読み直せる。'
 # 範囲の書き間違いは、通りません。小文字の「critical」、書けない言葉、日本語、空の文、値なし（null）、数、
@@ -177,7 +180,7 @@ Assert-CWEqual 0 @($settings.Products[2].Connectors).Count '接続部品は省�
 $read = Read-Text $parts
 Assert-CWTrue $read.Ok ('接続部品を書ける: ' + $read.Reason)
 Assert-CWEqual 'Connector/J 8.0.33 9.7.1|Connector/NET 8.0.32.1' (@($read.Settings.Products[2].Connectors | ForEach-Object { $_.Name + ' ' + ($_.Versions -join ' ') }) -join '|') '接続部品の、決まった名前と、版の一覧。'
-# 判定の記録に残した文から読み直しても、同じ設定です。接続部品の版を変えたり、接続部品を加えたりすると、
+# 判定の記録に残す形から読み直しても、同じ設定です。接続部品の版を変えたり、接続部品を加えたりすると、
 # 違う設定になります。
 Assert-CWEqual (Get-CWSettingsText $read.Settings) (Get-CWSettingsText (ConvertTo-CWSettings (ConvertFrom-CWJson -Text (Get-CWSettingsText $read.Settings)))) '記録に残した設定からも、接続部品を読み直せる。'
 Assert-CWTrue ((Get-CWSettingsText $read.Settings) -cne (Get-CWSettingsText (Read-Text $parts.Replace('9.7.1', '9.7.2')).Settings)) '接続部品の版が違えば、違う設定（次の収集で判定し直す）。'
@@ -205,10 +208,12 @@ Assert-CWTrue $read.Ok ('個別に入れたソフトの版を書ける: ' + $rea
 Assert-CWEqual '9.0.113 10.1.50|1.1.1w|' (@($read.Settings.Software | ForEach-Object { $_.Versions -join ' ' }) -join '|') '版の一覧。同じ版は、1つとして扱う。書かなければ、空。'
 Assert-CWEqual (Get-CWSettingsText $read.Settings) (Get-CWSettingsText (ConvertTo-CWSettings (ConvertFrom-CWJson -Text (Get-CWSettingsText $read.Settings)))) '記録に残した設定からも、版を読み直せる。'
 Assert-CWTrue ((Get-CWSettingsText $read.Settings) -cne (Get-CWSettingsText (Read-Text $tomcat.Replace('1.1.1w', '3.5.4')).Settings)) '版が違えば、違う設定（次の収集で判定し直す）。'
-# 版の書き方は、ソフトによって違います。「9.9p1」や「8u471」など、12種類の書き方が通ることを見ます。
+# 版の書き方は、ソフトによって違います。「9.9p1」や「8u471」など、12個の版が通ることを見ます。
 foreach ($good in @('9.0.113', '10.1.0-M1', '3.0.0-rc2', '3.15.0a7', '4.1.130.Final', '9.9p1', '8u471', '1.8.0_471', '2.528.3', '7.1.2-13', '2.4.7-p3', '8')) { Assert-CWEqual $good (Read-Text $tomcat.Replace('1.1.1w', $good)).Settings.Software[1].Versions[0] ('版の形: ' + $good) }
-# 比べられない書き方は、通りません。「8-11」（範囲）、「最新」、「9.0.x」、「"」で囲んでいない 1.1 などです。
-# 「12.3.1+security-01」のように「+」が付いた版も、通りません。
+# 1つの版として読めない書き方は、通りません。「8-11」（範囲）、「最新」、「9.0.x」、「"」
+# で囲んでいない 1.1 などです。
+# 「12.3.1+security-01」も、通りません。数の後に付いた字（+security-01）の、新しさの順が分からないためです。
+# 数だけ（12.3.1）を書きます（設計書 7.3）。
 foreach ($bad in @('"12.3.1+security-01"', '"8-11"', '"最新"', '"9.0.x"', '1.1', '""', 'null', '[]', '["最新"]', '{}')) { Assert-Refused $tomcat.Replace('"1.1.1w"', $bad) @('Software[1].Version', '9.0.113') ('個別に入れたソフトの版の書き間違い: ' + $bad) }
 # Java の8は、「8u472」か「1.8.0_472」の形で書きます。公開元が「8u471」のように書くためです。「8.472.08.1」
 # 「8.0.472」「8」は、通りません。数のまま比べると、どれも「影響なし」になり、見逃すためです（設計書 7.3）。
@@ -220,7 +225,7 @@ foreach ($name in @('Java SE', 'OpenJDK', 'Amazon Corretto')) {
 
 # 4. 同じ設定は、書き方が違っても、同じ文になります。
 # 「rhel-8」と書いても、「RHEL 8」と書いても同じです。除く名前（Except）が違えば、違う文になります。
-# 判定の記録に残した文は、読み直して使えます。文には書いていない取得元も、読み直すときに付きます。
+# 判定の記録に残した中身は、読み直して使えます。取得元は書いてありませんが、読み直すときに付きます。
 $text = Get-CWSettingsText $settings
 Assert-CWEqual $text (Get-CWSettingsText (Read-Text $sample.Replace('"RHEL 8"', '"rhel-8"')).Settings) '書き方が違っても、同じ設定は同じ文になる。'
 Assert-CWTrue ($text -cne (Get-CWSettingsText (Read-Text $sample.Replace('"firefox", ', '')).Settings)) 'Except が違えば、違う文になる。'
@@ -254,8 +259,8 @@ Assert-Refused $sample.Substring(0, $sample.Length - 2) @('「{」が、「}」�
 Assert-Refused '[]' @('設定 が', '項目の集まりではありません') 'いちばん外が一覧'
 
 # 6. 項目の間違いは、通りません。理由の文には、項目の名前が出ます。
-# 初めは、知らない名前の項目です。「Products」を「Product」と書いたものを見過ごすと、その製品を監視しないまま、
-# 動き続けてしまいます。項目の名前は、大文字と小文字も区別します。
+# 初めは、知らない名前の項目です。見過ごすと、書き間違いに気づけません。たとえば「Except」を「Exept」
+# と書き間違えると、除いたつもりのものが届き続けます。項目の名前は、大文字と小文字も区別します。
 Assert-Refused $sample.Replace('"Products"', '"Product"') @('知らない項目があります: Product') '知らない項目 Product'
 Assert-Refused $sample.Replace('"Products"', '"products"') @('知らない項目があります: products') '小文字の products（名前は大文字と小文字を区別する）'
 Assert-Refused $sample.Replace('"Name": "nginx", "Except"', '"Name": "nginx", "Exept"') @('Software[0]', '知らない項目があります: Exept') '知らない項目 Exept'
@@ -282,7 +287,7 @@ Assert-Refused $sample.Replace('"NotifyNewScorer": true', '"NotifyNewScorer": tr
 
 # 7. 同じ名前が2回あるもの、監視製品が1つも無いもの、英数字の無い名前は、通りません。
 # 「rhel-8」と「RHEL 8」のように、書き方が違っても、そろえた名前が同じなら、同じ名前です。
-# 基本の製品と同じ名前を、Software に書くこともできません。
+# Products に書いた製品の名前を、Software にもう一度書いたときも、止まります。
 # 英数字の無い名前が通らないのは、名前を英数字だけで比べるので、どの製品にも当たらないためです。
 Assert-Refused $sample.Replace('{ "Name": "Amazon Linux 2023" }', '{ "Name": "rhel-8" }') @('Products[1].Name', '重なっています') '同じ基本の製品が2回'
 Assert-Refused $sample.Replace('{ "Name": "Zabbix" }', '{ "Name": "NGINX" }') @('Software[1].Name', '重なっています: NGINX') '同じソフトが2回'
@@ -295,8 +300,9 @@ $read = Read-Text $sample.Replace('["nginx-ui"]', '["nginx-ui", "NGINX UI", "njs
 Assert-CWTrue ($read.Ok -and ($read.Settings.Software[0].ExceptKeys -join '|') -ceq 'nginx ui|njs') ('Except に同じ名前を2回書いても、1つとして扱う: ' + $read.Reason)
 
 # 8. ファイルの初めに、BOM（UTF-8 の印）があっても、無くても、通ります。
-# 「\」は、JSON では、次の文字と合わせて1つの文字を表す記号です。「\u0020」は、空白として読みます。「C:\Zabbix」
-# のように、そのまま書いた「\」は、通りません。
+# 「\」は、JSON では、後ろの文字と合わせて1つの文字を表す記号です。「\u0020」は、
+# 空白として読みます。「C:\Zabbix」は、通りません。「\Z」という組み合わせが、JSON に無いためです。
+# 「\」そのものは、「\\」と書きます。
 $read = Read-Text ([string][char]0xFEFF + $sample)
 Assert-CWTrue $read.Ok ('BOM があっても通る: ' + $read.Reason)
 $read = Read-Text $sample.Replace('"Zabbix"', '"Zabbix\u0020Server"')

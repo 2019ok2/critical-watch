@@ -71,8 +71,8 @@ function Get-CWAlasUpdates {
     $place = $Mirror.Trim()
     if ($place -cnotmatch $script:CWAlasMirrorPattern) { throw ('Amazon のパッケージの置き場の場所が、決まった形ではありません: ' + $place) }
     $place = $place.TrimEnd('/') + '/repodata/'
-    # 目録を受け取り、更新情報の SHA-256 と、ファイルの名前を取り出します。目録には、
-    # たとえば次の順に書いてあります。
+    # 目録を受け取り、更新情報の SHA-256 と、ファイルの名前を取り出します。-Unconditional は、
+    # 前の更新時刻や印を付けずに頼む指定です。目録には、たとえば次の順に書いてあります。
     # 例: <data type="updateinfo">
     # 例: <checksum type="sha256">（64文字の英数字）</checksum>
     # 例: <location href="repodata/updateinfo.xml.gz"/>
@@ -126,7 +126,7 @@ function Invoke-CWAlasInvestigation {
         # 勧告の一覧が変わっていないときです。更新情報も変わらず、失敗も無ければ、「変わっていない」
         # と答えて終わります。
         # 更新情報だけが変わったときと、受け取れなかったときは、観測を作り直して記録します。そのために、
-        # 勧告の一覧を受け取り直します。-Unconditional は、前の値を付けずに、すべてを頼む指定です。
+        # 前の値を付けずに（-Unconditional）、勧告の一覧を受け取り直します。
         if ($response.Status -eq 304) {
             if ($null -eq $updates -and $null -eq $failure) { return @{ Same = $true } }
             $response = Get-CWSiteResponse -Context $Context -Plan $Plan -Url $script:CWAlasUrl -Unconditional
@@ -134,7 +134,7 @@ function Invoke-CWAlasInvestigation {
         # 勧告の一覧を読んで、観測にします。修正版の名前は、前の調査で分かったものから始めます。
         $read = ConvertFrom-CWAlasList -Text $response.Text
         $texts = Read-CWAlasEarlierFixes -Context $Context
-        # 更新情報を受け取っていれば、そこに載っている勧告の名前を、新しいものに置き換えます。
+        # 更新情報を受け取っていれば、そこに載っている勧告の、修正版の名前を、新しいものに置き換えます。
         # 新しい更新情報から版を決められない勧告は、前の名前も使いません。
         if ($null -ne $updates) {
             foreach ($id in $updates.Keys) {

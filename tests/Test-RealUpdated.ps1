@@ -31,7 +31,7 @@
 # - 一部だけ更新（rhelold-1、amazonold-1）: 古いコンテナーで、openssl だけを更新した後のもの
 # 「最新」と「古い」の一覧は、サーバーが起動した時刻を、一覧を取った時刻のすぐ後に書き換えて使います。
 # コンテナーは、たった今パッケージを入れたばかりです。そのままでは、起動より後に入れたことになり、
-# どれも「再起動が要る」になるためです。「一部だけ更新」の一覧は、(5) で「再起動が要る」
+# 入れたものがどれも「再起動が要る」になるためです。「一部だけ更新」の一覧は、(5) で「再起動が要る」
 # を確かめるので、書き換えません。
 #
 # 確かめることは、次の7つです。番号は、画面に出る文の番号と同じです。動かす順に並べています。
@@ -46,8 +46,9 @@
 # (5) 更新した後に再起動していないパッケージは、「再起動が要る」と書いて知らせます。
 #     更新が要るものとは、分けて書きます。
 # (6) 動いている kernel（OS の中心のプログラム）が古ければ「再起動が要る」とし、どれが動いているか
-#     分からなければ、更新済みとしません。コンテナーの中では kernel が動かないので、実際にある kernel の
-#     パッケージの行と、動いている版を、テストが一覧に書き加えます。本当の再起動は、していません。
+#     分からなければ、更新済みとしません。コンテナーの中では kernel が動かないので、
+#     実際にある版の kernel の行を、テストが一覧に加えます。動いている kernel の版も、テストが書き換えます。
+#     本当の再起動は、していません。
 #     Amazon Linux 2023 の kernel は、2025年7月に、エポック（版より先に比べる数）が 0 から 1 に変わりました。
 #     その前に出た勧告のものも、更新済みと分かります。
 # (7) 定期報告（1日に1回の、まとめの知らせ）に、更新済みなので知らせていないものの件数が出ます。
@@ -98,10 +99,11 @@ $fetch = {
     # 返す値: 応答
     param($Request)
     # たくさんの URL を並べた要求なら、まとめて受け取る部品に渡します。Amazon Linux の VEX の文書が、
-    # これに当たります。
+    # これに当たります。この分だけは控えないので、要るたびに受け取ります。
     if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
-    # NVD への要求なら、「変わったものは0件」という本物の応答を返します（tests\RealCount.ps1 の
-    # Get-TestNvdResponse）。スコアは、前に取った記録を写して使うためです。
+    # NVD の API（変わったものを聞く窓口）への要求なら、「変わったものは0件」という本物の応答を
+    # 返します。スコアは、前に取った記録を写して使うためです。使う道具は、tests\RealCount.ps1 の
+    # Get-TestNvdResponse です。
     $quiet = Get-TestNvdResponse ([string]$Request['Url'])
     if ($null -ne $quiet) { return $quiet }
     $url = [string]$Request['Url']
@@ -122,7 +124,8 @@ function Invoke-TestCollection([Collections.IDictionary]$Files, [int]$Minute, [s
     # 受け取る値
     #   Files: 表。見出しはサーバーの名前、中身は一覧の文。名前が rhel で始まるサーバーは RHEL 8、
     #     ほかは Amazon Linux 2023 とする
-    #   Minute: テストを始めてから何分後の収集とするか。1440 なら、ちょうど1日後。待たずに動かすため
+    #   Minute: 収集の用意をした時刻（$began）から、何分後の収集とするか。1440 なら、ちょうど1日後。
+    #     待たずに動かすため
     #   Source: 調査する取得元の名前。指定が無ければ CISA だけを調査し、ほかの取得元の分は、
     #     前の調査の記録から判定する。空の文字を渡すと、すべての取得元を調査する
 
@@ -153,7 +156,7 @@ function Read-TestAdvisories([string]$Name, [string]$Kind) {
     #   Name: 一覧の名前。例: amazon-0
     #   Kind: done なら、修正がもう入っている勧告。open なら、修正がまだ入っていない勧告
 
-    # 1行が勧告1つ分です。行の初めにある、ID だけを取り出します。
+    # 行の初めにある、勧告の ID だけを取り出します。同じ ID が何行にも出てきても、1つと数えます。
     # 例: 「ALAS2023-2025-1037 …」から ALAS2023-2025-1037
     $found = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($line in (Read-CWText -Path (Join-Path $ListFolder ($Name + '.' + $Kind))).Split("`n")) { if ($line -cmatch '^(ALAS2023\S*)\s') { [void]$found.Add($Matches[1]) } }
@@ -168,7 +171,7 @@ function Read-TestAmazonNames([string[]]$Lists) {
 
     # ファイルは、1行がパッケージ1つです。「|」で区切った、1つ目の欄が名前、
     # 2つ目の欄が元のパッケージの名前です。
-    # 例: openssl-libs|openssl|1.1.1k-14.el8_6
+    # 例: openssl-libs|openssl|3.0.8-1.amzn2023.0.5
     $found = [Collections.Generic.List[string]]::new()
     foreach ($list in $Lists) { foreach ($line in (Read-CWText -Path (Join-Path $ListFolder ($list + '.dnf'))).Split("`n")) { if ($line) { $found.Add($line.Split('|')[0]); $found.Add($line.Split('|')[1]) } } }
     return (New-TestInstalled $found.ToArray())
@@ -283,8 +286,9 @@ foreach ($name in @($text.Keys)) {
     $taken = [DateTimeOffset]::Parse([regex]::Match($text[$name], '# end (\S+)').Groups[1].Value)
     $text[$name] = [regex]::Replace($text[$name], 'boot=\d+', ('boot=' + ($taken.ToUnixTimeSeconds() + 1)))
 }
-# テスト用のフォルダーを作ります。量の多い NVD のスコアと Amazon Linux の VEX は、取り直さずに、
-# 前に取った記録を写します。
+# 今の時刻（$began）を覚え、テスト用のフォルダーを作ります。量の多い NVD のスコアと Amazon Linux の VEX は、
+# 取り直さずに、前に取った記録を写します。写した NVD のスコアは、テストが自分で数えるときにも使うので、
+# ここで読んでおきます。
 $began = [DateTimeOffset]::UtcNow
 $script:step = 0
 $script:root = New-CWTestFolder 'real-updated'
@@ -450,7 +454,7 @@ foreach ($running in @($release, '6.1.141-155.222.amzn2023')) {
         if ($id -notlike 'ALAS*' -or -not $line.Success) { continue }
         # 正しい答えを、テストが決めます。この版は、3つ目の数だけで、順に並びます。例: 6.1.158 なら 158
         # - 158 より大きい: -1（入っている版より新しい修正版なので、更新が要る）
-        # - 158 以下で、動いている版より大きい: 1（更新は入っているが、再起動が要る）
+        # - 158 より小さく、動いている版より大きい: 1（更新は入っているが、再起動が要る）
         # - 動いている版以下: 0（更新済み）
         # 158 の勧告は、3つ目の数だけでは、入っている版と比べられないので、とばします。
         $third = [int]$line.Groups[2].Value.Split('.')[2]

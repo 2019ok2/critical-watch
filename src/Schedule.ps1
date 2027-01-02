@@ -46,7 +46,7 @@ function ConvertTo-CWTaskPlan {
         # 無効にしてある予定と、始める日時の無い予定は、とばします。
         if ($null -eq $trigger -or -not $trigger.Enabled -or -not $trigger.StartBoundary) { continue }
         # 動かす曜日を決めます。毎週の予定なら、登録してある曜日です。毎日の予定なら、
-        # すべての曜日（1から64までを足した 127）です。
+        # 7つの曜日の数をすべて足した 127 です。
         $days = 0
         $kind = [string]$trigger.CimClass.CimClassName
         if ($kind -ceq 'MSFT_TaskWeeklyTrigger' -and [int]$trigger.WeeksInterval -eq 1) { $days = [int]$trigger.DaysOfWeek }
@@ -73,7 +73,8 @@ function Get-CWTaskPlan {
     # その名前のタスクが無ければ、Found が「いいえ」の表を返します。監視は、それを見て「タスクが
     # 見つからない」と知らせます。
     param([string]$Name = $script:CWCollectTaskName)
-    # 登録してあるタスクの中から、名前が同じものを探します。
+    # タスク スケジューラの、いちばん上の場所に登録してあるタスクの中から、名前が同じものを探します。
+    # その下に作ったフォルダーの中は、探しません。
     $task = $null
     foreach ($entry in (Get-ScheduledTask -TaskPath '\' -ErrorAction Stop)) { if ([string]$entry.TaskName -eq $Name) { $task = $entry } }
     if ($null -eq $task) { return [ordered]@{ Name = $Name; Found = $false; Enabled = $false; Triggers = @() } }

@@ -37,6 +37,8 @@
 $script:CWRedHatCveMapUrl = 'https://security.access.redhat.com/data/meta/v1/cvemap.xml'
 # 行の名前には、製品名（ProductName）を使います。RHEL 8 の行は、製品名が次の文字で始まります。
 # 例: 「Red Hat Enterprise Linux 8」「Red Hat Enterprise Linux 8 Advanced Virtualization」
+# 延長サポートの行（「Red Hat Enterprise Linux 8.8 …」）も同じ文字で始まるので、
+# 下の CWRedHatCveMapExtended で外します。
 $script:CWRedHatCveMapProduct = 'Red Hat Enterprise Linux 8'
 # 製品名が無いか空の行は、代わりに、行に書いてある CPE（製品と版を表す共通の書き方）を名前にします。
 # 2026-12-12 のファイルに、製品名が空の行が4つありました。製品名が欠けただけの RHEL 8 の行を、
@@ -71,20 +73,20 @@ $script:CWRedHatCveMapFixStates = @{
     'Affected' = 'Affected'; 'Will not fix' = 'Affected'; 'Fix deferred' = 'Affected'; 'Out of support scope' = 'Affected'
     'Under investigation' = 'UnderInvestigation'; 'New' = 'UnderInvestigation'; 'Not affected' = 'NotAffected'
 }
-# 上の語のうち、修正版を出す予定が無いものです。ほかの語は、知らない語も含めて「修正待ち」
-# とします（設計書 5.1）。
+# 上の語のうち、修正版を出す予定が無いものです。影響ありと調査中のほかの語と、知らない語は「修正待ち」
+# とします（設計書 5.1）。影響なし（Not affected）の行には、修正版の有無を付けません。
 $script:CWRedHatCveMapNoPlan = @('Will not fix', 'Out of support scope')
 # 延長サポートの行の名前を見分ける型です。延長サポートは、8.8 などの小さい版にとどまったまま、
 # 修正版を受け取る契約です。契約の無いサーバーには当てはまらないので、修正版も評価も、
 # 判定に使いません（設計書 5.1）。
-# CPE のほうは、RHEL 8 の本体を指すもののほかは、どの製品の CPE にも当たります。上の2つの値で RHEL 8 の行だと
-# 分かった後に使うので、それで足ります。
+# CPE のほうは、RHEL 8 の本体を指すものを除いて、Red Hat のどの製品の CPE にも当たります。
+# 上の2つの値で RHEL 8 の行だと分かった後に使うので、それで足ります。
 # - 当たる例（製品名）: 「Red Hat Enterprise Linux 8.8 Extended Update Support」
 # - 当たる例（CPE を名前にした行）: 「cpe:/a:redhat:rhel_eus:8.8」「cpe:/a:redhat:enterprise_linux:8.8」
 # - 当たらない例: 「Red Hat Enterprise Linux 8」「cpe:/o:redhat:enterprise_linux:8」
 $script:CWRedHatCveMapExtended = [regex]::new('^Red Hat Enterprise Linux 8\.|^cpe:/[ao]:redhat:(?!enterprise_linux:8(:|$))', [Text.RegularExpressions.RegexOptions]'IgnoreCase, CultureInvariant')
-# この3つの語は、上の対応表で直した状態と、意味が同じです。ほかの語は、状態に直すと、もとの意味が
-# 分からなくなります。そこで、ほかの語のときは、行のくわしい内容（Scope）に、Red Hat が書いたままの語も
+# この3つの語は、上の対応表で直した状態と、意味が同じです。対応表のほかの4つの語（Will not fix など）は、
+# 状態に直すと、もとの意味が分からなくなります。そこで、行のくわしい内容（Scope）に、Red Hat が書いたままの語も
 # 添えます。例: 「openssh、Will not fix」
 $script:CWRedHatCveMapPlainFixStates = @('Affected', 'Under investigation', 'Not affected')
 # Red Hat の評価の語と、このシステムでの書き方の対応表です。CVE 全体の評価（ThreatSeverity）と、
@@ -254,7 +256,8 @@ function ConvertFrom-CWRedHatCveMap {
     # 外から受け取ったファイルなので、この書き方は使わせません。
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
-    # 説明の文や、見た目をそろえるための空白は、読み飛ばします。
+    # ファイルの中の注記（XML のコメント）、XML を扱うソフトへの指示、見た目をそろえるための空白は、
+    # 読み飛ばします。どれも、脆弱性の情報ではありません。
     $settings.IgnoreComments = $true
     $settings.IgnoreProcessingInstructions = $true
     $settings.IgnoreWhitespace = $true

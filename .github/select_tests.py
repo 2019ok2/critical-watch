@@ -24,7 +24,7 @@ GitHub では、.github/workflows/real.yml が、これを使ってテストを�
     run       動かし方。$OLD は、取得元が前に返した応答を置いたフォルダー
     needs     先に要る記録（scores、vex、lists）か、前の応答（old）
     makes     このテストが作る、ほかのテストも使う記録の名前
-    keep      その記録の控えを使い回す期間。%Y-%m-%d なら、同じ日のうち。%G-W%V なら、同じ週のうち
+    keep      その記録の控えを使い回す期間。%Y-%m-%d なら同じ日のうち、%G-W%V なら同じ週のうち（世界時で数える）
     judges    true なら、知らせるかどうかを決めるところまで通すテスト
     sources   使う取得元
     files     ほかに、変えたらこのテストを動かすファイル
@@ -57,7 +57,8 @@ def git(*words):
 def matched(path, patterns):
     """ファイルの場所が、書き方の一覧（patterns）のどれかに当たるかを調べます。
 
-    「*」は、どの文字でもよいという意味です。例: src/*/Alas.ps1 は、src/sources/Alas.ps1 に当たります。
+    「*」は、どの文字が、いくつ並んでいてもよいという意味です。例: src/*/Alas.ps1 は、src/sources/Alas.ps1 に
+    当たります。
     """
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
 
@@ -79,8 +80,9 @@ def unknown(table, path):
 
 
 def select(table, paths, before):
-    """動かすテストを選び、「テストの番号 → 選んだ理由にしたファイル」の表を返します。
+    """動かすテストを選び、「テストの番号 → 選んだ理由」の表を返します。番号は、表に書いてある順で、0 から数えます。
 
+    理由は、変えたファイルの名前か、「記録を作り直すため」という文です。
     paths は、変えたファイルの一覧です。before は、変える前の表にあったテストです。
     """
     tests = table['tests']
@@ -123,7 +125,7 @@ def digest(table, test):
 
 
 def check(table, run, folder):
-    """動かしたテストが使った取得元が、表の sources にすべて書いてあるかを確かめます。無ければ、失敗にします。
+    """動かしたテストが使った取得元が、表の sources にすべて書いてあるかを確かめます。抜けていれば、失敗にします。
 
     書き忘れると、その取得元の部品を変えたときに、このテストが選ばれず、確かめないまま入ってしまうためです。
     run は、表の run と同じ文です。folder は、そのテストが残した記録の場所です。
@@ -146,7 +148,7 @@ def main():
     """渡された指定を読み、テストを選び、結果を書き出します。
 
     画面には、選んだテストと理由の表を出します（GitHub では、実行のページの「まとめ」になります）。
-    GitHub の次の仕事に渡す値は、GITHUB_OUTPUT というファイルに書きます。
+    GitHub の次の仕事に渡す値は、GitHub が用意したファイルに書きます。その場所は、GITHUB_OUTPUT に入っています。
     """
     # 付けられる指定と、その説明です。「--help」を付けて動かすと、この説明が出ます。
     parser = argparse.ArgumentParser()
@@ -162,7 +164,7 @@ def main():
     if options.check:
         return check(table, *options.check)
     # 比べる相手（--base）があるときは、変えたファイルの一覧を作ります。相手と分かれた所からの違いを、git に聞きます。
-    # まだコミットしていない、新しいファイルも含めます。before には、変える前の表のテストを入れます。
+    # まだコミットしていない変更と、新しいファイルも含めます。before には、変える前の表のテストを入れます。
     tests = table['tests']
     paths = []
     before = []
@@ -187,8 +189,9 @@ def main():
     for i in skipped:
         del reasons[i]
 
-    # 選んだテストが使う記録も、用意しなければなりません。wanted に、記録を作るテストを集めます。記録を作るテストが、
-    # 別の記録を使うこともあるので、順にたどります。
+    # 選んだテストが使う記録も、用意しなければなりません。wanted に、選んだテストと、その記録を作るテストを集めます。
+    # 記録を作るテストが、別の記録を使うこともあるので、順にたどります。--records のときは、記録を作るテストの
+    # すべてを入れます。
     makers = {test['makes']: i for i, test in enumerate(tests) if 'makes' in test}
     wanted = set(makers.values()) if options.records else set(reasons)
     queue = list(wanted)
@@ -204,7 +207,7 @@ def main():
         maker = tests[makers[name]]
         outputs[name] = '%s-%s-%s' % (name, datetime.now(timezone.utc).strftime(maker['keep']), digest(table, maker)) if makers[name] in wanted else ''
     # 選んだテストを、並べて動かすもの（tests）と、1つずつ動かすもの（nvd）に分けます。記録を作るテストは、別の仕事が
-    # 動かすので除きます。old は、取得元が前に返した応答が要るかです。
+    # 動かすので除きます。old は、取得元が前に返した応答が要るかです。--records のときは、いつも要るとします。
     chosen = [i for i in sorted(reasons) if 'makes' not in tests[i]]
     for name, flag in (('tests', False), ('nvd', True)):
         outputs[name] = json.dumps([{'name': tests[i]['name'], 'run': tests[i]['run'], 'old': 'old' in tests[i].get('needs', []), 'pass': marks[i]} for i in chosen if tests[i].get('nvd', False) == flag], ensure_ascii=False)

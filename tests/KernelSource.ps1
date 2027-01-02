@@ -15,8 +15,10 @@
 # 例: obj-$(CONFIG_XFS_FS) += xfs/（下の xfs フォルダーも、XFS_FS を使うときに組み立てる）
 # この道具は、これを文字として読むだけです。組み立てる命令（make）は動かしません。
 #
-# ファイルの名前か条件を読めなければ、そのファイルを表に載せないか、「本体に入ることがある」として載せます。
-# どちらも、判定では「決められない」になり、その脆弱性は知らせます。見逃さないためです。
+# ファイルの名前を読めなければ、そのファイルを表に載せません。条件を読めなければ、そのフォルダーを組み立てる条件
+# （上のいちばん後の例）を使います。それも分からなければ、「本体に入ることがある」として載せます。
+# 表に無いファイルと、本体に入ることがあるファイルは、判定では「決められない」になり、その脆弱性は知らせます。
+# 見逃さないためです。
 # 配布元が新しい書き方を使い始めると、行そのものを読み落とし、ファイルを別の部品だけのものと
 # 間違えることがあります。これは、tests\Test-RealKernel.ps1 の (2) の確かめで見つけます。
 #
@@ -43,7 +45,8 @@ $script:makeSet = [regex]'^((?:[^\s:=+?#$]|\$\([^()]*(?:\([^()]*\)[^()]*)*\)|\$\
 $script:makeIf = [regex]'^(.+)-(\$[({].*)$'
 # 条件の中の、kernel の設定の名前です。例: $(CONFIG_XFS_FS) は XFS_FS、$(subst y,$(CONFIG_A),$(CONFIG_B)) は A
 $script:makeOption = [regex]'^\$[({]CONFIG_(\w+)[)}]$|^\$\(subst y,\$\(CONFIG_(\w+)\),\$\(CONFIG_\w+\)\)$'
-# 部品の中身を並べる行の、部品の名前です。例: xfs-y、xfs-m、xfs-objs は、どれも xfs
+# 条件の付いていない左の名前から、後ろの「-y」「-m」「-objs」を除いた部分です。例: xfs-y、xfs-m、xfs-objs は、
+# どれも xfs。obj-y は obj
 $script:makeKind = [regex]'^(.+)-(?:y|m|objs)$'
 # 言葉の区切りになる文字（空白とタブ）です。
 $script:spaces = [char[]]@(' ', "`t")
@@ -92,21 +95,22 @@ function Read-KernelMakefile($Texts, [string]$Folder, [string]$Path) {
     # 組み立ての決まりのファイル1つを読んで、何を組み立てるかをまとめます。
     #
     # 「もし、この設定なら」という分かれ道の行は、見ません。どちらの側に書いてある行も読むので、
-    # 組み立てられることのあるファイルが、すべて集まります。
+    # どちらの設定で組み立てるファイルも集まります。
     #
     # 受け取る値
     #   Texts: すべての組み立ての決まりの中身。ファイルの場所で探す
     #   Folder: このファイルがあるフォルダー。例: fs/xfs
     #   Path: このファイルの場所。例: fs/xfs/Makefile
     # 返す値（表）
-    #   Objects: 組み立てるもの（「obj-」の行）の一覧。1つずつに、条件（設定の名前）、ファイルの名前、
-    #     部品の名前がある。条件が空なのは、いつも組み立てるものと、条件を読めなかったもの。
-    #     部品の名前が空なのは、ファイルの名前と同じもの
+    #   Objects: 組み立てるもの（「obj-」「lib-」などの行）の一覧。1つずつに、条件（設定の名前）、
+    #     ファイルか下のフォルダーの名前、部品の名前がある。条件が空なのは、いつも組み立てるものと、
+    #     条件を読めなかったもの。部品の名前が空なのは、ファイルの名前と同じもの
     #   Parts: いくつかのファイルをまとめた部品の名前ごとの、中身のファイルの一覧
     $objects = [Collections.Generic.List[object]]::new()
     $parts = [Collections.Generic.Dictionary[string, object]]::new($script:ordinal)
     # 変数の値を入れる表です。初めから決まっている値を、先に入れておきます。BITS と SRCARCH は、
-    # 64ビットの x86 の CPU 用という意味です。src と obj は、今のフォルダーです。
+    # 64ビットの x86 の CPU 用という意味です。src と obj は、今のフォルダーです。srctree と objtree は、
+    # いちばん上のフォルダーです。
     $vars = [Collections.Generic.Dictionary[string, string]]::new($script:ordinal)
     foreach ($pair in @(@('BITS', '64'), @('SRCARCH', 'x86'), @('src', $Folder), @('obj', $Folder), @('srctree', ''), @('objtree', ''))) { $vars[$pair[0]] = $pair[1] }
     # 1行ずつに分けます。行の終わりの「\」は、次の行に続く印なので、先に1行につなぎます。
@@ -122,7 +126,7 @@ function Read-KernelMakefile($Texts, [string]$Folder, [string]$Path) {
         if ($line -cmatch '^[-s]?include\s+(.*)$') {
             # include の行は、ほかのファイルの中身を、その場所に読み込むという意味です（amdgpu、
             # kvm などの部品にある）。その中身を次の行に入れて、続きとして読みます。終わりなく続かないように、
-            # 400回までにします。
+            # 400回目からは読み込みません。
             $reads++
             $more = [Collections.Generic.List[string]]::new()
             foreach ($word in (Expand-KernelText $Matches[1] $vars).Split($script:spaces, [StringSplitOptions]::RemoveEmptyEntries)) { $name = Join-KernelPath '' $word; if ($Texts.ContainsKey($name)) { $more.AddRange($Texts[$name].Replace("\`n", ' ').Split("`n")) } }
@@ -148,7 +152,7 @@ function Read-KernelMakefile($Texts, [string]$Folder, [string]$Path) {
             if ($option.Success) { $condition = $option.Groups[1].Value + $option.Groups[2].Value }
             $names = @(($key + '-y'), ($key + '-m'))
         }
-        # 条件が無ければ、部品の中身を並べる行かを見ます。例: xfs-y なら、名前は xfs
+        # 条件が無ければ、「-y」「-m」「-objs」の前を、名前とします。例: xfs-y なら xfs、obj-y なら obj
         else { $kind = $script:makeKind.Match($left); if ($kind.Success) { $key = $kind.Groups[1].Value } }
         # 右の値を、変数として覚えます。前の値を捨てるのは、記号が「:=」のときだけです。ほかの記号なら、
         # 前の値の後ろに足します。
@@ -195,7 +199,8 @@ function Get-KernelPlace([string]$Folder) {
     # 終わりなく調べ続けないためです。
     $script:places[$Folder] = @('')
     $found = [Collections.Generic.SortedSet[string]]::new($script:ordinal)
-    # このフォルダーへ進む行の条件を、すべて集めます。行に条件が無ければ、さらに上のフォルダーの条件を調べます。
+    # このフォルダーへ進む行の条件を、すべて集めます。行に条件が無いか、条件を読めなければ、
+    # さらに上のフォルダーの条件を調べます。
     if ($script:into.ContainsKey($Folder)) { foreach ($entry in $script:into[$Folder]) { if ($entry[0]) { [void]$found.Add($entry[0]) } else { foreach ($one in (Get-KernelPlace $entry[1])) { [void]$found.Add($one) } } } }
     if ($found.Count -gt 0) { $script:places[$Folder] = [string[]]@($found) }
     return , $script:places[$Folder]
@@ -270,7 +275,7 @@ function Get-KernelFiles([string]$Root) {
             if (-not $entry[1].EndsWith('.o', [StringComparison]::Ordinal)) { continue }
             $name = $entry[1].Substring($entry[1].LastIndexOf('/') + 1); $name = $name.Substring(0, $name.Length - 2).Replace('-', '_')
             if ($entry[2]) { $name = $entry[2] }
-            # 行に条件が書いていなければ、フォルダーの条件を使います。
+            # 行に条件が無いか、条件を読めなければ、フォルダーの条件を使います。
             $conditions = @($entry[0]); if (-not $entry[0]) { $conditions = Get-KernelPlace $folder }
             # 部品が、いくつかのファイルをまとめたものなら、その中身をたどります。部品と同じ名前のソースの
             # ファイルは、ふつうはありません。あるときは、部品の中身に、その名前も書いてあります。

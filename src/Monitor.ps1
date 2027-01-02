@@ -123,8 +123,8 @@ function Get-CWCollectionState {
     $times = Get-CWPlannedTimes -Plan $Plan -From $from -To $Now.AddMinutes(-$script:CWStopGraceMinutes) -Zone $Zone
     if ($times.Length -eq 0) { return [ordered]@{ State = 'Ok'; Detail = $null } }
     $due = $times[$times.Length - 1]
-    # その予定より後に、収集が終わっていれば、予定どおりです。まず、いちばん新しい収集を始めた時刻を、
-    # 予定の時刻と比べます。
+    # その予定の時刻か、それより後に終わった収集があれば、予定どおりです。まず、いちばん新しい収集を始めた
+    # 時刻を、予定の時刻と比べます。
     if ($run) {
         $finished = ConvertFrom-CWTimeId $run
         # 予定の前に始まった収集でも、終わったのが予定の後なら、その予定の分とします。収集が動いている間は、
@@ -151,8 +151,9 @@ function Get-CWCollectionState {
 
 function Get-CWTeamsState {
     # 知らせを Teams に送れているかを、いちばん新しい収集の記録から調べます。
-    # 返す値の形は、上の Get-CWCollectionState と同じです。送れているか、送るものが無ければ Ok、
-    # 送れなかったら Stopped です。
+    # 返す値の形は、上の Get-CWCollectionState と同じです。送れなかったら Stopped、
+    # 収集の記録が書きかけなら Running（まだ決められない）、ほかは Ok です。送るものが無かったときと、
+    # 送り先の URL が無いときも、Ok にします。
     param([Parameter(Mandatory = $true)][string]$DataDirectory)
     $runs = Get-CWStoredIds -Folder (Join-Path $DataDirectory 'runs') -Extension '.json' -Pattern $script:CWRunIdPattern
     if ($runs.Length -eq 0) { return [ordered]@{ State = 'Ok'; Detail = $null } }

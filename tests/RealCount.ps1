@@ -7,12 +7,13 @@
 # 同じ間違いの答えが2つ並ぶだけで、間違いに気づけないためです。そこで、同じ決まり（設計書 5.1）を、
 # ここに別の書き方で書いています。公開元のファイルを読む方法も、できるだけ変えています。
 #
-# このシステムの部品（src フォルダー）も少し使いますが、ファイルを読む、通信する、といった下働きだけです。
+# このシステムの部品（src フォルダー）も少し使いますが、ファイルを読む、通信する、といった下働きのためです。
 # どちらの関数かは、名前で見分けられます。
 # - 「-」の後ろが CW で始まる関数: このシステムの部品。ただし、確かめの道具（Assert-CWTrue など）
 #   は tests\Assert.ps1 にある
 # - 「-」の後ろが Test で始まる関数: テストの側で書いたもの
-# 数えることに部品の一部を使うのは、1か所だけです。Get-TestIdle の中に、そのことを書いています。
+# 数えることそのものに、このシステムのものを使うのは、Get-TestIdle だけです。何を使うかは、
+# その関数の初めに書いています。
 #
 # このファイルだけを動かすことはありません。次の13個のテストが、初めに読み込んで使います。
 # どの道具をどのテストが使うかは、関数ごとの「使うテスト」に書いています。そこでは、名前の初めの「Test-Real」
@@ -53,7 +54,7 @@
 #     直った RDS の版の一覧
 #   Rest: 修正版の無いパッケージの表。見出しはパッケージの名前、中身は Pending か NoPlan。
 #     RHEL 8 と VEX の結果に付く
-#   Published: 公開日。RHEL 8 と、調査の記録から数えた結果に付く
+#   Published: 公開日。Read-TestRedHat（RHEL 8）と Read-TestRecords の結果に付く
 #   Names: MySQL では、知らせに書く名前の表。中身は Sure（影響する）か Unsure（確かめられない）
 #
 # 「設計書」は docs/design.md です。くわしい決まりは、その 5.1、7.1、7.4 にあります。
@@ -142,7 +143,7 @@ function Copy-TestNvd([string]$Folder) {
     $target = Join-Path $Folder 'sites\NVDScore'
     [void][IO.Directory]::CreateDirectory($target)
     [IO.File]::Copy($found[0].FullName, (Join-Path $target $found[0].Name))
-    # この後の NVD への要求には、「0件」の応答を使う、という印を付けます。
+    # この後、NVD の API（変わったものを聞く窓口）への要求には、「0件」の応答を使う、という印を付けます。
     $script:testQuiet = $true
 }
 
@@ -158,8 +159,9 @@ function Copy-TestVex([string]$Folder) {
     # 受け取る値
     #   Folder: 写す先の、記録のフォルダー
 
-    # いちばん新しい記録を選びます。3 MB より大きいものだけを見ます。「変わったものだけ」の小さな記録を、
-    # 選ばないためです。無ければ、先に動かすテストの名前を出して止めます。
+    # いちばん新しい記録を選びます。3 MB より大きいものだけを見ます。すべての文書を読み終えた記録は、
+    # 約5 MB あります。「変わっていない」とだけ書いた記録や、途中で止まった回の小さな記録を、選ばないためです。
+    # 無ければ、先に動かすテストの名前を出して止めます。
     $found = @(Get-ChildItem -Path (Join-Path $script:CWTestRoot '*-real-alas-vex-*\data\sites\AmazonLinuxVEX\*.json') -File | Where-Object { $_.Length -gt 3MB } | Sort-Object Name -Descending)
     Assert-CWTrue ($found.Count -gt 0) 'VEX の調査の記録がある（無ければ、tests\Test-RealAlasVex.ps1 -Online を先に動かす）。'
     # このテストの記録のフォルダーに写します。
@@ -168,19 +170,21 @@ function Copy-TestVex([string]$Folder) {
     [IO.File]::Copy($found[0].FullName, (Join-Path $target $found[0].Name))
 }
 
-# NVD への要求に「0件」の応答を使うか、の印です。上の Copy-TestNvd が、記録を写したときに「はい」にします。
+# NVD の API への要求に「0件」の応答を使うか、の印です。上の Copy-TestNvd が、
+# 記録を写したときに「はい」にします。
 $script:testQuiet = $false
 # その「0件」の応答の控えです。初めて要るときに1回だけ受け取り、後は同じものを使います。
 $script:testEmpty = $null
 
 function Get-TestNvdResponse([string]$Url) {
-    # NVD への要求なら、「変わったものは0件」という応答を返します。作り物ではなく、
-    # 実際の NVD から受け取った本物です。
+    # NVD の API（変わったものを聞く窓口）への要求なら、「変わったものは0件」という応答を返します。
+    # 作り物ではなく、実際の NVD から受け取った本物です。
     #
     # 記録を写したテスト（上の Copy-TestNvd）が、NVD から取り直さないために使います。
     # 応答は、変更が1件も無かった1ミリ秒だけの期間（UTC の 2026-12-30 3:00）を指定して、受け取ります。
-    # NVD への要求でないときと、記録をまだ写していないときは、値なし（$null）を返します。呼んだ側は、
-    # 値なしなら、ふつうに通信します。
+    # ほかの要求のときと、上の印（$script:testQuiet）が「いいえ」のときは、値なし（$null）を返します。
+    # 呼んだ側は、値なしなら、ふつうに通信します。NVD の、年ごとにまとめたファイルへの要求も、
+    # API ではないので、値なしです。
     # 使うテスト: Level、Fix、Servers、Streams、Updated と、下の testReceive
     if (-not $script:testQuiet -or $Url -cnotlike 'https://services.nvd.nist.gov/*') { return $null }
     # まだ控えが無ければ、受け取って、本当に0件かを確かめます。応答の中の、次の形の文字を見ます。
@@ -195,13 +199,13 @@ function Get-TestNvdResponse([string]$Url) {
 $script:testReceive = {
     # このシステムの収集に渡す、通信の処理です。収集は、取得元から何かを受け取るたびに、これを動かします。
     #
-    # 実際の運用と同じ部品（src\Http.ps1）で、実際の取得元から受け取ります。違うのは、NVD への要求に、
+    # 実際の運用と同じ部品（src\Http.ps1）で、実際の取得元から受け取ります。違うのは、NVD の API への要求に、
     # 上の「0件」の応答を使うことだけです。
     # 使うテスト: Rds、InstalledList、Monitor、Teams、AlasVex、Software、New
     param($Request)
     # たくさんの URL を並べた要求なら、まとめて受け取る部品に渡します。
     if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
-    # NVD への要求なら、「0件」の応答を返して終わります。
+    # NVD の API への要求で、上の印が付いていれば、「0件」の応答を返して終わります。
     $quiet = Get-TestNvdResponse ([string]$Request['Url'])
     if ($null -ne $quiet) { return $quiet }
     # ほかの要求は、収集が決めた指定（時間の上限、縮めたまま受け取るか、など）を付けて、実際に受け取ります。
@@ -522,7 +526,7 @@ function Read-TestRdsPage([string]$Text) {
         if ($part -cnotmatch '^<a name="[^"]*(?:Supported\.Minor\.|extended-support-releases-version-)([0-9][0-9A-Za-z.-]*)"') { continue }
         # 延長サポートの版（ふつうのサポートが終わった系列に、AWS が修正を出し続ける版）のうち、
         # 古いものの目印には、日付の前の「RDS.」がありません。書き加えて、そろえます。
-        # 例: 「8.0.46-20261202」を「8.0.46-RDS.20261202」にする
+        # 例: 「5.7.44-20240408」を「5.7.44-RDS.20240408」にする
         $version = $Matches[1] -replace '-(?:RDS\.)?([0-9]{8})$', '-RDS.$1'
         # 説明の中の CVE の番号を拾います。CVE の行は NVD のページへのリンクなので、
         # その URL の終わりの形で見つけます。
@@ -572,7 +576,7 @@ function Read-TestConnector($Rows, [string]$Part, [string]$Version) {
         elseif ($text -cmatch '^[\d.]+$') { if (([string]$base + '.').StartsWith($text + '.')) { return 'In' }; if ($base -lt [version]$text) { $later = $true } }
         else { throw ('接続部品の範囲の書き方を、テストが知らない: ' + $text) }
     }
-    # 同じ系列の範囲が無く、もっと新しい版の範囲だけがあれば、確かめられないとします。Oracle は、
+    # 同じ系列の範囲が無く、もっと新しい版の範囲があれば、確かめられないとします。Oracle は、
     # そのとき支援している版しか書かないので、書いていないことは、影響が無いことを示さないためです。
     if ($later -and -not $own) { return 'Unsure' }
     return ''
@@ -743,7 +747,8 @@ function Assert-TestMySqlItem($Entry, $Product, [string]$Label) {
     $value = 'UnderInvestigation'
     if (@($Entry.Names.Values) -ccontains 'Sure') { $value = 'Affected' }
     Assert-CWEqual $value $Product['Value'] ($Label + ' の、関係。')
-    # 3つ目: 知らせに書く名前です。
+    # 3つ目: 知らせに書く名前です。名前の一覧（Names）は、監視の開始の値にだけあります。
+    # 出来事の値では、比べません。
     if (Test-CWKey $Product 'Names') { Assert-TestSame @($Entry.Names.Keys) ([string[]](Get-CWItems $Product['Names'])) ($Label + ' の、名前。') }
     # 4つ目: 修正版の無いものの一覧です。影響するかを確かめられないものは Unsure、
     # ほかは Unknown（不明）になるはずです。
@@ -790,7 +795,8 @@ function Get-TestKind($Installed, [string]$Item) {
     # コンテナーと Flatpak（アプリケーションを、動かすのに要るものと一緒に配る仕組み）は、RPM の記録に出ません。
     # 名前の形で見分けておき、後で、使っているサーバーがあるかを見ます。
     # - 「:flatpak」を含む: Flatpak。例: gimp:flatpak/OpenEXR
-    # - それ以外で「/」を含むか、「-container」で終わる: コンテナー。例: libnvidia-container
+    # - それ以外で「/」を含むか、「-container」で終わる: コンテナー。例: rhel8/httpd-24。
+    #   libnvidia-container のように、この形の名前の RPM もある。入っていれば、下で「入っている」になる
     # - そのうち、「flatpak」も含む: Flatpak を配るためのコンテナーなので、両方とする。例: rhel8/firefox-flatpak
     $needs = @()
     if ($Item -clike '*:flatpak*') { $needs = @('Flatpak') }
@@ -811,7 +817,8 @@ function Get-TestKind($Installed, [string]$Item) {
         # 例: 公開元は「kpatch-patch」、入っているものは「kpatch-patch-4_18_0-…」
         foreach ($name in $Installed.Own) { if ($name.StartsWith($words + ' ', [StringComparison]::Ordinal)) { $kind = 'Unsure'; break } }
     }
-    # 「入っていない」となったコンテナーと Flatpak は、使っているサーバーがあれば「決められない」に変えます。
+    # 「入っていない」となったコンテナーと Flatpak は、どのサーバーでも使っていないと分かっているもの（Unused）
+    # だけを、そのままにします。ほかは「決められない」に変えます。
     if ($kind -ceq 'Absent') { foreach ($need in $needs) { if ($Installed.Unused -cnotcontains $need) { $kind = 'Unsure' } } }
     $Installed.Kinds[$Item] = $kind
     return $kind
@@ -850,6 +857,10 @@ function Get-TestIdle {
     # テストは、先にすべてのソースのファイルを、動くことがあるものと無いものに分けます。
     # いっしょに要るほかの部品も、自分ではたどりません。本物の modprobe（kernel の部品を読み込む命令）
     # の答えを使います。
+    # ただし、次の2つは、このシステムのものを使います。どちらも、正しいかを、別のテストが確かめています。
+    # - 使おうとするだけで動く部品の、名前の形の一覧（src\KernelParts.ps1）。確かめるのは
+    #   tests\Test-RealServers.ps1 の (14)
+    # - ソースのファイルと、部品の対応の表（src\KernelParts.txt）。確かめるのは tests\Test-RealKernel.ps1
     # 使うテスト: Servers
     #
     # 次の順に数えます。
@@ -873,9 +884,9 @@ function Get-TestIdle {
     $options = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     # (1) 動くことがある部品は、2種類あります。今動いているものと、一般の利用者が使おうとするだけで、
     #     kernel が自分で読み込むものです。2つ目は、名前の形で見分けます。
-    # その形の一覧（$script:CWKernelAsked）だけは、このシステムの部品（src\KernelParts.ps1）
-    # のものを使います。一覧が正しいかは、tests\Test-RealServers.ps1 の (14) が、本物の kernel で動き出した
-    # 部品と比べて確かめます。
+    # その形の一覧（$script:CWKernelAsked）は、このシステムの部品（src\KernelParts.ps1）のものです。
+    # 一覧が正しいかは、tests\Test-RealServers.ps1 の (14) が、本物の kernel で動き出した部品と
+    # 比べて確かめます。
     foreach ($one in $Lists) {
         $starts = [Collections.Generic.HashSet[string]]::new([string[]]$one.On, [StringComparer]::Ordinal)
         # サーバーの一覧の「# kernel」の後の行を見ます。option の行は、組み込んである機能です。
@@ -895,9 +906,10 @@ function Get-TestIdle {
             if ($starts.Contains($words[0])) { foreach ($word in $words) { [void]$running.Add($word) } }
         }
     }
-    # (2) 部品の表から、ソースのファイル（拡張子なし）ごとに、動くことがあるかを決めます。「フォルダー/」
-    #     という見出しには、そのフォルダーのどれかのファイルが動くことがあるかを入れます。
-    #     ヘッダー（ほかのコードに読み込まれて使われる、.h のファイル）を調べるときに使います。
+    # (2) このシステムの部品の表（src\KernelParts.txt）から、ソースのファイル（拡張子なし）ごとに、
+    #     動くことがあるかを決めます。「フォルダー/」という見出しには、そのフォルダーのどれかのファイルが
+    #     動くことがあるかを入れます。ヘッダー（ほかのコードに読み込まれて使われる、.h のファイル）
+    #     を調べるときに使います。
     $used = [Collections.Generic.Dictionary[string, bool]]::new([StringComparer]::Ordinal)
     $folder = ''
     foreach ($line in (Read-CWText -Path (Join-Path $script:CWRepositoryRoot 'src\KernelParts.txt')).Split("`n")) {
@@ -1103,9 +1115,10 @@ function Read-TestPackages([string[]]$Lines) {
     $found = [Collections.Generic.List[string]]::new()
     $counts = [ordered]@{}
     foreach ($line in $Lines) {
-        # 読むのは、次の形の行だけです。CVE が多いと、「（続き）」の行が後に続きます。
-        # 例: openssl、shim（RHEL 8）  更新できる・2件・最高 9.8: CVE-2026-12345、CVE-2026-12346
-        # 例: openssl（RHEL 8）  更新できる（続き）: CVE-2026-12347
+        # 読むのは、次の形の行だけです。CVE が多いと、同じ書き出しで「（続き）」と付いた行が、後に続きます。
+        # 次の例は、3件を2行に分けて書いた形です。
+        # 例: openssl、shim（RHEL 8）  更新できる・3件・最高 9.8: CVE-2026-12345、CVE-2026-12346
+        # 例: openssl、shim（RHEL 8）  更新できる（続き）: CVE-2026-12347
         if ($line -cnotmatch '^(.+)（(RHEL 8|Amazon Linux 2023|MySQL)）  (更新できる|修正待ち|予定なし|修正版の有無は不明|影響するかは確かめられない)(?:・(\d+)件|（続き）)(.*)$') { continue }
         # 行を、製品、パッケージの名前（「、」で並ぶことがある）、更新できるか、件数、残りの文に分けます。
         # 残りの文から、CVE と勧告の番号を拾います。

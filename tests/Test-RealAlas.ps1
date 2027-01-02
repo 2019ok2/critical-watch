@@ -317,7 +317,7 @@ $entry = @($script:asked | Where-Object { $_.Url -ceq $script:feed })[0]
 Assert-CWEqual '200 ' ([string]$entry.Status + ' ' + $entry.Since) '(5) 失敗の次の収集は、更新時刻を付けずに、すべてを受け取る。'
 Assert-CWEqual 'Complete' $fifth['Result'] '(5) 最後まで読めた。'
 Assert-CWTrue (Test-TestTold $back '復旧  取得元の失敗: ALAS') '(5) 復旧を知らせる。'
-# RSS が始めから作り直されていなければ、内容を見分ける値（Digest）が、1回目と同じに戻ります。
+# テストを始めてから RSS が作り直されていなければ、内容を見分ける値（Digest）が、1回目と同じに戻るはずです。
 if ((Read-TestStamp) -ceq $stamp) { Assert-CWEqual ([string]$site['Digest']) ([string]$fifth['Digest']) '(5) 内容が、1回目と同じに戻る。' }
 # 取得元の失敗と復旧は、脆弱性の変化ではありません。脆弱性の出来事は、1件も作られないはずです。
 Assert-CWEqual 0 ($lost.Events + $back.Events) '(5) 脆弱性の出来事は、作らない。'

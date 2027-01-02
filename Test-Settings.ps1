@@ -9,8 +9,7 @@
 # - 通らないときは、間違っている場所（何行目か、どの項目か）と、その理由を出します。
 # - 通ったときは、何を見張り、どの取得元を使うかを出します。思ったとおりの設定になっているかを、ここで見ます。
 # することは、これだけです。設定ファイルは変えません。記録も書かず、取得元にもつなぎません。
-# 設定は、収集と同じ部品（src\Settings.ps1）で読みます。ここで通ったのに収集で通らない、
-# ということが無いようにするためです。
+# 設定は、収集と同じ部品（src\Settings.ps1）で読みます。ここで通った設定は、収集でも通ります。
 # tests フォルダーにも、同じ名前のファイルがあります。そちらは、設定を読む部品が正しく動くかを確かめる
 # テストで、別のものです。
 #
@@ -63,7 +62,7 @@ foreach ($target in $read.Settings.Targets) {
         if ($parts) { Write-Host ('  接続部品: ' + $parts) } else { Write-Host '  接続部品は書いていないので、知らせない。使っていれば、Connectors に、名前と版を書く' }
     }
 }
-# 最後に、製品によらない値を出します。すぐに知らせるスコアの下限と、この設定で使う取得元です。
+# 最後に、設定の全体についての2つを出します。すぐに知らせるスコアの下限と、この設定で使う取得元です。
 Write-Host ('すぐに知らせるスコアの下限: ' + $read.Settings.UrgentScore.ToString('0.0', [Globalization.CultureInfo]::InvariantCulture))
 # 取得元の名前を、プログラムの中で使う名前から、人が読む名前に直すための表です。
 $labels = @{ NVD = 'NVD'; NVDScore = 'NVD のスコア'; CISAKEV = 'CISA KEV'; AmazonLinux2023 = 'ALAS'; AmazonLinuxVEX = 'Amazon Linux の VEX'; OracleMySQL = 'Oracle の MySQL'; RdsMySQL = 'RDS の修正版'; RedHat = 'Red Hat'; RedHatStreams = 'RHEL 8 の部品の期限' }

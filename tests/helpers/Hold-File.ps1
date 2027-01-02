@@ -17,6 +17,7 @@
 #   HoldMilliseconds: 開いたままにする時間。1000 で1秒。指定が無ければ60秒
 #
 # なぜこのようなプログラムを動かして試すかは、tests/Assert.ps1 の初めに書いてあります。
+# 記号と用語の読み方は、docs/code-guide.md にあります。
 param(
     [Parameter(Mandatory = $true)][string]$Path,
     [Parameter(Mandatory = $true)][ValidateSet('Read', 'Write', 'ReadWrite')][string]$Access,

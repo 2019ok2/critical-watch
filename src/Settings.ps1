@@ -6,15 +6,17 @@
 # などです。収集は、初めに1回だけ読みます。書き換えた設定は、次の収集から効きます。
 #
 # 設定ファイルに書く項目（見本は config\settings.sample.json、くわしい書き方は README）
-#   Products: 監視する基本の製品。RHEL 8、Amazon Linux 2023、MySQL から選ぶ
-#   Software: 監視する、個別に入れたソフト。Apache Tomcat など
-#   UrgentScore: すぐに知らせるスコアの下限。0.0 から 10.0 まで。書かなければ 9.0
-#   ScoreChange: スコアが変わったときに、どう知らせるか
+#   Products: 監視する基本の製品の一覧。RHEL 8、Amazon Linux 2023、MySQL から選ぶ。無ければ、
+#     空の一覧（[]）を書く
+#   Software: 監視する、個別に入れたソフトの一覧。Apache Tomcat など。無ければ、空の一覧（[]）を書く
+#   UrgentScore: すぐに知らせるスコアの下限。0.0 から 10.0 までの、0.1 刻みの数。書かなければ 9.0
+#   ScoreChange: スコアが変わったときに、どう知らせるか。必ず書く
 # Products と Software の、製品1つずつに書く項目
 #   Name: 製品の名前。必ず書く
 #   Level: 通知の範囲。Critical（重大だけ）か Important（重要まで）。書かなければ Important
 #   Except: 知らせから除くものの名前。書かなくてもよい
-#   Version: 使っている版。MySQL には必ず書く。個別に入れたソフトには、分かれば書く
+#   Version: 使っている版。MySQL には必ず書く。個別に入れたソフトには、分かれば書く。
+#     RHEL 8 と Amazon Linux 2023 には書けない
 #   Connectors: 使っている MySQL の接続部品（Connector/J など）。MySQL にだけ書ける。
 #     書いていないものは知らせない
 #   Servers: サーバーの名前。書くと、そのサーバーに入っているものだけを知らせる。
@@ -26,7 +28,8 @@
 # 正しい項目だけを使うと、「RHEL8」と書き間違えた製品の監視が、黙って外れるためです。間違った所を、
 # 指定が無いときの値に置き換えることもしません。
 # 間違いがあったときは、場所と理由を返します。その後どうするかは、呼んだ側が決めます（設計書 8章）。収集は、
-# 前に通った設定で監視を続け、「設定の問題」として人に知らせます。
+# 前に通った設定で監視を続け、「設定の問題」として人に知らせます。前に通った設定がまだ無ければ、
+# 調査も判定もせず、設定の問題だけを知らせます。
 #
 # 設定ファイルは、JSON という形（{ "名前": 値 } の並び）で書きます。PowerShell にも JSON を読む
 # 命令がありますが、ここでは使わず、この部品が初めから1文字ずつ読みます。同じ項目が2回ある、余分な「,」がある、
@@ -53,7 +56,8 @@ $script:CWBasicProducts = @(
 )
 # 重大か重要かを決めるのに使う取得元です。調査を行う順に並べてあります（設計書 8章）。
 #   NVD: 個別に入れたソフトの脆弱性。Software に1つでも書いてあるときだけ使う
-#   NVDScore: 基本の製品の脆弱性に、NVD が付けたスコア。Products に1つでも書いてあるときだけ使う
+#   NVDScore: 基本の製品の脆弱性について、NVD に載っているスコア（ほかの機関が付けたものも含む）。
+#     Products に1つでも書いてあるときだけ使う
 #   CISAKEV: 悪用が確認された脆弱性の一覧。いつも使う
 #   AmazonLinux2023: Amazon Linux 2023 の、修正版が出た脆弱性（ALAS という勧告）
 #   AmazonLinuxVEX: Amazon Linux 2023 の、修正版がまだ無い脆弱性（VEX という文書）
@@ -247,8 +251,8 @@ function Read-CWSettingsValue {
     foreach ($word in @(@('true', $true), @('false', $false), @('null', $null))) {
         if ([string]::CompareOrdinal($text, $State.Index, $word[0], 0, $word[0].Length) -eq 0) { $State.Index += $word[0].Length; return $word[1] }
     }
-    # 残りは、数です。小数は、0.1 がずれない種類（decimal）にします。整数は、大きさに合わせて、
-    # ふつうの整数（int）か、大きい整数（long）にします。
+    # 残りは、数です。小数と、1e1 の形で書いた数は、0.1 がずれない種類（decimal）にします。整数は、
+    # 大きさに合わせて、ふつうの整数（int）か、大きい整数（long）にします。
     $number = $script:CWSettingsNumber.Match($text, $State.Index)
     if ($number.Success -and $number.Length -gt 0) {
         $State.Index += $number.Length
@@ -290,8 +294,8 @@ function ConvertFrom-CWSettingsJson {
 
 function Assert-CWSettingsObject {
     # 「{ }」で囲んだ項目の集まりに、決めた名前の項目だけがあるかを確かめます。
-    # 知らない名前の項目があれば、止めます。見過ごすと、Except を Exept と書き間違えたときに、
-    # 除いたつもりのものが届き続けるためです。名前の大文字と小文字は区別します。
+    # 知らない名前の項目があれば、止めます。見過ごすと、書き間違いに気づけません。たとえば Except を Exept と
+    # 書き間違えると、除いたつもりのものが届き続けます。名前の大文字と小文字は区別します。
     #
     # 受け取る値
     #   Value: 確かめる値

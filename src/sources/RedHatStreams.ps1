@@ -24,15 +24,17 @@ $script:CWStreamsUrl = 'https://access.redhat.com/support/policy/updates/rhel-ap
 # ページの中から、RHEL 8 の表だけを取り出すための、文字の並びの型（正規表現）です。「rhel8_application_streams」
 # という目印から、その後の初めの表の終わり（</table>）までに当たります。次の目印は越えません。その先には、
 # RHEL 8 の本体と同じ期限の部品など、別の表があるためです。
+# 例: <a name="rhel8_application_streams"></a> … <table> … </table>
 $script:CWStreamsTable = [regex]::new('(?s)<a name="rhel8_application_streams"></a>(?:(?!<a name=).)*?</table>', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
-# 表の見出しの、知っている並びです。左から、部品の名前、出た日、サポートの終わる日、
+# 表の見出しの、知っている並びです。左から、部品の名前、出た月、サポートの終わる月、
 # その部品が加わった RHEL 8 の版です。
 $script:CWStreamsHeads = 'Application Stream、Release Date、Retirement Date、Release'
 # 表の1行を取り出す型です。「<tr>」から「</tr>」までの、欄（<td>）のある行に当たります。
 # 見出しの行には当たりません。
 $script:CWStreamsRow = [regex]::new('(?s)<tr\b[^>]*>(?:(?!</tr>).)*?<td.*?</tr>', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 # 1行の中の、4つの欄の型です。部品の名前と版、出た月、サポートの終わる月、その部品が加わった RHEL 8 の版の順に
-# 並びます。このうち、部品の名前と、終わる月を取り出します。たとえば、次の形の行に当たります。
+# 並びます。このうち、部品の名前（「Node.js 20」のように、版も付いたまま）と、終わる月を取り出します。たとえば、
+# 次の形の行に当たります。
 # 例: <tr><td>Node.js 20</td><td data-order="2023-11">…</td><td data-order="2026-04">…</td><td>…</td></tr>
 $script:CWStreamsCells = [regex]::new('^<tr>\s*<td>\s*([^<]*\S [0-9][0-9.]*)\s*</td>\s*<td data-order="[0-9]{4}-[0-9]{2}">[^<]*</td>\s*<td data-order="([0-9]{4}-(?:0[1-9]|1[0-2]))">[^<]*</td>\s*<td>[^<]*</td>\s*</tr>$', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 

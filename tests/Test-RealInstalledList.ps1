@@ -27,9 +27,9 @@
 # (4) 2台分の一覧を合わせると、片方だけに入っているものも「入っている」になり、そのサーバーの名前が出る。
 #     1台分だけでも、同じ表ができる。
 # (5) httpd を消した後の一覧では、httpd が「入っていない」に移る。
-# (6) 使えないファイルが1つでもあると、表を1つも作らない。理由を画面に出し、終了コード 2 で終わる。
-#     使えないのは、終わりの印が無い、途中で切れている、1行が抜けている、タブが空白に変わっている、
-#     どの OS か分からない、のどれかのもの。ファイルが1つも無いときと、調査の記録が無いときも、同じ。
+# (6) 使えないファイルが1つでもあると、表を1つも作らない。理由を画面に出し、終了コード 2 で終わる。試すのは、
+#     終わりの印が無い、途中で切れている、1行が抜けている、タブが空白に変わっている、どの OS か分からない、
+#     の5通り。ファイルが1つも無いときと、調査の記録が無いときも、同じ。
 # (7) 命令を、本物の対話の画面（端末）に貼り付けると、結果のファイルが1つできる。行の終わりが Windows の形
 #     （CRLF）でも同じ。途中で切れたり、1行が落ちたり、文字が変わったりした貼り付けでは、ファイルができない。
 # (8) 結果のファイルを持ち出すときに、行の終わりが CRLF に変わり、文字コードの印（BOM）が付いても、
@@ -45,14 +45,15 @@
 #      RHEL 8 と Amazon Linux 2023 の両方で確かめる。
 # (11) OS の配布元が脆弱性を知らせない RPM だけが、rpm-other という種類で出る。RHEL 8 では、
 #      AWS の SSM エージェントと、Red Hat の別の製品の RPM が出る。Amazon Linux 2023 では、補助の置き場（SPAL）
-#      の RPM が出る。基本の置き場の SSM エージェントと Corretto（AWS が配る Java）は出ない。
-#      Web の公開フォルダーに置いた、本物の WordPress も出る。
+#      の RPM が出る。基本の置き場の SSM エージェントと Corretto（AWS が配る Java）は出ない。どちらの OS でも、
+#      MySQL の接続部品の RPM が出る。Web の公開フォルダーに置いた、本物の WordPress も出る。
 # (12) 動いている kernel（OS の中心のプログラム）の部品が、kernel のファイルから別に数えたものと同じ。
 #      コンテナーの中で動いているのは、WSL の kernel。これは、ファイルと部品の対応の表に無い kernel なので、
 #      脆弱性を部品では絞らないことも確かめる。
 # (13) RHEL 8 系と Amazon Linux 2023 の、本物の kernel のパッケージを入れ、それが動いているものとして一覧を
-#      取る。部品と、いっしょに要る部品が、modprobe の答えと同じ。その kernel で起動はせず、
-#      「動いている kernel の版」だけを、テストが当てはめる。
+#      取る。一覧の部品が、パッケージに入っている部品と、すべて同じ。いっしょに要る部品も、
+#      modprobe の答えにあるものは、すべて一覧から分かる。その kernel で起動はせず、「動いている kernel の版」
+#      だけを、テストが当てはめる。
 #
 # 番号の順に確かめます。ただし、(6) は最後です。1つでも違えば、その場でエラーとして止まります。
 # 最後まで進めば「合格」と表示します。
@@ -134,8 +135,8 @@ Assert-CWTrue ([IO.File]::Exists($entry)) '一覧を作る入口（New-Installed
 # - rhelparts、amazonparts: 接続部品などを置く2つ
 # - rhelkernel、amazonkernel: kernel のパッケージを入れる2つ
 #
-# できるファイルは、次のとおりです。名前の「rhel」がコンテナーの名前、「-1」が何回目の一覧かの番号です。
-# 一覧を1回だけ取るコンテナーでは、番号が付きません。
+# できるファイルは、次のとおりです。名前の「rhel」がコンテナーの名前、「-1」が一覧の番号です。
+# 番号は 0 から始まるので、「-1」は2回目の一覧です。一覧を1回だけ取るコンテナーでは、番号が付きません。
 # - rhel-1.txt: サーバーの一覧
 # - rhel-1.dnf: dnf が数えたパッケージ。(1) と (2) の比べる相手
 # - rhel-1.mod: dnf が示すモジュール。(2) の比べる相手
@@ -849,7 +850,8 @@ $wanted = @(
     'Connector/J 9.1.0 /opt/a/shaded.jar', 'Connector/J 9.7.0 /opt/a/mysql-api.hpi!/WEB-INF/lib/mysql-connector-j-9.7.0.jar', 'Connector/NET 9.1.0 /opt/a/net/MySql.Data.dll'
     'Connector/Python 9.1.0 /opt/a/app.pyz', 'Connector/Node.js 8.0.35 /opt/a/node_modules/x/node_modules/@mysql/xdevapi/package.json'
 )
-# (11) 入れた RPM のうち、OS の配布元のものでないと出るはずのものです。下の (10) と同じ一覧で確かめます。
+# (11) 入れた RPM のうち、「OS の配布元のものでない RPM」として、一覧に出るはずのものです。
+#      下の (10) と同じ一覧で確かめます。
 $others = @{
     rhelparts = @('amazon-ssm-agent', 'mysql-connector-c++', 'mysql-connector-odbc', 'mysql-connector-python3', 'openvswitch-selinux-extra-policy')
     amazonparts = @('mysql-connector-c++', 'mysql-connector-odbc', 'mysql-connector-python3', 'spal-release', 'spal-repo-cdn', 'tinyproxy')
@@ -899,8 +901,8 @@ foreach ($name in @('rhel-0', 'amazon-0', 'uses-0', 'rhelparts')) {
     $on = [string[]]@($rows | Where-Object { $_ -clike "part`t*" -and $_.Split("`t")[3] -ceq 'on' } | ForEach-Object { $_.Split("`t")[1] })
     Assert-CWEqual ($wanted[0].Trim() + ' と ' + $wanted[2]) ([string]$own.Length + ' と ' + @($rows | Where-Object { $_ -clike "option`t*" }).Count) ('(12) ' + $name + ': 部品と、組み込みの機能の数。')
     Assert-TestSame $wanted[1].Trim().Split(' ') $on ('(12) ' + $name + ': 動いている部品。')
-    # このシステムが、この一覧をどう読むかも見ます。WSL の kernel は、対応の表に無いので、「部品では絞らない」
-    # という答えになるはずです。
+    # このシステムが、この一覧をどう読むかも見ます。WSL の kernel は、対応の表に無いので、「部品の表に無い」
+    # という理由が付いて、部品では絞らない、という答えになるはずです。
     $kernel = (Read-CWServerFile -Path (Join-Path $wslFolder ($name + '.txt'))).Kernel
     Assert-CWTrue ($kernel.Reason -clike '*部品の表に無い') ('(12) ' + $name + ': 表に無い kernel なので、部品では絞らない: ' + $kernel.Reason)
 }
@@ -930,8 +932,8 @@ foreach ($name in @('rhelkernel', 'amazonkernel')) {
     # 部品を1つずつ、modprobe の答えと比べます。
     $count = 0
     foreach ($line in (Read-CWText -Path (Join-Path $wslFolder ($name + '.deps'))).Trim().Split("`n")) {
-        # 答えの1行は、初めが部品の名前で、その後ろが、読み込む順に並べた部品です。
-        # いっしょに要る部品が先で、自分が最後です。
+        # 答えの1行は、初めが部品の名前で、その後ろが、その部品と、いっしょに読み込む部品のすべてです。
+        # 読み込む順に並んでいます。
         # 例: xfs libcrc32c xfs
         # 一覧のほうは、いっしょに要る部品を、次々にたどって集めます（$found）。部品の名前でないものは、
         # 頼むときの名前として探します。「-」と「_」は、同じものなので、「_」にそろえます。

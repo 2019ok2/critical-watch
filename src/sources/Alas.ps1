@@ -10,7 +10,7 @@
 # 読んだ結果は、2種類の観測（脆弱性1件分の情報）にします。
 # - 勧告の観測: 修正版の出たパッケージと、深刻度を持ちます。深刻度をここに持たせるのは、CVE ごとではなく、
 #   勧告に付いているためです。
-# - CVE の観測: その CVE が、Amazon Linux のどのパッケージに影響するかだけを持ちます。
+# - CVE の観測: その CVE が、Amazon Linux のどのパッケージに影響するかと、勧告のページの URL だけを持ちます。
 # 勧告は、修正版が出たときに公開されます。そこで、どの行も、修正版の有無は「出ている」（Fixed）
 # とします（設計書 5.1）。
 #
@@ -19,21 +19,24 @@
 # （updateinfo.xml.gz）も読みます。勧告ごとに、パッケージの名前と版が書いてあるファイルです。
 #
 # 形の崩れた勧告は、中身を推測で補わず、読めない記録にします。ほかの勧告は、そのまま使います。
-# 全体が読めないときは、エラーとして止めます。その回の調査は「取得できず」になります。
+# 一覧の全体が読めないときは、エラーとして止めます。その回の調査は「取得できず」になります。
+# 更新情報だけが読めないときは、調査の部品が、それを読めない記録にして、勧告の調査を続けます。
 #
 # この部品は、src\Observations.ps1（観測と、読めない記録の形）を使います。
 # 「設計書」は docs/design.md です。くわしい決まりは、その 5.1 と 7.1 にあります。
 # 記号と用語の読み方は、docs/code-guide.md にあります。
 
-# 勧告の一覧（RSS）の場所と、勧告1件ずつのページが並ぶ場所です。勧告のページは、この後ろに「<勧告の ID>.html」
-# を付けた場所にあります。
+# 1つ目は、勧告の一覧（RSS）の場所です。
+# 2つ目は、勧告1件ずつのページが並ぶ場所です。後ろに「<勧告の ID>.html」を付けると、
+# その勧告のページの場所になります。
 $script:CWAlasUrl = 'https://alas.aws.amazon.com/AL2023/alas.rss'
 $script:CWAlasAdvisoryUrl = 'https://alas.aws.amazon.com/AL2023/'
 # パッケージの置き場の、今の場所を書いた1行だけのファイルです。置き場の場所は、中身が変わるたびに変わるので、
 # 先にこの1行を読みます。
 $script:CWAlasMirrorUrl = 'https://cdn.amazonlinux.com/al2023/core/mirrors/latest/x86_64/mirror.list'
 # その1行が、正しい場所の形かを見分けるための、文字の並びの型（正規表現）です。
-# 「https://cdn.amazonlinux.com/al2023/core/guids/」の後に、64文字の英数字と「/x86_64/」が続くものに当たります。
+# 「https://cdn.amazonlinux.com/al2023/core/guids/」の後に、数字か a から f の英字が64文字と、「/x86_64」
+# が続くものに当たります。終わりの「/」は、あっても無くてもかまいません。
 $script:CWAlasMirrorPattern = '^https://cdn\.amazonlinux\.com/al2023/core/guids/[0-9a-f]{64}/x86_64/?$'
 # 勧告の ID の形です。例: ALAS2023-2026-1234。kernel を動かしたまま直す修正（ALAS2023LIVEPATCH-…）と、
 # NVIDIA の部品（ALAS2023NVIDIA-…）の勧告にも当たります。
@@ -89,13 +92,13 @@ function ConvertFrom-CWAlasUpdates {
                 $found[$id] = $entry
             }
             # パッケージが出てきたら、エポック、版、リリースをつないで、1つの文にします。
-            # つないだ結果の形も確かめます。
+            # 例: 1:3.0.8-1.amzn2023.0.5。つないだ結果がこの形でないときと、名前が無いときは、止めます。
             elseif ($reader.LocalName -ceq 'package') {
                 $version = $reader.GetAttribute('epoch') + ':' + $reader.GetAttribute('version') + '-' + $reader.GetAttribute('release')
                 $name = $reader.GetAttribute('name')
                 if (-not $name -or $version -cnotmatch '^[0-9]+:[^:/ -]+-[^:/ -]+$') { throw ('Amazon の更新情報の、パッケージの版の形が違います: ' + $name + ' ' + $version) }
                 # 同じ名前のパッケージは、CPU の種類ごとに1つずつ出てきます。版が違っていれば、
-                # どちらか決められないので、空の文字にして「使わない」とします。次の行では、
+                # どちらか決められないので、空の文字にして「使わない」とします。その下の行では、
                 # 勧告のすべてのパッケージが同じ版かを見ています。
                 if ($entry.Own.ContainsKey($name) -and $entry.Own[$name] -cne $version) { $entry.Own[$name] = '' } else { $entry.Own[$name] = $version }
                 if ($null -eq $entry.Only) { $entry.Only = $version } elseif ($entry.Only -cne $version) { $entry.Same = $false }
@@ -123,7 +126,8 @@ function Get-CWAlasFixText {
     # - 元のパッケージと同じ名前のパッケージがあれば、その版を使う
     # - 無ければ、勧告のすべてのパッケージが同じ版のときだけ、その版を使う
     # - どちらでもなければ、決めずに、値なし（$null）を返す
-    # 版が決まらない勧告は、更新済みとは見なされず、いつも知らせるものに残ります（設計書 7.1）。
+    # 更新情報に載っていない勧告（ALAS2023LIVEPATCH-… など）も、値なしです。版が決まらない勧告は、
+    # 更新済みとは見なされず、いつも知らせるものに残ります（設計書 7.1）。
     #
     # 受け取る値
     #   Updates: 上の ConvertFrom-CWAlasUpdates が返した表

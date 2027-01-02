@@ -9,8 +9,9 @@
 # 1. すべての文書の名前と、変わった時刻の一覧（changes.csv）を頼む。前から変わっていなければ、ここで終わる
 # 2. 前に読んだときと比べて、新しい文書と、変わった文書だけを受け取る。初めての回は、
 #    すべて受け取る（約4万個、約8分）
-# 3. 前の調査で分かっている全体に、いま読んだ文書の分を重ねる。記録には、いつも、今の全体を書く（Records）。
-#    どの文書を、いつの時刻で読んだかも書く（Read）
+# 3. 前の調査で分かっている全体に、いま読んだ文書の分を重ねる。記録には、変わった分だけでなく、
+#    今の全体を書く（Records）。どの文書を、いつの時刻で読んだかも書く（Read）。前の記録と同じだった回は、
+#    Records を書かない
 #
 # その日の最初の調査では、changes.csv を必ず受け取り直して、前に読んだものと比べます。AWS の「変わっていない」
 # という答えだけに頼らないためです（設計書 7.1）。
@@ -58,7 +59,8 @@ function Merge-CWAlasVexRows {
     # 前に影響ありだったパッケージが、新しい文書の「影響あり」から消えていることがあります。そのときは、
     # 次のようにします。
     # - 「影響なし」に書いてあれば、影響なしの行に直す
-    # - どこにも書いていなければ、修正版が出たときなので、行を残して、消えた目印（Gone）を付ける
+    # - 「影響なし」にも書いていなければ、修正版が出たときなので、行を残して、消えた目印（Gone）を付ける
+    # 前に調査中だったパッケージの行も、同じに扱います。
     # 消えたことだけで、影響が無くなったとは決めません。修正版が出たかは、ALAS の勧告で決めます（設計書 7.1）。
     # 目印のある行は、同じパッケージの勧告の修正版がすべてのサーバーに入ったときに、判定が、
     # 更新済みとして除きます（設計書 7.4）。
@@ -105,9 +107,9 @@ function Invoke-CWAlasVexInvestigation {
     # Plan には前の更新時刻と印が、Previous には前の調査の記録が入っています。
     return Invoke-CWListInvestigation -Context $Context -Source 'AmazonLinuxVEX' -Read {
         param($Context, $Plan, $Previous)
-        # 文書の一覧（changes.csv）を頼みます。前の調査で読めなかった文書があれば、前の印を付けずに頼みます
-        # （-Unconditional）。一覧が変わっていなくても、その文書をもう一度受け取るためです。「変わっていない」
-        # （304）と答えが来たら、ここで終わります。
+        # 文書の一覧（changes.csv）を頼みます。前の調査で読めなかった文書があれば、前の更新時刻や印を付けずに
+        # 頼みます（-Unconditional）。一覧が変わっていなくても、その文書をもう一度受け取るためです。
+        # 「変わっていない」（304）と答えが来たら、ここで終わります。
         $again = $null -ne $Previous -and (Get-CWItems $Previous['Unread']).Length -gt 0
         $changes = Get-CWSiteResponse -Context $Context -Plan $Plan -Url ($script:CWAlasVexUrl + 'changes.csv') -Unconditional:$again
         if ($changes.Status -eq 304) { return @{ Same = $true } }

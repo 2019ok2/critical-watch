@@ -60,7 +60,7 @@ $script:CWOtherNames = @{
     'node js' = @('nodejs node'); 'nodejs' = @('nodejs node', 'node js')
     'python' = @('cpython'); 'cpython' = @('python')
     'docker' = @('docker engine', 'moby'); 'docker engine' = @('docker', 'moby'); 'docker ce' = @('docker', 'docker engine', 'moby'); 'moby' = @('docker', 'docker engine')
-    # Java を表す名前です。どれを設定に書いても、上の CWJavaNames の4つで当てます。
+    # Java を表す名前です。どれを設定に書いても、その名前のほかに、上の CWJavaNames の4つでも当てます。
     'java' = $script:CWJavaNames; 'java se' = $script:CWJavaNames; 'oracle java' = $script:CWJavaNames; 'oracle java se' = $script:CWJavaNames
     'jdk' = $script:CWJavaNames; 'oracle jdk' = $script:CWJavaNames; 'jre' = $script:CWJavaNames; 'oracle jre' = $script:CWJavaNames; 'openjdk' = $script:CWJavaNames
     'corretto' = $script:CWJavaNames; 'amazon corretto' = $script:CWJavaNames; 'temurin' = $script:CWJavaNames; 'eclipse temurin' = $script:CWJavaNames

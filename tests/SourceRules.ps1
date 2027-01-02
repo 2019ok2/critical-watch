@@ -225,8 +225,8 @@ function Get-CWTextRuleViolations {
     foreach ($place in $places) {
         $texts = $place.FindAll({ param($node) ($node -is [Management.Automation.Language.StringConstantExpressionAst] -and $node.StringConstantType -ne 'BareWord') -or $node -is [Management.Automation.Language.ExpandableStringExpressionAst] }, $true)
         foreach ($text in $texts) {
-            # 「$name」のように埋め込んだ変数は、画面では値に置き換わります。文ではないので、
-            # 除いてから調べます。
+            # 「$name」や「$( )」のように、文の中に埋め込んだ変数や式は、画面では値に置き換わります。
+            # 文ではないので、除いてから調べます。
             $words = [regex]::Replace([string]$text.Value, '\$(\{[^}]*\}|\([^)]*\)|[\w:]+)', '')
             if ($words -match '[A-Za-z]{2,}' -and $words -notmatch $japanese) {
                 $found.Add(('{0}:{1} R10 日本語の無い文: {2}' -f $name, $text.Extent.StartLineNumber, $text.Extent.Text.Split("`n")[0].Trim()))

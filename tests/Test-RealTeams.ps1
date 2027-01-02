@@ -133,8 +133,9 @@ function Assert-NoUrl {
 }
 
 # まず、URL の保存と、元に戻すことを確かめます。使うのは、つながらない送り先の URL（deadUrl）です。「.invalid」
-# で終わる名前のサーバーは、世の中に無いと決まっています。暗号化には、この PC の Windows に入っている仕組み
-# （DPAPI）を、そのまま使います。
+# で終わる名前は、インターネットの決まり（RFC 2606）で、試すときなどのために取ってあり、
+# 本物のサーバーには使われません。暗号化には、この PC の Windows に入っている仕組み（DPAPI）を、
+# そのまま使います。
 # 保存する前は「無い」と答え、保存した後は、元と同じ URL を返すはずです。
 $alSettings = New-TestSettings -Name 'al2023.json' -Product 'Amazon Linux 2023'
 $deadSecrets = Join-Path $root 'secrets-dead'

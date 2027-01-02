@@ -39,7 +39,8 @@ function ConvertFrom-CWOracleRss {
     # 場所を読み込ませる書き方（DTD と、外部の参照）があります。ここでは、それを受け付けません。
     $settings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
     $settings.XmlResolver = $null
-    # 全体を XML として読み解き、項目を取り出します。1つも無ければ、別のものを受け取ったと考えて止めます。
+    # 全体を XML として読み解き、項目を取り出します。1つも無ければ、想定した形ではないので、
+    # エラーとして止めます。
     $xml = New-Object Xml.XmlDocument
     $xml.XmlResolver = $null
     $reader = [Xml.XmlReader]::Create((New-Object IO.StringReader($Text.TrimStart([char]0xFEFF))), $settings)

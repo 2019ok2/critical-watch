@@ -99,7 +99,8 @@ function Add-TestDocument([string]$Url, [string]$Text) {
             if ($part.Value.Contains('no_fix_planned')) { $fix = 'NoPlan' }
             foreach ($name in $script:package.Matches($part.Groups[2].Value + $part.Groups[3].Value)) { if ($own.Packages.ContainsKey($name.Groups[1].Value)) { $own.Packages[$name.Groups[1].Value] = $fix } }
         }
-        # スコアは、文書の初めに出てくる基本値（baseScore）です。
+        # スコアは、文書の中で、最初に出てくる基本値（baseScore）です。
+        # 例: 「"baseScore": 7.8」からは 7.8 を取り出す
         $own.Score = [double]::Parse([regex]::Match($Text, '"baseScore":\s*"?([0-9.]+)').Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
     }
     $script:counted[$cve] = $own
