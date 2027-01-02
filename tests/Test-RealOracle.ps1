@@ -16,11 +16,13 @@
 #       前の記録の記載が使われる。続けて収集すると「変わっていない」で終わり、受け取れるように
 #       なると、読み直す。
 #   (7) 文書のサーバーが応答しないときは、1つ目の文書でやめて、「取得できず」になる。
+#   (8) 読めない文書が続いている間に、取得できない回が来て、その回に通知の範囲を広げても、監視の開始の「確かめていない範囲」に、
+#       取得できないことと、読めない文書の数を書く。「全件」を確かめたとは書かない。
 # 収集に渡す通信の部品は、実際の通信の部品（Invoke-CWHttpGet）を呼び、受け取った応答を控える
 # だけで、応答は変えない。偽の取得元も、手で作ったデータも使わない。
 # (5) の、文書が途中から読めなくなることは、実際には起きるのを待てない。実際の文書を1つ除いて
 # 合わせることで、その代わりにする。
-# (6) は、文書1つの要求だけを、Oracle の、存在しない URL に向けて、本物の 404 を受け取る。(7) は、
+# (6) と (8) は、文書1つの要求だけを、Oracle の、存在しない URL に向けて、本物の 404 を受け取る。(7) と (8) は、
 # 文書の要求を、つながらない宛先（この PC の、使っていないポート）に向ける。応答は作らない。
 #   動かし方: tests\Test-RealOracle.ps1 -Online
 param([switch]$Online)
@@ -299,5 +301,30 @@ $seventh = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath
 Assert-CWEqual 'Failed' $seventh['Result'] '(7) 応答が無ければ、「取得できず」。'
 Assert-CWEqual 1 $script:asked '(7) 応答が無ければ、次の文書を求めない。'
 Write-Output '確かめた: (7) 応答が無いときは、1つ目の文書でやめる'
+
+# (8) 文書の1つが 404 の回の後、応答しない回に、すぐに知らせるスコアの下限を下げる。
+$eighth = Read-TestSite (Invoke-CWCollection -DataDirectory $data -SettingsPath $settingsPath -Source 'OracleMySQL' -Fetch $turn -Clock { [DateTimeOffset]::UtcNow.AddDays(4) } -Echo)
+Assert-CWEqual ($names.ToArray() -join '、') (Get-TestUnread $eighth) '(8) 読めない記録に、受け取れない文書がある。'
+$widePath = Join-Path $root 'settings-wide.json'
+Write-CWNewFile -Path $widePath -Text (ConvertTo-CWJson ([ordered]@{
+            Products = @([ordered]@{ Name = 'MySQL'; Version = '8.4.13'; Except = @() }); Software = @(); UrgentScore = 7.0
+            ScoreChange = [ordered]@{ Notify = $true; Direction = 'Both'; MinimumDifference = 0.1; NotifyNewScorer = $true }
+        }))
+$wide = Invoke-CWCollection -DataDirectory $data -SettingsPath $widePath -Source 'OracleMySQL' -Fetch $silence -Clock { [DateTimeOffset]::UtcNow.AddDays(5) } -Echo
+Assert-CWEqual 'Failed' (Read-TestSite $wide)['Result'] '(8) 下限を下げた回は、「取得できず」。'
+Assert-CWTrue $wide.Start '(8) 下限を下げたので、監視の開始を知らせる。'
+$ranges = [Collections.Generic.List[string]]::new()
+foreach ($message in (Get-CWItems (Read-CWJsonFile -Path (Join-Path $data ('judgements\' + $wide.JudgementId + '.json'))).Value['Messages'])) {
+    foreach ($block in (ConvertFrom-CWJson -Text ([string]$message['Text']))['attachments'][0]['content']['body']) {
+        if ($block.ContainsKey('inlines') -and [string]$block['inlines'][0]['text'] -cmatch '^確かめ(た|ていない)範囲: ') { $ranges.Add([string]$block['inlines'][0]['text']) }
+    }
+}
+$shown = $ranges.ToArray() -join [Environment]::NewLine
+Assert-CWEqual 2 $ranges.Count ('(8) 監視の開始に、確かめた範囲と、確かめていない範囲がある。実際: ' + $shown)
+Write-Output ('監視の開始の文 (8):' + [Environment]::NewLine + $shown)
+Assert-CWTrue ($ranges[1].Contains('Oracle の読めない記録 ' + $names.Count + '件')) '(8) 取得できない回でも、続いている読めない文書の数を書く。'
+Assert-CWTrue ($ranges[1] -cmatch 'Oracle は \d{4}-\d{2}-\d{2} \d{2}:\d{2} から取得できず（前に取れた内容を使った）') '(8) 取得できないことを、確かめていない範囲に書く。'
+Assert-CWTrue (-not $ranges[0].Contains('Oracle')) '(8) 取得できない取得元を、「全件」を確かめたと書かない。'
+Write-Output '確かめた: (8) 取得できない回の、監視の開始の「確かめていない範囲」'
 
 Write-Output ('合格 Test-RealOracle（PowerShell ' + $PSVersionTable.PSVersion + '）: 文書 ' + ($own.Count + $broken.Count) + ' 個、読めない文書 ' + $broken.Count + ' 個、MySQL の CVE ' + $expected.Count + ' 件')

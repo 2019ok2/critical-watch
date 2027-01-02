@@ -871,10 +871,13 @@ function Get-CWNoticeLevel {
 }
 
 function Get-CWNoticeOrder {
-    # KEV、重大、重要の順に、それぞれスコアの高い順、最後にキーの順に並べる（5.5、5.8）。
+    # KEV、公開元の評価が Critical の重大、ほかの重大、重要の順に、それぞれスコアの高い順、最後にキーの順に並べる（5.5、5.8）。
     param([Parameter(Mandatory = $true)]$Judgment, [Parameter(Mandatory = $true)][string]$Key, [Parameter(Mandatory = $true)][string]$Level)
-    $group = 2
-    if ($Level -ceq 'Critical') { $group = 1 }
+    $group = 3
+    if ($Level -ceq 'Critical') {
+        $group = 2
+        foreach ($name in $Judgment.Related) { if ([string]$Judgment.Products[$name].Rating -ceq 'Critical') { $group = 1 } }
+    }
     if ($Judgment.KevAdded) { $group = 0 }
     $score = [decimal]0
     if ($null -ne $Judgment.MaxScore) { $score = [decimal]$Judgment.MaxScore }

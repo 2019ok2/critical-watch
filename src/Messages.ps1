@@ -639,32 +639,36 @@ function Get-CWItemPackages {
 }
 
 function Get-CWPackageGroups {
-    # 監視の開始の件（Items。スコアの高い順）を、パッケージごとにまとめる。並びは、悪用を確認済みのもの、いちばん
+    # 監視の開始の件（Items。スコアの高い順）を、パッケージごとにまとめる。並びは、悪用を確認済みのもの、公開元の評価が Critical のもの、いちばん
     # 高いスコア、件数の順。同じパッケージの中は、更新できる、再起動が要る、不明、確かめられない、修正待ち、予定なしの順。
-    # 返すもの: @{ Order; Product; Package; Fix; Top = いちばん高いスコア（無ければ $null）; Kev、Keys = CVE の一覧 } の一覧。
+    # 返すもの: @{ Order; Product; Package; Fix; Top = いちばん高いスコア（無ければ $null）; Rater = 評価を Critical とした公開元（無ければ空）; Rated = その件数;
+    # Kev、Keys = CVE の一覧 } の一覧。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Items)
     $packages = [ordered]@{}
     $groups = [ordered]@{}
     foreach ($item in $Items) {
         foreach ($part in (Get-CWItemPackages $item)) {
             $name = $part.Package + '|' + $part.Product
-            if (-not $packages.Contains($name)) { $packages[$name] = @{ Kev = 0; Top = [decimal]0; Count = 0 } }
+            if (-not $packages.Contains($name)) { $packages[$name] = @{ Kev = 0; Rated = 0; Top = [decimal]0; Count = 0 } }
             $own = $packages[$name]
             $own.Count++
             if ($item['KevAdded']) { $own.Kev = 1 }
             $score = $part.Entry['MaxScore']
             if ($null -ne $score -and [decimal]$score -gt $own.Top) { $own.Top = [decimal]$score }
+            $rated = [string]$part.Entry['Rating'] -ceq 'Critical'
+            if ($rated) { $own.Rated = 1 }
             $id = $name + '|' + $part.Fix
-            if (-not $groups.Contains($id)) { $groups[$id] = [ordered]@{ Order = $name; Product = $part.Product; Package = $part.Package; Fix = $part.Fix; Top = $null; Kev = [Collections.Generic.List[string]]::new(); Keys = [Collections.Generic.List[string]]::new() } }
+            if (-not $groups.Contains($id)) { $groups[$id] = [ordered]@{ Order = $name; Product = $part.Product; Package = $part.Package; Fix = $part.Fix; Top = $null; Rater = ''; Rated = 0; Kev = [Collections.Generic.List[string]]::new(); Keys = [Collections.Generic.List[string]]::new() } }
             $group = $groups[$id]
             if ($null -ne $score -and ($null -eq $group.Top -or [decimal]$score -gt $group.Top)) { $group.Top = [decimal]$score }
+            if ($rated) { $group.Rater = [string]$part.Entry['Rater']; $group.Rated++ }
             if ($item['KevAdded']) { $group.Kev.Add([string]$item['Key']) } else { $group.Keys.Add([string]$item['Key']) }
         }
     }
     $places = @{ Fixed = 0; Restart = 1; Unknown = 2; Unsure = 3; Pending = 4; NoPlan = 5 }
     foreach ($group in $groups.Values) {
         $own = $packages[$group.Order]
-        $group.Order = [string]::Format($script:CWShownInvariant, '{0}|{1:000.0}|{2:0000000}|{3}|{4}', (1 - $own.Kev), (100 - $own.Top), (9999999 - $own.Count), $group.Order, $places[$group.Fix])
+        $group.Order = [string]::Format($script:CWShownInvariant, '{0}|{1}|{2:000.0}|{3:0000000}|{4}|{5}', (1 - $own.Kev), (1 - [Math]::Max($own.Rated, $own.Kev)), (100 - $own.Top), (9999999 - $own.Count), $group.Order, $places[$group.Fix])
     }
     return , (Get-CWOrdered ([object[]]@($groups.Values)))
 }
@@ -688,6 +692,7 @@ function Get-CWPackageLines {
         $name = ($names[$texts[$i]].ToArray() -join '、') + '（' + $group.Product + '）  ' + $script:CWFixLabels[$group.Fix]
         $head = $name + '・' + ($group.Kev.Count + $group.Keys.Count) + '件'
         if ($null -ne $group.Top) { $head += '・最高 ' + (Format-CWScoreValue $group.Top) }
+        if ($group.Rated -gt 0) { $head += '・' + $group.Rater + ' の評価 Critical ' + $group.Rated + '件' }
         $count = 0
         foreach ($part in @(@('悪用確認済み: ', $group.Kev), @('', $group.Keys))) {
             if ($part[1].Count -eq 0) { continue }
@@ -764,7 +769,8 @@ function Get-CWStartItemLine {
     $parts = [Collections.Generic.List[string]]::new()
     $parts.Add(($names.ToArray() -join '、'))
     if ($null -ne $Item['MaxScore']) { $parts.Add('CVSS ' + (Format-CWScoreValue $Item['MaxScore'])) }
-    elseif ($null -ne $rating) { $parts.Add($rating.Rater + ' の評価 ' + $rating.Level) }
+    # 評価が Critical なら、スコアがあっても書く。低いスコアだけでは、すぐに知らせる理由が分からないため。
+    if ($null -ne $rating -and ($null -eq $Item['MaxScore'] -or $rating.Level -ceq 'Critical')) { $parts.Add($rating.Rater + ' の評価 ' + $rating.Level) }
     if ($Item['KevAdded']) { $parts.Add('KEV') }
     # 更新できるか。製品で違うときは、製品ごとに書く。
     $fixes = [Collections.Generic.List[string]]::new()
@@ -823,7 +829,7 @@ function Format-CWListLine {
 
 function Get-CWStartScopeLines {
     # 監視の開始の、確かめた範囲と確かめていない範囲（5.5）。Coverage: 使う取得元ごとに1つ。
-    # @{ Source; Read = 最後まで取れたか; Unread = 読めない記録の数;
+    # @{ Source; Read = 最後まで取れたことがあるか; FailedSince = 取得できない間が始まった判定の回（今回取れていれば $null）; Unread = 続いている読めない記録の数;
     #    Since = NVD のとき、@{ Name; Since; Versioned = 設定に版を書いたか } の一覧; Pending = NVD がまだ確かめていない名前 }。
     # Counts: @{ Products; Software }（監視製品の数）。
     param([AllowEmptyCollection()][object[]]$Coverage = @(), [AllowNull()]$Counts, [Parameter(Mandatory = $true)][TimeZoneInfo]$Zone)
@@ -834,6 +840,9 @@ function Get-CWStartScopeLines {
         $label = Get-CWSourceLabel ([string]$entry['Source'])
         $since = Get-CWItems $entry['Since']
         $pending = Get-CWItems $entry['Pending']
+        # 前に取れた内容で判定した取得元。それより後の変更は入っていないので、「全件」とは書かない。
+        $stale = ''
+        if ($entry['Read'] -and $entry['FailedSince']) { $stale = ' は ' + (Format-CWShownTime -Time $entry['FailedSince'] -Zone $Zone) + ' から取得できず（前に取れた内容を使った）' }
         if ([string]$entry['Source'] -ceq 'NVD') {
             # 版を書いたソフトは、すべての年を確かめている。最近のものに限るのは、版で決められないものだけ（7.1）。
             $all = [string[]]@(foreach ($item in $since) { if ($item['Versioned']) { [string]$item['Name'] } })
@@ -855,8 +864,10 @@ function Get-CWStartScopeLines {
                 }
             }
             if ($pending.Count -gt 0) { $unchecked.Add($label + ' は、' + ($pending -join '、') + ' をまだ確かめていない') }
+            if ($stale) { $unchecked.Add($label + $stale) }
         }
         elseif (-not $entry['Read']) { $unchecked.Add($label + ' は取得できず') }
+        elseif ($entry['FailedSince']) { $unchecked.Add($label + $stale) }
         # AWS のページは、直った CVE のすべてを載せてはいないので、「全件」とは書かない（7.1）。
         elseif ([string]$entry['Source'] -ceq 'RdsMySQL') { $checked.Add($label + ' は AWS のページにある分') }
         else { $whole.Add($label) }
@@ -968,6 +979,7 @@ function New-CWStartMessages {
         $text = (Get-CWShortText -Text $group.Package -Length $script:CWToastDetailLength) + '（' + $group.Product
         if ($group.Kev.Count -gt 0) { $text += '。悪用確認済み ' + $group.Kev.Count + '件' }
         if ($null -ne $group.Top) { $text += '。最高 ' + (Format-CWScoreValue $group.Top) }
+        if ($group.Rated -gt 0) { $text += '。' + $group.Rater + ' の評価 Critical ' + $group.Rated + '件' }
         $top.Add($text + '。' + $script:CWFixLabels[$group.Fix] + '）')
     }
     if ($top.Count -gt 0) { $first.Add('先に対応するパッケージ: ' + ($top.ToArray() -join '、')) }
