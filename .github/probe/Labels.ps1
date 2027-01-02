@@ -33,7 +33,9 @@ function Read-Strings([string]$Path) {
 function Read-Native([string]$Path, [string]$Pattern) {
     # 実行ファイルの言葉のファイル（.mui と .pri）の中の、Unicode の文のうち、Pattern に合うもの。
     $bytes = [IO.File]::ReadAllBytes($Path)
-    $found = foreach ($shift in 0, 1) { foreach ($hit in [regex]::Matches([Text.Encoding]::Unicode.GetString($bytes, $shift, $bytes.Length - $shift - (($bytes.Length - $shift) % 2)), '[\u0020-\u007E\u3000-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]{2,160}')) { if ($hit.Value -match $Pattern) { $hit.Value } } }
+    # .pri は、文を UTF-8 で持つことがあるので、両方で読む。
+    $found = @(foreach ($hit in [regex]::Matches([Text.Encoding]::UTF8.GetString($bytes), '[\u0020-\u007E\u3000-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]{2,160}')) { if ($hit.Value -match $Pattern) { $hit.Value } })
+    $found += foreach ($shift in 0, 1) { foreach ($hit in [regex]::Matches([Text.Encoding]::Unicode.GetString($bytes, $shift, $bytes.Length - $shift - (($bytes.Length - $shift) % 2)), '[\u0020-\u007E\u3000-\u30FF\u4E00-\u9FFF\uFF00-\uFFEF]{2,160}')) { if ($hit.Value -match $Pattern) { $hit.Value } } }
     $found | Select-Object -Unique
 }
 
@@ -43,7 +45,7 @@ Write-Host '######## タスク スケジューラ'
 foreach ($file in @($satellites | Where-Object { $_.Name -match '^(TaskScheduler|MIGUIControls)\.' })) {
     Write-Host ('==== ' + $file.FullName)
     # 画面の部品の名前（Microsoft.Windows.ManagementUI.CombinedControls.ControlTaskGeneral など）は、初めを省いて出す。
-    Read-Strings $file.FullName | Where-Object { ($_ -split ' \| ')[0] -match '(?i)task|trigger|action|schedul|MIGUICommon|calendar|duration|credential' } | ForEach-Object { $_ -replace '^Microsoft\.Windows\.ManagementUI\.CombinedControls\.', '' } | ForEach-Object { if ($_.Length -gt 320) { $_.Substring(0, 320) + '…' } else { $_ } } | Write-Host
+    Read-Strings $file.FullName | Where-Object { $_ -notlike '* | >>*' } | ForEach-Object { $_ -replace '^Microsoft\.Windows\.ManagementUI\.CombinedControls\.', '' } | ForEach-Object { if ($_.Length -gt 320) { $_.Substring(0, 320) + '…' } else { $_ } } | Write-Host
 }
 Write-Host '######## PowerShell の文'
 $said = @{ ja = '実行が無効|デジタル署名|存在しません|認識されません|変更しますか|インストールしてください|すべて続行|はい\(|実行ポリシー'; en = 'is disabled on this system|digitally signed|does not exist|is not recognized|change the execution policy|Install the latest' }
@@ -71,6 +73,7 @@ foreach ($path in ('C:\Windows\System32\' + $tag + '\zipfldr.dll.mui'), ('C:\Win
 }
 Write-Host '######## Windows の「設定」'
 $pages = @(Get-ChildItem C:\Windows\SystemResources, C:\Windows\ImmersiveControlPanel, ('C:\Windows\System32\' + $tag) -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)setting' -and $_.FullName -match ('(?i)' + $tag) })
+Write-Host ('見るファイル ' + $pages.Count + ' 個。.pri は ' + @($pages | Where-Object { $_.Extension -eq '.pri' }).Count + ' 個')
 foreach ($file in $pages) {
     $hits = @(Read-Native $file.FullName (@{ ja = '応答不可|^通知$|^電源|スリープ|休止|^システム$|アプリやその他の送信者'; en = 'Do not disturb|^Notifications$|^Power|[Ss]leep|^System$|Notifications from apps' }[$Culture]) | Select-Object -First 60)
     if ($hits.Count -eq 0) { continue }
