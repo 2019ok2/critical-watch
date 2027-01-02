@@ -1,12 +1,12 @@
-# 試し用。入れない。期間の途中で更新が止まった機械が答えたときの、2つの版のコードの違いを見る。要求は、7秒おきに、多くて100回ほど。
-name: 試し（途中で止まった機械）
+# 試し用。入れない。仕上げたコードで、直す前と後を、同じ時間帯に、もう一度比べる。その後で、仕上げたテストを1回動かす。
+name: 試し（仕上げたコード）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  inside:
-    name: 途中で止まった機械
+  compare:
+    name: 直す前と後
     runs-on: windows-2025
     timeout-minutes: 40
     concurrency: { group: nvd, queue: max }
@@ -14,11 +14,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { path: probe }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: 483b702fb9a5d682c4530419cf337bde9b5a60da, path: before }
+        with: { ref: rebuild, path: before }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { ref: claude/nvd-ask-again, path: after }
-      - name: 比べる
+      - name: 直す前と後を比べる
         shell: powershell
         run: |
           [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          & "$env:GITHUB_WORKSPACE\probe\probe\inside.ps1" -Before "$env:GITHUB_WORKSPACE\before" -After "$env:GITHUB_WORKSPACE\after"
+          & "$env:GITHUB_WORKSPACE\probe\probe\before-after.ps1" -Before "$env:GITHUB_WORKSPACE\before" -After "$env:GITHUB_WORKSPACE\after"
+  test:
+    name: 取りこぼしのテスト
+    needs: compare
+    if: always()
+    runs-on: windows-2025
+    timeout-minutes: 40
+    concurrency: { group: nvd, queue: max }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: claude/nvd-ask-again, path: after }
+      - name: テストを動かす
+        shell: powershell
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          & powershell.exe -NoProfile -File "$env:GITHUB_WORKSPACE\after\tests\Test-RealNvd.ps1" -Online
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

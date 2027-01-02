@@ -31,16 +31,16 @@ function Invoke-Try([string]$Name, [string]$Root, $Range, [int]$Times, [string]$
     $script:asks = 0
     $context = [ordered]@{
         Fetch = { param($Request) $script:asks++; $answer = Invoke-CWHttpGet -Url ([string]$Request['Url']); $script:received = [DateTimeOffset]::UtcNow; $answer }
-        Clock = { [DateTimeOffset]::UtcNow }; Wait = { param($Seconds) Start-Sleep -Milliseconds ([int]($Seconds * 1000)) }; Echo = $false; Log = $log; NvdReceived = $script:received
+        Clock = { [DateTimeOffset]::UtcNow }; Wait = { param($Seconds) Start-Sleep -Milliseconds ([int]($Seconds * 1000)) }; Echo = $false; Log = $log; NvdReceived = $script:received; Zone = [TimeZoneInfo]::Utc
     }
     $good = 0; $stale = 0; $failed = 0; $all = 0
     for ($try = 1; $try -le $Times; $try++) {
-        $script:asks = 0
+        $script:asks = 0; $script:got = @{}
         try {
-            $read = Read-CWNvdRange -Context $context -Start $Range[0] -End $Range[1] -Label $Name -Parse { param($Text) $script:text = $Text; ConvertFrom-CWNvdScorePage -Text $Text }
+            $read = Read-CWNvdRange -Context $context -Start $Range[0] -End $Range[1] -Label $Name -Parse { param($Text) foreach ($item in (ConvertFrom-Json $Text).vulnerabilities) { $script:got[[string]$item.cve.id] = $item.cve.lastModified }; ConvertFrom-CWNvdScorePage -Text $Text }
             # 受け入れた応答を、別の道具で読む。
             $old = 0
-            foreach ($item in (ConvertFrom-Json $script:text).vulnerabilities) { $time = $item.cve.lastModified; if ($time -is [datetime]) { $time = $time.ToString('yyyy-MM-ddTHH:mm:ss.fff', $invariant) }; if ([string]$time -lt $Range[0].UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $invariant)) { $old++ } }
+            foreach ($time in @($script:got.Values)) { if ($time -is [datetime]) { $time = $time.ToString('yyyy-MM-ddTHH:mm:ss.fff', $invariant) }; if ([string]$time -lt $Range[0].UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $invariant)) { $old++ } }
             if ($old -gt 0) { $stale++ } else { $good++ }
             $note = '読めた ' + $read.Total + ' 件。変わる前の中身のもの ' + $old + ' 件'
         }
