@@ -6,6 +6,8 @@
 #   (3) CVE、パッケージ、修正版の有無、スコアが、テストが数えたものと、すべて同じ。
 #   (4) 続けて動かすと、変わっていないので、文書を取らない。1日後と2日後の収集も、変わったものだけを取る。
 #   (5) 読んだ時刻が違う文書と、読んでいない文書を、もう一度取り、同じ内容になる（前の記録の時刻だけを変えて確かめる）。
+#   (6) 最後に求めた文書だけが受け取れない回: その文書が、黙って抜けずに、読めない記録になり、次の収集で読み直す。その1個の要求だけを、
+#       AWS の、存在しないファイルに向けて、本物の失敗の応答を受け取る。
 # 取った記録は、ほかのテストが使う（tests\RealCount.ps1 の Copy-TestVex）。
 #   動かし方: tests\Test-RealAlasVex.ps1 -Online
 param([switch]$Online)
@@ -29,6 +31,7 @@ Write-CWNewFile -Path $settingsPath -Text (ConvertTo-CWJson ([ordered]@{
         }))
 $script:asked = 0
 $script:cutAfter = -1
+$script:loseLast = $false
 $script:counted = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
 $script:affected = [regex]::new('"known_affected":\s*\[([^\]]*)\]', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
 $script:remedy = [regex]::new('"category":\s*"(none_available|no_fix_planned)"[^\[\]{}]*"product_ids":\s*\[([^\]]*)\]|"product_ids":\s*\[([^\]]*)\][^\[\]{}]*"category":\s*"(none_available|no_fix_planned)"', [Text.RegularExpressions.RegexOptions]::CultureInvariant)
@@ -54,7 +57,10 @@ $fetch = {
     if ($null -eq $Request['Urls']) { return (& $script:testReceive $Request) }
     $urls = $Request['Urls']
     if ($script:cutAfter -ge 0 -and $script:asked -ge $script:cutAfter) { $urls = [string[]]@($urls | ForEach-Object { $_.Replace('alas.aws.amazon.com', '127.0.0.1:9') }) }
+    $lost = $null
+    if ($script:loseLast) { $script:loseLast = $false; $lost = $urls[-1]; $urls = [string[]]$urls.Clone(); $urls[-1] = $lost + '.critical-watch-no-such-file' }
     $response = Invoke-CWHttpGetMany -Urls $urls
+    foreach ($item in $response['Items']) { if ($null -ne $lost -and $item['Url'] -ceq $urls[-1]) { $item['Url'] = $lost } }
     $script:asked += @($response['Items']).Count
     foreach ($item in $response['Items']) { if ($null -ne $item['Text']) { Add-TestDocument $item['Url'] $item['Text'] } }
     $response
@@ -152,4 +158,23 @@ $bad.Clear()
 foreach ($key in $whole['Records'].Keys) { if ($moved -cnotcontains $key -and (ConvertTo-CWJson $whole['Records'][$key]) -cne (ConvertTo-CWJson $later['Records'][$key])) { $bad.Add($key) } }
 Assert-CWEqual '' ($bad.ToArray() -join '、') '(5) 変わっていない文書の記録は、同じ。'
 Write-Output ('確かめた: (5) 取り直した文書 ' + $script:asked + ' 個。その間に AWS が変えたもの ' + $moved.Count + ' 個')
+
+# (6) 同じ記録から、初めの3個を抜いて続ける。最後に求めた1個だけが、受け取れない。
+$older['Read'] = @($lines | Select-Object -Skip 3) -join "`n"
+$data = Join-Path $root 'lost'
+Write-CWNewFile -Path (Join-Path $data ('sites\AmazonLinuxVEX\' + $whole['RunId'] + '.json')) -Text (ConvertTo-CWJson $older)
+$script:loseLast = $true
+$short = Invoke-TestVex
+$reason = [string]$short['Failure']
+Assert-CWEqual 'Partial' $short['Result'] ('(6) 最後の文書を受け取れなければ、「最後まで読めた」とは書かない。' + $reason)
+$names = @($short['Unread'] | ForEach-Object { [string]$_['Key'] })
+Assert-CWEqual 1 $names.Count ('(6) 受け取れない1個が、読めない記録になる。実際: ' + ($names -join '、'))
+$why = [string]$short['Unread'][0]['Detail']
+Assert-CWTrue ($why.StartsWith('文書を受け取れない: HTTP 4')) ('(6) 理由に、AWS の答えを書く: ' + $why)
+$next = Invoke-TestVex
+$reason = [string]$next['Failure']
+Assert-CWEqual 'Complete' $next['Result'] ('(6) 次の収集で、最後まで読める。' + $reason)
+$line = [string](@([string]$next['Read'] -split "`n") | Where-Object { $_.Contains('/' + $names[0].ToLowerInvariant() + '.json ') })
+Assert-CWTrue ($line -cne '' -and @([string]$short['Read'] -split "`n") -cnotcontains $line) ('(6) 受け取れない回は、読んだことにせず、次の収集で読み直す: ' + $line)
+Write-Output ('確かめた: (6) 最後に求めた文書（' + $names[0] + '）を受け取れない回は「一部を読めず」で、次の収集が読み直した')
 Write-Output ('合格 Test-RealAlasVex（PowerShell ' + $PSVersionTable.PSVersion + '）')
