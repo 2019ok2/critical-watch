@@ -1,37 +1,48 @@
-# 試し用。入れない。NVD の検索が失敗したとき、同じつなぎ方（クッキーを持つ）で聞き直すのと、新しくつないで聞くので、答えが違うかを見る。
-name: 試し（NVD の検索）
+# 試し用。入れない。NVD が返した応答（失敗した実行に残した、そのままのもの）の件数を、収集のコードを使わずに、JSON として数える。NVD には、つながない。
+name: 試し（NVD の応答を数える）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
-permissions: { contents: read }
+permissions: { contents: read, actions: read }
 jobs:
-  ask:
-    name: NVD の検索
+  count:
+    name: 応答を数える
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    concurrency: { group: nvd, queue: max }
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: 聞く
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: failed-nvd-0
+          run-id: "53274943286"
+          github-token: ${{ github.token }}
+          path: got
+      - name: 数える
         run: |
-          jar="$RUNNER_TEMP/jar"; : > "$jar"
-          get() { # 名前 クッキー(same か new) CPE
-            if [ "$2" = same ]; then use="-b $jar -c $jar"; else use=""; fi
-            line=$(curl -sS --http1.1 --compressed -m 60 $use -A CriticalWatch -o "$RUNNER_TEMP/out" -D "$RUNNER_TEMP/head" -w '%{http_code} %{time_starttransfer}s %{time_total}s %{remote_ip}' "https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=$3&isVulnerable&resultsPerPage=2000&startIndex=0" 2>/dev/null) || true
-            code=${line%% *}
-            echo "$(date -u +%T) $1 $2 ${line:--} $(grep -o '"totalResults":[0-9]*' "$RUNNER_TEMP/out" 2>/dev/null | head -1) $(grep -i '^set-cookie:' "$RUNNER_TEMP/head" | sed 's/^[^:]*: *\([^=]*\)=.*/cookie:\1/' | tr '\n' ' ')"
-            : > "$RUNNER_TEMP/out"
-            sleep 7
-          }
-          first=1
-          { grep -o "Cpe = '[^']*'" tests/Test-RealSoftware.ps1 | cut -d"'" -f2; grep -o "'a:oracle:jdk:[^']*'" tests/Test-RealSoftware.ps1 | tr -d "'" | grep -v 'update$'; } | sort -u | while IFS= read -r name; do
-            cpe="cpe:2.3:$(printf %s "$name" | sed 's/\\/%5C/g')"
-            get "$name" same "$cpe"
-            if [ $first = 1 ]; then first=0; echo '--- 応答のヘッダー'; tr -d '\r' < "$RUNNER_TEMP/head" | sed 's/^\([Ss]et-[Cc]ookie: [^=]*\)=[^;]*/\1=(略)/'; echo '---'; fi
-            for i in 1 2 3; do
-              [ "$code" = 200 ] && break
-              get "   聞き直し$i" new "$cpe"; fresh=$code
-              get "   聞き直し$i" same "$cpe"
-            done
-          done
+          cat > "$RUNNER_TEMP/count.py" <<'PY'
+          import collections, glob, gzip, json, os, re
+          start = re.compile(r'\{\s*"cve"\s*:\s*\{\s*"id"\s*:\s*"(CVE-[0-9]{4}-[0-9]{4,})"')
+          files = sorted(f for f in glob.glob('got/**/*.gz', recursive=True))
+          print(len(files), '個の応答')
+          for f in files:
+              size = os.path.getsize(f)
+              with gzip.open(f, 'rt', encoding='utf-8') as r:
+                  head = r.read(400)
+              total = re.search(r'"totalResults"\s*:\s*([0-9]+)', head)
+              page = re.search(r'"resultsPerPage"\s*:\s*([0-9]+)', head)
+              made = re.search(r'"timestamp"\s*:\s*"([^"]+)"', head)
+              print(os.path.basename(f), size, 'B', 'totalResults', total and total[1], 'resultsPerPage', page and page[1], 'timestamp', made and made[1])
+              if size > 20000000 or not total: continue
+              with gzip.open(f, 'rt', encoding='utf-8') as r:
+                  text = r.read()
+              if len(text) > 60000000: continue
+              data = json.loads(text)
+              items = data.get('vulnerabilities')
+              if items is None or len(items) == int(total[1]): continue
+              ids = [x['cve']['id'] for x in items]
+              print('   ** 件数が違う: totalResults', data['totalResults'], '／ JSON として読んだ vulnerabilities', len(items), '／ 違う ID', len(set(ids)), '／ 製品の形に当たる数', len(start.findall(text)), '／ 文の長さ', len(text))
+              print('   keys', sorted(data.keys()), 'startIndex', data['startIndex'], 'resultsPerPage', data['resultsPerPage'])
+              times = collections.Counter(x['cve']['lastModified'][:16] for x in items)
+              print('   更新日時の終わりのほう', sorted(times.items())[-12:])
+              print('   状態', collections.Counter(x['cve']['vulnStatus'] for x in items).most_common())
+          PY
+          python3 -I "$RUNNER_TEMP/count.py"
