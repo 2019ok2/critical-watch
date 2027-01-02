@@ -78,11 +78,3 @@ function Read-CWNvdScores {
     }
     if ($fields -ne $metrics) { throw ('NVD の応答に、読めない採点があります（' + $fields + ' 件のうち、読めたのは ' + $metrics + ' 件）。') }
 }
-
-function ConvertFrom-CWNvdScorePage {
-    # CVE API 2.0 の1ページを、ConvertFrom-CWNvdPage と同じ形にしたもの。Records は、CVE -> スコアの文と、直したファイルの名前（Read-CWNvdScores の Table）。
-    param([Parameter(Mandatory = $true)][string]$Text)
-    $pageTable = [ordered]@{}
-    $read = Read-CWNvdRecords -Reader ([IO.StringReader]::new($Text)) -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $pageTable }
-    return [ordered]@{ Total = $read.Total; Start = $read.Start; Count = $read.Count; Records = $pageTable; Unread = @() }
-}

@@ -204,8 +204,10 @@ function Resolve-CWNvdInputs {
         $kind = [string]$record['Result']
         # 使うのをやめた。また使い始めたときは、初めてのときと同じに確かめ直す（5.5）。
         if ($kind -ceq 'Unused') { $result.Completed = $null; $result.Software = [ordered]@{}; continue }
-        if ($kind -cne 'Complete' -and $kind -cne 'Partial') { continue }
+        # 取得できなかった回も、変更分のファイルで補えた中身は、使う（7.1 の「API から読めないとき」）。
+        if (-not (Test-CWKey $record 'Records')) { continue }
         $reads.Add([ordered]@{ Id = $id; Records = $record['Records']; Unread = (Get-CWItems $record['Unread']); Cleared = @() })
+        if ($kind -ceq 'Failed') { continue }
         $result.Completed = $id
         if (Test-CWKey $record 'Targets') {
             # 開発元は、すべての CVE を取った回の記録で、まだ決めていないソフトの分だけを決め、後から動かさない（7.1 の「ほかの開発元の製品」）。
@@ -260,7 +262,8 @@ function Read-CWUsedNvd {
 
 function Resolve-CWNvdScoreInput {
     # NVD のスコアで、判定が使う調査の記録を選ぶ（7.1）。前の判定より後の記録を、古い順に見る。
-    # 返すもの: Newest、Input、Completed、Unreadable（Resolve-CWNvdInputs と同じ）。Changed = 新しい値があるか。
+    # 返すもの: Newest、Input、Completed、Unreadable（Resolve-CWNvdInputs と同じ）。Changed = 新しい値があるか。取得できなかった回の、変更分の
+    # ファイルで補えた値も、使う（7.1 の「API から読めないとき」）。
     param([Parameter(Mandatory = $true)][string]$DataDirectory, [AllowNull()][AllowEmptyString()][string]$PreviousInput, [AllowNull()][AllowEmptyString()][string]$PreviousCompleted)
     $folder = Get-CWSiteFolder $DataDirectory 'NVDScore'
     $result = [ordered]@{ Newest = $null; Input = $null; Completed = $null; Unreadable = @(); Changed = $false }
@@ -269,21 +272,21 @@ function Resolve-CWNvdScoreInput {
     $unreadable = [Collections.Generic.List[string]]::new()
     foreach ($id in (Get-CWStoredIds -Folder $folder -Extension '.json' -Pattern $script:CWRunIdPattern)) {
         if ($PreviousInput -and [string]::CompareOrdinal($id, $PreviousInput) -le 0) { continue }
-        $result.Input = $id
         $record = Read-CWSiteRecord -DataDirectory $DataDirectory -Source 'NVDScore' -Id $id
         if ($null -eq $record) { $unreadable.Add('sites\NVDScore\' + $id + '.json'); continue }
+        # 判定は、ここまでの記録を重ねて使う（Read-CWNvdScoreTable）ので、読めた記録だけを指す。
+        $result.Input = $id
         $result.Newest = $record
         if ([string]$record['Result'] -ceq 'Unused') { $result.Completed = $null; continue }
-        if ([string]$record['Result'] -cne 'Complete') { continue }
-        $result.Completed = $id
-        if ([int]$record['Count'] -gt 0) { $result.Changed = $true }
+        if ([string]$record['Result'] -ceq 'Complete') { $result.Completed = $id }
+        if ((Test-CWKey $record 'Table') -and [int]$record['Count'] -gt 0) { $result.Changed = $true }
     }
     $result.Unreadable = $unreadable.ToArray()
     return $result
 }
 
 function Read-CWNvdScoreTable {
-    # Id の調査までの、CVE ごとの NVD のスコア。初めの回の記録に、その後の記録を順に重ねる（7.1）。
+    # Id の調査までの、CVE ごとの NVD のスコア。初めの回の記録に、その後の記録を順に重ねる（7.1）。Id の調査は、取得できなかったものでもよい。
     # 返すもの: @{ Scores = CVE -> スコアの文（無くなったものは空）; Files = kernel の CVE -> 直したファイルの名前。Id か初めの回の記録を読めなければ、どちらも $null; Unreadable }。
     # 途中の記録が読めないときは、飛ばす。書きかけで止まった調査なら、次の調査が、同じ範囲を取り直しているため。
     param([Parameter(Mandatory = $true)][string]$DataDirectory, [Parameter(Mandatory = $true)][string]$Id)
@@ -304,7 +307,7 @@ function Read-CWNvdScoreTable {
         if ([string]::CompareOrdinal($one, $base) -lt 0 -or [string]::CompareOrdinal($one, $Id) -gt 0) { continue }
         $record = $last
         if ($one -cne $Id) { $record = & $read $one }
-        if ($null -eq $record -or [string]$record['Result'] -cne 'Complete' -or [string]$record['Base'] -cne $base) { continue }
+        if ($null -eq $record -or -not (Test-CWKey $record 'Table') -or [string]$record['Base'] -cne $base) { continue }
         if ($one -ceq $base) { $result.Scores = $scores; $result.Files = $files }
         if (-not $record['Table']) { continue }
         foreach ($line in ([string]$record['Table']).Split([char]10)) {
@@ -433,10 +436,10 @@ function Get-CWReport {
     foreach ($id in (Get-CWStoredIds -Folder (Join-Path $DataDirectory 'runs') -Extension '.json' -Pattern $script:CWRunIdPattern)) { if ([string]::CompareOrdinal($id, $from) -gt 0) { $runs++ } }
     $list = [Collections.Generic.List[object]]::new()
     foreach ($name in $Sources) {
-        $entry = [ordered]@{ Source = $name; LastSuccess = $null; FailedSince = $null; FileTime = $null; Unread = 0 }
+        $entry = [ordered]@{ Source = $name; LastSuccess = $null; FailedSince = $null; Continues = $false; FileTime = $null; Unread = 0 }
         if (Test-CWKey $Completed $name) { $entry['LastSuccess'] = [string]$Completed[$name] }
         if ($name -ceq 'RedHat') { $entry['FileTime'] = $FileTime }
-        foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceFailed' -and [string]$problem['Subject'] -ceq $name) { $entry['FailedSince'] = [string]$problem['Since'] } }
+        foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceFailed' -and [string]$problem['Subject'] -ceq $name) { $entry['FailedSince'] = [string]$problem['Since']; $entry['Continues'] = (Test-CWKey $problem 'Continues') -and [bool]$problem['Continues'] } }
         foreach ($problem in $Problems) { if ([string]$problem['Type'] -ceq 'SourceUnread' -and [string]$problem['Subject'] -ceq $name) { $entry['Unread'] = (Get-CWItems $problem['Items']).Count } }
         $list.Add($entry)
     }
@@ -530,11 +533,12 @@ function Get-CWRedHatFileWarning {
 
 function Get-CWProblemKey {
     # 同じ問題かどうかを決める文。取得元の警告、設定の問題、サーバーの一覧の問題は、内容が変わったら新しい問題。
-    # 読めない記録は、顔ぶれ（Items）が変わったら新しい問題（5.6）。
+    # 読めない記録は、顔ぶれ（Items）が変わったら新しい問題（5.6）。取得元の失敗は、変更分のファイルで補えるか（Continues。7.1）が変わったら。
     param([Parameter(Mandatory = $true)]$Problem)
     $type = [string]$Problem['Type']
     $key = $type + '|' + [string]$Problem['Subject']
     if (@('SourceWarning', 'SettingsProblem', 'ListProblem') -ccontains $type) { $key += '|' + [string]$Problem['Detail'] }
+    if ($type -ceq 'SourceFailed' -and (Test-CWKey $Problem 'Continues') -and $Problem['Continues']) { $key += '|Continues' }
     if ($type -ceq 'SourceUnread') { $key += '|' + ((Get-CWItems $Problem['Items']) -join '|') }
     return $key
 }
@@ -866,7 +870,7 @@ function Invoke-CWCollection {
                 if ($name -ceq 'RdsMySQL' -or $name -ceq 'RedHatStreams') { continue }
                 if ($name -ceq 'NVDScore') {
                     if (-not $completed.Contains($name)) { continue }
-                    $table = Read-CWNvdScoreTable -DataDirectory $DataDirectory -Id $completed[$name]
+                    $table = Read-CWNvdScoreTable -DataDirectory $DataDirectory -Id $resolved[$name].Input
                     $nvdScores = $table.Scores
                     $nvdFiles = $table.Files
                     foreach ($path in $table.Unreadable) { if (-not $unreadable.Contains($path)) { $unreadable.Add($path) } }
@@ -941,12 +945,16 @@ function Invoke-CWCollection {
             if ($wasParts.ContainsKey($name)) { foreach ($part in @('Status', 'File')) { if ((Test-CWKey $wasParts[$name] $part) -and $wasParts[$name][$part]) { $parts[$part] = [string]$wasParts[$name][$part] } } }
             $kind = ''
             if ($null -ne $newest) { $kind = [string]$newest['Result'] }
-            if ($kind -ceq 'Failed') { $current.Add([ordered]@{ Type = 'SourceFailed'; Subject = $name; Detail = [string]$newest['Failure'] }) }
+            if ($kind -ceq 'Failed') { $current.Add([ordered]@{ Type = 'SourceFailed'; Subject = $name; Detail = [string]$newest['Failure']; Continues = ((Test-CWKey $newest 'Covered') -and [bool]$newest['Covered']) }) }
             if ($kind -ceq '' -or $kind -ceq 'Failed') {
                 # 新しい記録が無いか、取得できなかった。前に読めた記録についての問題は、そのままにする。
+                # NVD の変更分のファイルに、読めない記録があれば、前からのものと合わせて知らせる（7.1 の「API から読めないとき」）。
+                $own = @()
+                if ($name -ceq 'NVD' -and $null -ne $newest) { $own = Get-CWItems $newest['Unread'] }
+                if ($own.Count -gt 0) { $current.Add((Get-CWUnreadProblem -Source $name -Unread $own)) }
                 foreach ($problem in $previousProblems) {
                     if ([string]$problem['Subject'] -cne $name) { continue }
-                    if ([string]$problem['Type'] -ceq 'SourceUnread' -or ($kind -ceq '' -and [string]$problem['Type'] -ceq 'SourceFailed')) { $current.Add($problem) }
+                    if (([string]$problem['Type'] -ceq 'SourceUnread' -and $own.Count -eq 0) -or ($kind -ceq '' -and [string]$problem['Type'] -ceq 'SourceFailed')) { $current.Add($problem) }
                 }
             }
             elseif ($kind -cne 'Unused') {
@@ -967,7 +975,17 @@ function Invoke-CWCollection {
             foreach ($part in @('Status', 'File')) { if ($parts[$part]) { $texts.Add([string]$parts[$part]) } }
             if ($texts.Count -gt 0) { $current.Add([ordered]@{ Type = 'SourceWarning'; Subject = $name; Detail = ($texts.ToArray() -join '。'); Parts = $parts }) }
         }
-        foreach ($problem in $current) { if ([string]$problem['Type'] -ceq 'SourceFailed') { $failed.Add([string]$problem['Subject']) } }
+        # NotRead = この回に、何も読めていない取得元。出来事の知らせに、「今回は取得できず」と書く。
+        $notRead = [Collections.Generic.List[string]]::new()
+        foreach ($problem in $current) {
+            if ([string]$problem['Type'] -cne 'SourceFailed') { continue }
+            $failed.Add([string]$problem['Subject'])
+            # NVD の変更分のファイルで読めたものがあれば、補えていなくても（抜けがあるか、ファイルが古い）、入れない。
+            $newest = $resolved[[string]$problem['Subject']].Newest
+            if ((Test-CWKey $problem 'Continues') -and $problem['Continues']) { continue }
+            if ($null -ne $newest -and (Test-CWKey $newest 'Count') -and [int]$newest['Count'] -gt 0) { continue }
+            $notRead.Add([string]$problem['Subject'])
+        }
         if ($null -ne $rds) { $rds['Failed'] = $failed -ccontains 'RdsMySQL' }
         # 読めないファイルは、人が別の場所に移すまで続く（5.6）。
         foreach ($problem in $previousProblems) {
@@ -1004,7 +1022,7 @@ function Invoke-CWCollection {
             foreach ($event in $events) {
                 if ([string]$event['Level'] -ceq 'Important') { continue }
                 $urgent++
-                $message = New-CWEventMessage -Event $event -Failed $failed.ToArray() -Rds $rds -Collection $runId -Zone $Zone
+                $message = New-CWEventMessage -Event $event -Failed $notRead.ToArray() -Rds $rds -Collection $runId -Zone $Zone
                 $messages.Add([ordered]@{ Id = $message.Id; Kind = $message.Kind; Text = $message.Text })
             }
             if ($null -ne $start) {
