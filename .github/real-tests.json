@@ -19,7 +19,7 @@
   "pc": ["src/Teams.ps1", "src/Secrets.ps1", "Set-CriticalWatchTeams.ps1", "tests/Test-RealTeams.ps1"],
   "untested": ["Collect-CriticalWatch.ps1", "Watch-CriticalWatch.ps1", "src/WindowsNotification.ps1"],
   "tests": [
-    { "name": "NVD のスコア", "run": "tests/Test-RealNvdScore.ps1 -Online", "makes": "scores", "keep": "%Y-%m-%d", "sources": ["NVD のスコア"], "files": ["src/Cvss4.ps1"] },
+    { "name": "NVD のスコア", "run": "tests/Test-RealNvdScore.ps1 -Online", "makes": "scores", "keep": "%Y-%m-%d", "sources": ["NVD のスコア"], "files": ["src/Cvss4.ps1", "tests/NvdAnswer.ps1"] },
     { "name": "Amazon Linux の、CVE ごとの文書", "run": "tests/Test-RealAlasVex.ps1 -Online", "makes": "vex", "keep": "%G-W%V", "sources": ["Amazon Linux の VEX"] },
     { "name": "サーバーの一覧を取る命令", "run": "tests/Test-RealInstalledList.ps1 -Online", "makes": "lists", "keep": "%G-W%V", "needs": ["scores", "vex"], "judges": true, "sources": ["CISA KEV", "ALAS", "Red Hat"], "files": ["docs/server-list.md", "New-InstalledList.ps1"] },
 
@@ -54,8 +54,8 @@
     { "name": "kernel の部品での絞り込み: NVD が遅れて読めた回", "run": "tests/Test-RealServers.ps1 -Online -Part Late", "needs": ["vex", "lists"], "judges": true, "nvd": true, "sources": ["NVD のスコア", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] },
     { "name": "RHEL 8 の部品の期限: 定期報告", "run": "tests/Test-RealStreams.ps1 -Online -Part Report", "needs": ["scores", "lists"], "judges": true, "nvd": true, "sources": ["CISA KEV", "Red Hat", "RHEL 8 の部品の期限"] },
     { "name": "NVD の間隔と、範囲を広げた回", "run": "tests/Test-RealMonitor.ps1 -Online -Part Nvd", "needs": ["scores", "vex"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS"], "files": ["src/Monitor.ps1"] },
-    { "name": "NVD の取りこぼし", "run": "tests/Test-RealNvd.ps1 -Online", "nvd": true, "sources": ["NVD"], "files": ["src/Names.ps1"] },
-    { "name": "NVD のスコアとソフトの、合わせた取り方", "run": "tests/Test-RealNvdScore.ps1 -Online -WithSoftware", "nvd": true, "sources": ["NVD", "NVD のスコア", "CISA KEV", "Oracle の MySQL", "RDS の修正版"], "files": ["src/Collect.ps1", "tests/RealCount.ps1"] },
-    { "name": "個別に入れたソフトの版", "run": "tests/Test-RealSoftware.ps1 -Online -OldKev $OLD/kev.json", "needs": ["scores", "lists", "old"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"] }
+    { "name": "NVD の取りこぼし", "run": "tests/Test-RealNvd.ps1 -Online", "nvd": true, "sources": ["NVD"], "files": ["src/Names.ps1", "tests/NvdAnswer.ps1"] },
+    { "name": "NVD のスコアとソフトの、合わせた取り方", "run": "tests/Test-RealNvdScore.ps1 -Online -WithSoftware", "nvd": true, "sources": ["NVD", "NVD のスコア", "CISA KEV", "Oracle の MySQL", "RDS の修正版"], "files": ["src/Collect.ps1", "tests/RealCount.ps1", "tests/NvdAnswer.ps1"] },
+    { "name": "個別に入れたソフトの版", "run": "tests/Test-RealSoftware.ps1 -Online -OldKev $OLD/kev.json", "needs": ["scores", "lists", "old"], "judges": true, "nvd": true, "sources": ["NVD", "CISA KEV", "ALAS", "Red Hat", "RHEL 8 の部品の期限"], "files": ["tests/NvdAnswer.ps1"] }
   ]
 }
