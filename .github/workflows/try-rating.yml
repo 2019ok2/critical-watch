@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 直す前（失敗するはず）, ref: f1ecb62bc93cab951f51358b09ee7a17242c49ee }
-          - { name: 直した後, ref: 1ab3bf3d40521a320c961913fc19fccca959a0d4 }
+          - { name: 直す前（失敗するはず）, ref: e8a2c022303d9bd3ee97732064d748c32967b86f }
+          - { name: 直した後, ref: 8ee3aa8b5212d128316e9d9afd11e880a7a76aad }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: '${{ matrix.ref }}', persist-credentials: false }
