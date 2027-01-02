@@ -1,5 +1,5 @@
 # 試し用。入れない。NVD の今の様子を見て、API から読めないときのテストを動かす。
-name: 試し（API から読めないとき）
+name: 試し（API から読めないとき。2回目）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
