@@ -8,7 +8,8 @@
 #       もう一度動かすと、同じファイルなので、何も足さず、判定し直さない。
 #   (3) 調査の記録が、テストがファイルを JSON として読んだものと同じ。続きの位置より後に変わった CVE のうち、名前に当たるものと、スコアの表の CVE。
 #   (4) ファイルに、変更が抜けていない。続きの位置から、ファイルのいちばん新しい更新日時までの件数を、API の総件数と比べる。総件数は、NVD の機械が
-#       古くても、正しい（15章の実験 BR）。ファイルが作られた後に、また変わった CVE は、API の期間から出るので、その数までは、抜けを見分けられない。
+#       古くても、正しい（15章の実験 BR）。ファイルが作られた後に、また変わった CVE は、API の期間から出るので、その数までは、抜けを見分けられない。NVD が失敗の応答
+#       （HTTP の500番台）しか返さなければ、比べられないので、「確かめていない」と出して進む。止めると、故障中に、(5) から後を確かめられない。
 #   (5) 続けて、API にも、ファイルにもつながらない回: 前に補えたファイルが、配られてから6時間以内なので、補えているままにして、もう一度は知らせない。
 #   (6) API にもつなぐ回: 同じ続きの位置から読み直し、最後まで読め、位置が進み、失敗が終わる。そのときの NVD が古い応答しか返さなければ、本物の故障で、
 #       ファイルに切り替わることを確かめる。
@@ -186,20 +187,31 @@ Write-Output ('確かめた: (3) 続きの位置より後の ' + $times.Count + 
 # (4) ファイルの件数と、API の総件数。
 function Get-TestTotal([DateTimeOffset]$Start, [DateTimeOffset]$End) {
     Start-Sleep -Milliseconds 6500
-    return (Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url (Get-CWNvdUrl -Start $Start -End $End -StartIndex 0) -WaitSeconds 10, 30, 60, 120, 240, 480, 900)['Text'])).Total
+    return (Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url (Get-CWNvdUrl -Start $Start -End $End -StartIndex 0) -WaitSeconds 10, 30, 60, 120)['Text'])).Total
 }
 $sorted = [DateTimeOffset[]]@($all.Values)
 [Array]::Sort($sorted)
 $oldest = $sorted[0]
 $newest = $sorted[-1]
 Assert-CWEqual (Format-CWTimeText $newest) ([string]$turn.Nvd['End']) '(4) 記録の終わりが、ファイルのいちばん新しい更新日時。'
-$before = Get-TestTotal $from $newest
-$later = Get-TestTotal $newest.AddMilliseconds(1) ([DateTimeOffset]::UtcNow)
-Assert-CWTrue ($times.Count -ge $before -and $times.Count -le $before + $later) ('(4) ファイルに、変更が抜けていない。ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件、その後の変更 ' + $later + ' 件')
-$shown = Format-CWTimeText $newest
-Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は、ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件。その後の変更 ' + $later + ' 件')
-$most = $before + $later - $times.Count
-if ($most -gt 0) { Write-Output ('確かめていない: (4) ファイルの抜けが 0 件であること。その後の変更のうち、ファイルに前の中身があるものの数が分からないので、多くて ' + $most + ' 件の抜けは、見分けられない') }
+$before = $null
+try {
+    $before = Get-TestTotal $from $newest
+    $later = Get-TestTotal $newest.AddMilliseconds(1) ([DateTimeOffset]::UtcNow)
+}
+catch {
+    $answer = [string]$_.Exception.GetBaseException().Data['CWAnswered']
+    if ($answer -cnotmatch '^HTTP 5[0-9]{2}(、HTTP 5[0-9]{2})*$') { throw }
+    $before = $null
+    Write-Output ('確かめていない: (4) ファイルに、変更が抜けていないこと（API が、総件数を答えない。' + $answer + '）')
+}
+if ($null -ne $before) {
+    Assert-CWTrue ($times.Count -ge $before -and $times.Count -le $before + $later) ('(4) ファイルに、変更が抜けていない。ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件、その後の変更 ' + $later + ' 件')
+    $shown = Format-CWTimeText $newest
+    Write-Output ('確かめた: (4) ' + $shown + '（世界時）までの変更は、ファイル ' + $times.Count + ' 件、API の総件数 ' + $before + ' 件。その後の変更 ' + $later + ' 件')
+    $most = $before + $later - $times.Count
+    if ($most -gt 0) { Write-Output ('確かめていない: (4) ファイルの抜けが 0 件であること。その後の変更のうち、ファイルに前の中身があるものの数が分からないので、多くて ' + $most + ' 件の抜けは、見分けられない') }
+}
 
 # (2) の続き。同じファイルを、もう一度読む。
 $same = Invoke-TestTurn
