@@ -1,5 +1,5 @@
-# 試し用。入れない。NVD の今の様子を見てから、2ページ以上の読み取りを、NVD の毎時の更新に重ねて動かす。
-name: 試し（NVD の今の様子と、2ページ以上の読み取り）
+# 試し用。入れない。NVD の今の様子を見る。
+name: 試し（NVD の今の様子）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
@@ -12,22 +12,4 @@ jobs:
     concurrency: { group: nvd, queue: max }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - run: python3 probe/watch.py 10 15
-  pages:
-    name: 2ページ以上の読み取り
-    needs: watch
-    if: always()
-    runs-on: windows-2025
-    timeout-minutes: 90
-    concurrency: { group: nvd, queue: max }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: claude/nvd-ask-again, path: after }
-      - name: テストを動かす
-        shell: powershell
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          while ([DateTime]::UtcNow.Minute -ge 50 -or [DateTime]::UtcNow.Minute -lt 8) { Start-Sleep -Seconds 5 }
-          [DateTime]::UtcNow.ToString('HH:mm:ss')
-          & powershell.exe -NoProfile -File "$env:GITHUB_WORKSPACE\after\tests\Test-RealNvd.ps1" -Online -ManyPages
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - run: python3 probe/watch.py 6 15
