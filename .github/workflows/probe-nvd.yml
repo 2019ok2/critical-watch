@@ -1,28 +1,12 @@
 # 試し用。入れない。NVD の今の様子を見て、API から読めないときのテストを動かす。
-name: 試し（API から読めないとき。2回目）
+name: 試し（NVD の今の様子）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  changes:
-    name: API から読めないときのテスト
-    runs-on: windows-2025
-    timeout-minutes: 60
-    concurrency: { group: nvd, queue: max }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with: { ref: claude/nvd-file, path: after }
-      - name: テストを動かす
-        shell: powershell
-        run: |
-          [Console]::OutputEncoding = [Text.Encoding]::UTF8
-          & powershell.exe -NoProfile -File "$env:GITHUB_WORKSPACE\after\tests\Test-RealNvdChanges.ps1" -Online
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   watch:
     name: NVD の今の様子
-    needs: changes
-    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     concurrency: { group: nvd, queue: max }
