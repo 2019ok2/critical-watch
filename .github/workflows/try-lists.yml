@@ -1,0 +1,31 @@
+# 一時のもの。rebuild には入れない。まとめて取る文書が黙って抜ける誤りの直し（claude/retry-last-files）を、
+# NVD の API を使わないテストの残り1つ（サーバーの一覧を取る命令）で確かめる。ほかのテストが使う記録は、NVD が止まる前（rebuild の実行 53259486419）のもの。
+name: 試し（まとめて取る文書の直しと、サーバーの一覧を取る命令）
+on:
+  push:
+    branches: [claude/critical-rating]
+permissions: { contents: read, actions: read }
+jobs:
+  kept:
+    name: 前に取れた記録
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: records-kept, path: records, run-id: 53259486419, github-token: '${{ github.token }}' }
+      # この記録は、これから動かすテストが作るもの。前のものを混ぜない。
+      - run: rm -rf records/*-real-installed-* && ls records
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: records-kept, path: records, if-no-files-found: error, retention-days: 3 }
+  lists:
+    name: サーバーの一覧を取る命令
+    needs: kept
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: abffe43aafb7621ea7f751db32db3e3f8a0777e5, persist-credentials: false }
+      - run: wsl --install -d Ubuntu-24.04 --no-launch
+        shell: cmd
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealInstalledList.ps1 -Online }
