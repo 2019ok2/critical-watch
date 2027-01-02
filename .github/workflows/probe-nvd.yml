@@ -1,54 +1,64 @@
-# 試し用。入れない。世界時 09:10:14 の応答で足りなかった9件が、その時刻に更新されたものかを見る。NVD への要求は3回（NVD を使うテストの後に、順番を待って動く）。
-name: 試し（足りなかった9件）
+# 試し用。入れない。NVD が、総件数より少ない件数を返すのが、どのくらいの割合か、聞き直すとそろうか、足りないのは何かを見る。要求は約35回、7秒おき（NVD を使うテストの後に、順番を待って動く）。
+name: 試し（足りないページの割合）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
-permissions: { contents: read, actions: read }
+permissions: { contents: read }
 jobs:
-  missing:
-    name: 足りなかった9件
+  short:
+    name: 足りないページの割合
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     concurrency: { group: nvd, queue: max }
     steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: failed-nvd-0
-          run-id: "53274943286"
-          github-token: ${{ github.token }}
-          path: got
-      - name: 聞いて比べる
+      - name: 聞いて数える
         run: |
-          cat > "$RUNNER_TEMP/missing.py" <<'PY'
-          import collections, glob, gzip, json, time, urllib.error, urllib.request
-          kept = json.load(gzip.open(glob.glob('got/**/0027.json.gz', recursive=True)[0], 'rt', encoding='utf-8'))
-          old = {x['cve']['id']: x['cve']['lastModified'] for x in kept['vulnerabilities']}
-          print('控えた応答:', kept['timestamp'], kept['totalResults'], len(old))
-          for f in glob.glob('got/**/*.json', recursive=True):
-              try: d = json.load(open(f, encoding='utf-8-sig'))
-              except Exception: continue
-              if isinstance(d, dict) and d.get('Source') == 'NVD': print('調査の記録:', {k: d.get(k) for k in ('Started', 'Start', 'End', 'Result', 'Position')})
-          def ask(path):
-              for wait in (0, 30, 60, 120):
-                  time.sleep(wait or 7)
-                  try:
-                      with urllib.request.urlopen(urllib.request.Request('https://services.nvd.nist.gov/rest/json/' + path, headers={'User-Agent': 'CriticalWatch'}), timeout=60) as r:
-                          return json.load(r)
-                  except (urllib.error.URLError, TimeoutError) as e: print('  失敗', e)
-              raise SystemExit('答えない')
-          start, end = '2027-01-01T03:03:34.132Z', '2027-01-02T08:51:31.692Z'
-          a = ask('cves/2.0?lastModStartDate=%s&lastModEndDate=%s&resultsPerPage=2000&startIndex=0' % (start, end))
-          now = {x['cve']['id']: x['cve']['lastModified'] for x in a['vulnerabilities']}
-          print('同じ範囲を、いま聞く:', a['timestamp'], a['totalResults'], len(now))
-          print('  前は無く、いまはあるもの:', sorted((now[i], i) for i in now.keys() - old.keys()))
-          print('  前はあり、いまは無いもの:', len(old.keys() - now.keys()))
-          b = ask('cves/2.0?lastModStartDate=%s&lastModEndDate=%s&resultsPerPage=2000&startIndex=0' % (end, '2027-01-02T10:00:00.000Z'))
-          later = {x['cve']['id']: x['cve']['lastModified'] for x in b['vulnerabilities']}
-          print('範囲の終わりから 10:00 までに変わったもの:', b['totalResults'], len(later), sorted(collections.Counter(v[11:19] for v in later.values()).items()))
-          print('  そのうち、前の応答に無かったもの:', sorted((v, i) for i, v in later.items() if i not in old))
-          c = ask('cvehistory/2.0?changeStartDate=%s&changeEndDate=%s' % ('2027-01-02T09:00:00.000Z', '2027-01-02T09:16:00.000Z'))
-          rows = [x['change'] for x in c['cveChanges']]
-          print('09:00 から 09:16 の変更の記録:', c['totalResults'], len(rows))
-          for r in rows: print('  ', r['created'], r['cveId'], r['eventName'], '前の応答に', 'あった' if r['cveId'] in old else '無かった')
+          cat > "$RUNNER_TEMP/short.py" <<'PY'
+          import gzip, http.client, json, time
+          from datetime import datetime, timezone
+          HOST, BASE = 'services.nvd.nist.gov', '/rest/json/cves/2.0?'
+          START, END = '2027-01-01T03:03:34.132Z', '2027-01-02T08:51:31.692Z'
+          RANGE = 'lastModStartDate=%s&lastModEndDate=%s' % (START, END)
+          kept, jar, last = None, {}, 0.0
+          def ask(query, same):
+              """1回の要求。same なら、同じ接続とクッキーを使い続ける。返すもの: 応答の JSON（失敗なら None）。"""
+              global kept, last
+              time.sleep(max(0, 7 - (time.time() - last)))
+              headers = {'User-Agent': 'CriticalWatch', 'Accept-Encoding': 'gzip'}
+              if same and jar: headers['Cookie'] = '; '.join('%s=%s' % x for x in jar.items())
+              if not same or kept is None: link = http.client.HTTPSConnection(HOST, timeout=60)
+              else: link = kept
+              note = '同じ接続' if same else '新しい接続'
+              try:
+                  link.request('GET', BASE + query, headers=headers)
+                  r = link.getresponse(); body = r.read()
+                  if r.getheader('Content-Encoding') == 'gzip': body = gzip.decompress(body)
+                  for name, value in r.getheaders():
+                      if same and name.lower() == 'set-cookie': k, v = value.split(';')[0].split('=', 1); jar[k] = v
+                  where = (r.getheader('CF-RAY') or '-').split('-')[-1]
+                  data = json.loads(body) if r.status == 200 else None
+                  print(datetime.now(timezone.utc).strftime('%T'), note, r.status, where, r.getheader('CF-Cache-Status') or '-', r.getheader('Age') or '-', '総件数', data and data['totalResults'], '返った件数', data and len(data['vulnerabilities']), flush=True)
+                  kept = link if same else kept
+              except Exception as e:
+                  print(datetime.now(timezone.utc).strftime('%T'), note, '失敗', type(e).__name__, e, flush=True); data = None
+                  if same: kept = None
+              if not same: link.close()
+              last = time.time()
+              return data
+          full, short, heads = {}, None, 0
+          for i in range(24):
+              d = ask(RANGE + '&resultsPerPage=2000&startIndex=0', i % 2 == 1)
+              if d is None: continue
+              ids = {x['cve']['id']: x['cve'] for x in d['vulnerabilities']}
+              if len(ids) == d['totalResults']: full.update(ids)
+              elif short is None: short = ids
+              elif set(ids) != set(short): print('   足りないものが、前と違う:', len(set(ids) ^ set(short)))
+          if full and short is not None:
+              print('足りなかったもの:')
+              for i in sorted(full.keys() - short.keys()): c = full[i]; print('  ', i, c['sourceIdentifier'], c['published'], c['lastModified'], c['vulnStatus'])
+              for i in sorted(full.keys() - short.keys())[:3]:
+                  d = ask('cveId=' + i, False); print('   1件だけ聞く', i, d and (d['totalResults'], len(d['vulnerabilities'])))
+          else: print('そろった応答', len(full), '／ 足りない応答', short is not None and len(short))
+          for at in range(0, 400, 100): ask(RANGE + '&resultsPerPage=100&startIndex=%d' % at, False)
           PY
-          python3 -I "$RUNNER_TEMP/missing.py"
+          python3 -I "$RUNNER_TEMP/short.py"
