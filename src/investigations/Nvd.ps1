@@ -168,6 +168,15 @@ function Read-CWNvdChanges {
     return [ordered]@{ Total = $newIds.Count; Oldest = (ConvertFrom-CWTimeText $oldest); Newest = $last; Made = $made }
 }
 
+function Get-CWNvdReason {
+    # 取得できなかった理由の文「URL: 理由」を、「理由（URL）」に並べ替える。知らせに載るのは、初めの200字まで（CWDetailLength）なので、
+    # 長い URL が前にあると、理由が見えない。
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    $match = [regex]::Match($Text, '(?s)^(https://\S+): (.+)$')
+    if (-not $match.Success) { return $Text }
+    return $match.Groups[2].Value + '（' + $match.Groups[1].Value + '）'
+}
+
 function Read-CWNvdNext {
     # 前の調査の記録（Previous）の続きの位置から End までの変更を、Each に渡す（Read-CWNvdRange）。API から読めなければ、Clear で、先に渡した分を
     # 捨てさせて、かわりに、変更分のファイルで読めるところまでを渡す（7.1 の「API から読めないとき」）。どちらも読めなければ、例外を投げる。
@@ -185,7 +194,7 @@ function Read-CWNvdNext {
         try { return [ordered]@{ Start = $start; End = $End; Total = (Read-CWNvdRange -Context $Context -Start $start -End $End -Each $Each -Label $Label); Failure = $null; Place = [ordered]@{} } }
         catch {
             if (-not $_.Exception.GetBaseException().Data['CWNvdDown']) { throw }
-            $down = $_.Exception.Message
+            $down = Get-CWNvdReason $_.Exception.Message
             $Context['NvdDown'] = $down
         }
     }
@@ -200,7 +209,7 @@ function Read-CWNvdNext {
     $now = & $Context.Clock
     try { $file = Read-CWNvdChanges -Context $Context -From $from -Each $Each -Known $known }
     catch {
-        $down = '変更分のファイルも読めない: ' + $_.Exception.Message + '。API から読めない理由: ' + $down
+        $down = '変更分のファイルも読めない: ' + (Get-CWNvdReason $_.Exception.Message) + '。API から読めない理由: ' + $down
         # 前に補えたファイルが、まだ古くなければ、補えている。ファイルの受け取りが1回失敗するたびに、知らせないため。受け取れても読めないときは、
         # NVD の書き方が変わったことがあるので、隠さない。
         if (-not $_.Exception.GetBaseException().Data['CWNvdDown'] -or -not (Test-CWKey $Previous 'Covered') -or -not $Previous['Covered'] -or ($now - (ConvertFrom-CWTimeText ([string]$Previous['Made']))).TotalHours -gt $script:CWNvdChangesHours) { throw $down }

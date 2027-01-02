@@ -143,6 +143,9 @@ Assert-CWEqual 2 $messages.Count '(2) 取得元の失敗を、調査ごとに1�
 foreach ($message in $messages) {
     $shown = @(foreach ($block in (ConvertFrom-CWJson -Text ([string]$message['Text']))['attachments'][0]['content']['body']) { [string]$block['inlines'][0]['text'] }) -join ' / '
     Assert-CWTrue $shown.Contains('変更分のファイルを読む') ('(2) 知らせに、ファイルで補っていることを書く。' + $shown)
+    $address = $shown.IndexOf('https://', [StringComparison]::Ordinal)
+    $cause = $shown.IndexOf('応答なし', [StringComparison]::Ordinal)
+    Assert-CWTrue ($cause -ge 0 -and ($address -lt 0 -or $cause -lt $address)) ('(2) 知らせに、API から読めない理由が、長い URL より前に見える。' + $shown)
     Write-Output ('確かめた: (2) 知らせ: ' + $shown)
 }
 
