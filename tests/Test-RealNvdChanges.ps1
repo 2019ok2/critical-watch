@@ -285,7 +285,7 @@ Write-Output ('確かめた: (8) ファイルも古い回。理由: ' + $reason)
 $script:shift = [TimeSpan]::Zero
 $passed = [Collections.Generic.List[string]]::new()
 $context = [ordered]@{ Fetch = $fetch; Clock = $clock; Wait = { param($Seconds) Start-Sleep -Seconds $Seconds }; Echo = $true; Log = [IO.StreamWriter]::new([IO.Stream]::Null); Zone = [TimeZoneInfo]::Local }
-# テストのあいだに、新しいファイルが配られることがある。比べるものを、ここで使うファイルから作り直す。下の2つは、同じ応答を使う（Context の NvdChanges）。
+# テストのあいだに、新しいファイルが配られることがある。比べるものを、ここで使うファイルから作り直す。下の4つは、同じ応答を使う（Context の NvdChanges）。
 $made = (Read-CWNvdChanges -Context $context -From ([DateTimeOffset]::UtcNow) -Each { param([string[]]$Ids, [string[]]$Bodies) }).Made
 $file = ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip $script:changes)))
 $all = @{}
