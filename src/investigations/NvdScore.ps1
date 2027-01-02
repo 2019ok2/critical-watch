@@ -31,7 +31,7 @@ function Invoke-CWNvdScoreInvestigation {
         }
         if (-not $whole -and (Test-CWNvdTooSoon -Context $Context -Previous $previous -Started $started -Label 'NVD のスコアの調査')) { return $null }
         $end = $started.AddMinutes(-$script:CWNvdLagMinutes)
-        $failure = $null
+        $changed = $null
         if ($whole) {
             if ($null -ne $all) { Write-CWProgress $Context 'NVD のスコアの調査: この収集の NVD の調査が取った、すべての CVE のスコアを使う' }
             else {
@@ -45,12 +45,11 @@ function Invoke-CWNvdScoreInvestigation {
             $range = $all.Range
         }
         else {
-            $start = ConvertFrom-CWTimeText ([string]$previous['Position'])
             $table = [ordered]@{}
-            $changed = Read-CWNvdNext -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table } -Clear { $table.Clear() }
-            $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $changed.Total) + ' 件'
-            $failure = $changed.Failure
-            if ($failure) { $end = $changed.Newest }
+            $changed = Read-CWNvdNext -Context $Context -Previous $previous -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table } -Clear { $table.Clear() }
+            $start = $changed.Start
+            $end = $changed.End
+            $range = (Format-CWLogTime $Context (Format-CWTimeText $start)) + ' からの変更 ' + (Format-CWCount $changed.Total) + ' 件'
         }
         # すべてを書く記録では、スコアの無い CVE は書かない。変更分の記録では、無くなったことが分かるように、番号だけを書く。
         # kernel の CVE の、直したファイルの名前は、別に書く。
@@ -69,24 +68,28 @@ function Invoke-CWNvdScoreInvestigation {
         $record['End'] = Format-CWTimeText $end
         # 時計が戻って、範囲が空だった回は、位置を戻さない。
         $record['Position'] = $record['Start']
-        if ($end -gt $start -and -not $failure) { $record['Position'] = $record['End'] }
+        if ($end -gt $start) { $record['Position'] = $record['End'] }
         $record['Whole'] = $whole
         $record['Base'] = $base
         $record['Count'] = $lines.Count
         $record['Table'] = $lines.ToArray() -join "`n"
         $record['Files'] = $named.ToArray() -join "`n"
         $line = '最後まで読めた。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録'
-        if ($failure) {
-            $record['Result'] = 'Partial'
-            $record['Failure'] = $failure
-            $line = '一部を読めず。API から読めず、変更分のファイルで補った。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録。続きの位置は進めない'
+        if ($null -ne $changed -and $changed.Failure) {
+            # 変更分のファイルで補った。取れた中身は、判定に使う。
+            $record['Result'] = 'Failed'
+            $record['Failure'] = $changed.Failure
+            $record['Covered'] = $changed.Covered
+            $record['Position'] = $previous['Position']
+            $record['Reached'] = Format-CWTimeText $changed.Reached
+            $line = '取得できず。' + $changed.Failure + '。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録。続きの位置は進めない'
         }
     }
     catch {
         $record = New-CWSiteRecord -Context $Context -Source 'NVDScore' -Id $id -Started $started
         $record['Result'] = 'Failed'
         $record['Failure'] = $_.Exception.Message
-        if ($null -ne $previous -and (Test-CWKey $previous 'Base')) { $record['Position'] = $previous['Position']; $record['Base'] = $previous['Base'] }
+        if ($null -ne $previous -and (Test-CWKey $previous 'Base')) { $record['Position'] = $previous['Position']; $record['Base'] = $previous['Base']; if (Test-CWKey $previous 'Reached') { $record['Reached'] = $previous['Reached'] } }
         $line = '取得できず。' + $_.Exception.Message
     }
     return Save-CWSiteRecord -Context $Context -Record $record -Line $line

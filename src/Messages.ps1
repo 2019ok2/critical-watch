@@ -991,7 +991,7 @@ function Get-CWProblemSubject {
 function New-CWProblemMessage {
     # 運用の問題の発生か復旧（5.6）。Teams に知らせるものだけ（5.8）。
     # Problem: @{ Id; RunId; State = Raised か Resolved; Type; Subject; Since; Until; Detail }。
-    # 設定の問題とサーバーの一覧の問題には、Continues（前に通った設定、前に使えた一覧で続けているか）が付く。Collection は、収集の実行ID（フッターの時刻）。
+    # 設定の問題とサーバーの一覧の問題には、Continues（前に通った設定、前に使えた一覧で続けているか）が付く。取得元の失敗では、NVD の変更分のファイルで補えているか。Collection は、収集の実行ID（フッターの時刻）。
     param([Parameter(Mandatory = $true)]$Problem, [string]$Collection, [TimeZoneInfo]$Zone = [TimeZoneInfo]::Local)
     $type = [string]$Problem['Type']
     if ($script:CWTeamsProblemTypes -cnotcontains $type) { throw ('Teams には ' + $type + ' を知らせません（docs/design.md 5.8）。') }
@@ -1017,6 +1017,11 @@ function New-CWProblemMessage {
             { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'RedHatStreams' } {
                 $body.Add((New-CWCardLine -Text 'この間、RHEL 8 の部品のサポートの終わりは、前に読めた期限で知らせる。まだ1度も読めていなければ、知らせない。脆弱性の判定は、そのまま続けている'))
                 $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る'))
+                break
+            }
+            { $_ -ceq 'SourceFailed' -and $Problem['Continues'] } {
+                $body.Add((New-CWCardLine -Text 'この間は、NVD が API とは別に配っている、変更分のファイルを読む。ファイルは約2時間おきに作られるので、知らせが遅れることがある'))
+                $body.Add((New-CWCardLine -Text '次の収集で、もう一度取る。API から読めるようになったら、同じ範囲を読み直す'))
                 break
             }
             { $_ -ceq 'SourceFailed' -and [string]$Problem['Subject'] -ceq 'NVDScore' } {
@@ -1090,7 +1095,7 @@ function New-CWReportMessages {
     # 定期報告（5.7、5.8）。Report:
     # Id; RunId（報告を作った収集）; Previous（前の報告を作った判定。最初の報告では、最初の判定）;
     # FinishedAt; Runs（前の報告から後の、収集の回数）;
-    # Sources: @{ Source; LastSuccess; FailedSince（最後の取得が成功なら $null）; FileTime（Red Hat のファイルの時点）; Unread = 読めない記録の数 };
+    # Sources: @{ Source; LastSuccess; FailedSince（最後の取得が成功なら $null）; Continues（取得できないあいだ、NVD の変更分のファイルで補えているか）; FileTime（Red Hat のファイルの時点）; Unread = 読めない記録の数 };
     # EventReasons: 前の報告から後の、すぐに知らせた出来事の、最初の理由;
     # Important: 前の報告から後に増えた重要なもの（@{ Order; Line = 1行の文 }。監視の開始で数えたものは、Line が $null で、Item を持つ。並べ終えたもの）;
     # StandingImportant: 今も条件に当たる重要なものの数; UrgentScore: すぐに知らせるスコアの下限;
@@ -1164,7 +1169,11 @@ function New-CWReportMessages {
     $unchecked = 'なし'
     if ($failed.Count -gt 0 -or $unreadable.Count -gt 0) {
         $parts = [Collections.Generic.List[string]]::new()
-        foreach ($entry in $failed) { $parts.Add((Get-CWSourceLabel ([string]$entry['Source'])) + ' は ' + (Format-CWShownTime -Time $entry['FailedSince'] -Zone $Zone) + ' から取得できず') }
+        foreach ($entry in $failed) {
+            $text = (Get-CWSourceLabel ([string]$entry['Source'])) + ' は ' + (Format-CWShownTime -Time $entry['FailedSince'] -Zone $Zone) + ' から取得できず'
+            if ($entry['Continues']) { $text += '（変更分のファイルで補っている）' }
+            $parts.Add($text)
+        }
         foreach ($entry in $unreadable) { $parts.Add((Get-CWSourceLabel ([string]$entry['Source'])) + ' の読めない記録 ' + [int]$entry['Unread'] + '件') }
         $unchecked = $parts.ToArray() -join '、'
     }
