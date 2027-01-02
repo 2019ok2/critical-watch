@@ -1,6 +1,6 @@
 # 試し用。入れない。NVD が直らないあいだに、2つの直し（プルリクエスト 6 と 7）を合わせた形で、NVD の API が要らないテストを動かす。
 # ほかのテストが使う記録は、NVD が止まる前（2027-01-02 10:21、世界時）に取れたものを使う。
-name: 試し（NVD の API が要らないテスト）
+name: 試し（NVD の API が要らないテスト。直した後）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
@@ -29,32 +29,21 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "CISA KEV", run: "tests/Test-RealCisaKev.ps1 -Online", old: false }
-          - { name: "Amazon Linux の勧告", run: "tests/Test-RealAlas.ps1 -Online", old: false }
-          - { name: "MySQL の勧告（Oracle）", run: "tests/Test-RealOracle.ps1 -Online", old: false }
-          - { name: "RHEL 8 の部品の期限: 表", run: "tests/Test-RealStreams.ps1 -Online -Part Table", old: false }
-          - { name: "kernel の部品の表", run: "tests/Test-RealKernel.ps1 -Online", old: false }
-          - { name: "RDS: ページの読み取り", run: "tests/Test-RealRds.ps1 -Online -Part Page", old: false }
           - { name: "RDS: 修正版の知らせ", run: "tests/Test-RealRds.ps1 -Online -Part Notice", old: false }
-          - { name: "RDS: 版の切り替え", run: "tests/Test-RealRds.ps1 -Online -Part Version", old: false }
-          - { name: "RDS: スコアが後から取れた回", run: "tests/Test-RealRds.ps1 -Online -Part NvdLater", old: false }
           - { name: "RDS: 勧告に無い系列", run: "tests/Test-RealRds.ps1 -Online -Part Series", old: false }
-          - { name: "RDS: 接続部品", run: "tests/Test-RealRds.ps1 -Online -Part Connectors", old: false }
-          - { name: "RDS: 影響するかを確かめられないもの", run: "tests/Test-RealRds.ps1 -Online -Part Unsure", old: false }
-          - { name: "通知の範囲の切り替え", run: "tests/Test-RealLevel.ps1 -Online -Part Level", old: false }
-          - { name: "前の応答からの変化", run: "tests/Test-RealLevel.ps1 -Online -Part Change -OldRedHat $OLD/cvemap.xml.gz -OldAlas $OLD/alas.rss", old: true }
           - { name: "修正版の有無と件数", run: "tests/Test-RealFix.ps1 -Online -Part Count", old: false }
-          - { name: "後から出た修正版: RHEL 8", run: "tests/Test-RealFix.ps1 -Online -Part RedHat -OldRedHat $OLD/cvemap.xml.gz", old: true }
-          - { name: "後から出た修正版: RDS", run: "tests/Test-RealFix.ps1 -Online -Part Rds -OldRds $OLD/rds.md", old: true }
-          - { name: "後から出た修正版: Amazon Linux", run: "tests/Test-RealFix.ps1 -Online -Part Alas -OldAlas $OLD/alas.rss", old: true }
-          - { name: "サーバーの一覧での絞り込み", run: "tests/Test-RealServers.ps1 -Online -Part Narrow", old: false }
-          - { name: "kernel の部品での絞り込み", run: "tests/Test-RealServers.ps1 -Online -Part Kernel", old: false }
-          - { name: "使えない一覧と、古い一覧", run: "tests/Test-RealServers.ps1 -Online -Part Trouble -OldAlas $OLD/alas.rss", old: true }
-          - { name: "更新済みの判定", run: "tests/Test-RealUpdated.ps1 -Online", old: false }
-          - { name: "「新規」の分け方", run: "tests/Test-RealNew.ps1 -Online", old: false }
-          - { name: "定期報告と監視", run: "tests/Test-RealMonitor.ps1 -Online -Part Monitor", old: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with: { ref: claude/nvd-file, persist-credentials: false }
       - uses: ./.github/actions/real-test
         with: { run: '${{ matrix.run }}', old: '${{ matrix.old }}' }
+  changes:
+    name: NVD の API から読めないとき
+    runs-on: windows-2025
+    timeout-minutes: 90
+    concurrency: { group: nvd, queue: max }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: claude/nvd-file, persist-credentials: false }
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealNvdChanges.ps1 -Online }
