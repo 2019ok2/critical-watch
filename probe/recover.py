@@ -1,4 +1,4 @@
-# 試し用。入れない。NVD の API が直ったかを、間を空けて見る。1回に3つ聞き（7秒おき）、2回続けて、すべてそろえば終わる。
+# 試し用。入れない。NVD の API が直ったかを、間を空けて見る。1回に3つ聞き（7秒おき）、1つでもそろった回が、2回続けば終わる（直し始めた機械があれば、20回のうちには、そろうので）。
 import gzip, http.client, json, sys, time
 from datetime import datetime, timedelta, timezone
 turns, gap = int(sys.argv[1]), int(sys.argv[2])
@@ -23,6 +23,6 @@ for turn in range(turns):
     for one in range(3):
         if one: time.sleep(7)
         said.append(ask())
-    good = good + 1 if said == ['そろった'] * 3 else 0
+    good = good + 1 if 'そろった' in said else 0
     print(datetime.now(timezone.utc).strftime('%m-%d %H:%M:%S'), ' / '.join(said), flush=True)
-    if good == 2: print('直った'); break
+    if good == 2: print('直り始めた'); break
