@@ -1,4 +1,4 @@
-# 一時の試し。README に後から足した文と、日本語の画面の言葉を、GitHub の Windows で確かめる。rebuild に入れる前に消す。
+# 一時の試し。README に書いた日本語の画面の言葉を、GitHub の Windows で確かめる。rebuild に入れる前に消す。
 name: 試し（README の画面の言葉）
 
 on:
@@ -19,3 +19,13 @@ jobs:
         with: { persist-credentials: false }
       - shell: cmd
         run: powershell.exe -NoProfile -File .github\probe\Labels.ps1
+
+  english:
+    name: 同じ処理を、英語の言葉で先に試す
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - shell: cmd
+        run: powershell.exe -NoProfile -File .github\probe\Labels.ps1 -Culture en
