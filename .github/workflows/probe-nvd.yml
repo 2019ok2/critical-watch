@@ -1,0 +1,27 @@
+# 試し用。入れない。NVD の検索が HTTP 500 を返した CPE を、もう一度聞き、一時のものかを見る。ほかの CPE も、1回ずつ聞く。
+name: 試し（NVD の検索）
+on:
+  push:
+    branches: [claude/modern-dev-probe-win]
+permissions: { contents: read }
+jobs:
+  ask:
+    name: NVD の検索
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency: { group: nvd, queue: max }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: 聞く
+        run: |
+          ask() {
+            url="https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:$(printf %s "$1" | sed 's/\\/%5C/g')&isVulnerable&resultsPerPage=2000&startIndex=0"
+            line=$(curl -sS --compressed -m 90 -A CriticalWatch -o "$RUNNER_TEMP/out" -D "$RUNNER_TEMP/head" -w '%{http_code} %{time_total}s %{size_download}B' "$url" 2>&1)
+            total=$(grep -o '"totalResults":[0-9]*' "$RUNNER_TEMP/out" | head -1)
+            echo "$(date -u +%T) $line ${total:--} $1 $(grep -i '^message:\|^retry-after:' "$RUNNER_TEMP/head" | tr -d '\r' | tr '\n' ' ')"
+            sleep 7
+          }
+          for i in 1 2 3; do ask 'a:grafana:grafana:12.3.1:*:*:*:-:*:*:*'; ask 'a:grafana:grafana:13.2.8:*:*:*:-:*:*:*'; done
+          ask 'a:grafana:grafana:12.3.1:*:*:*:*:*:*:*'
+          grep -o "Cpe = '[^']*'" tests/Test-RealSoftware.ps1 | cut -d"'" -f2 | grep -v grafana | while IFS= read -r cpe; do ask "$cpe"; done
