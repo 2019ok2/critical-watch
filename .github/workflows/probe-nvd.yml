@@ -1,61 +1,29 @@
-# 試し用。入れない。NVD の、新しい記録を受け取っていないとみられる機械が、「変更された」記録を、古い中身のまま返すか、返さないかを見る。古い中身のまま返すなら、件数では気づけない。要求は多くて32回、7秒おき。
-name: 試し（古い中身が返るか）
+# 試し用。入れない。直す前と後のコードで、本物の NVD を読み、古い中身を受け入れるか、失敗するかを比べる。要求は、7秒おきに、多くて150回ほど。
+name: 試し（直す前と後）
 on:
   push:
     branches: [claude/modern-dev-probe-win]
 permissions: { contents: read }
 jobs:
-  stale:
-    name: 古い中身が返るか
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
+  compare:
+    name: 直す前と後
+    runs-on: windows-2025
+    timeout-minutes: 40
     concurrency: { group: nvd, queue: max }
     steps:
-      - name: 聞いて比べる
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { path: probe }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: rebuild, path: before }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: { ref: claude/nvd-ask-again, path: after }
+      - name: 直す前と後を比べる
+        shell: powershell
         run: |
-          cat > "$RUNNER_TEMP/stale.py" <<'PY'
-          import gzip, http.client, json, time
-          from datetime import datetime, timezone
-          START, END = '2027-01-02T07:27:00.000Z', '2027-01-02T10:27:00.000Z'
-          last, count = 0.0, 0
-          def ask(query):
-              global last, count
-              time.sleep(max(0, 7 - (time.time() - last))); count += 1
-              link = http.client.HTTPSConnection('services.nvd.nist.gov', timeout=60)
-              try:
-                  link.request('GET', '/rest/json/cves/2.0?' + query, headers={'User-Agent': 'CriticalWatch', 'Accept-Encoding': 'gzip'})
-                  r = link.getresponse(); body = r.read()
-                  if r.getheader('Content-Encoding') == 'gzip': body = gzip.decompress(body)
-                  data = json.loads(body) if r.status == 200 else None
-                  if data is None: print('  HTTP', r.status, flush=True)
-              except Exception as e: print('  失敗', type(e).__name__, e, flush=True); data = None
-              finally: link.close(); last = time.time()
-              return data
-          now = lambda: datetime.now(timezone.utc).strftime('%T')
-          full = short = None
-          for i in range(14):
-              d = ask('lastModStartDate=%s&lastModEndDate=%s&resultsPerPage=2000&startIndex=0' % (START, END))
-              if d is None: continue
-              got = {x['cve']['id']: x['cve'] for x in d['vulnerabilities']}
-              out = [(c['id'], c['lastModified']) for c in got.values() if not START[:19] <= c['lastModified'][:19] <= END[:19]]
-              print(now(), '総件数', d['totalResults'], '返った件数', len(got), '範囲の外の更新日時', out, flush=True)
-              if len(got) == d['totalResults']: full = full or got
-              else: short = short or got
-              if full and short: break
-          if not full: raise SystemExit('そろった応答が無い')
-          print('そろった応答の中身（公開日時、更新日時、状態）:')
-          for c in sorted(full.values(), key=lambda c: c['lastModified']):
-              print('  ', c['id'], c['published'][:19], c['lastModified'][:19], c['vulnStatus'], '新しい' if c['published'][:10] == c['lastModified'][:10] else '変更', '' if short is None else ('足りない応答にもある' if c['id'] in short else '足りない応答に無い'))
-          if short:
-              print('両方にあって、中身が違うもの:', [i for i in short if i in full and json.dumps(short[i], sort_keys=True) != json.dumps(full[i], sort_keys=True)])
-              print('足りない応答だけにあるもの:', [i for i in short if i not in full])
-          changed = [c for c in full.values() if c['published'][:10] != c['lastModified'][:10] and c['lastModified'] > '2027-01-02T08:17:28']
-          for c in changed[:3]:
-              seen = []
-              for i in range(6):
-                  d = ask('cveId=' + c['id'])
-                  if d: seen.append((d['totalResults'], len(d['vulnerabilities']), d['vulnerabilities'][0]['cve']['lastModified'][:19] if d['vulnerabilities'] else None))
-              print('1件だけ、6回聞く', c['id'], '正しい更新日時', c['lastModified'][:19], seen, flush=True)
-          print('要求の数', count)
-          PY
-          python3 -I "$RUNNER_TEMP/stale.py"
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          & "$env:GITHUB_WORKSPACE\probe\probe\before-after.ps1" -Before "$env:GITHUB_WORKSPACE\before" -After "$env:GITHUB_WORKSPACE\after"
+      - name: 変更だけの範囲が、どのくらいあるか
+        if: always()
+        shell: bash
+        env: { PYTHONIOENCODING: utf-8 }
+        run: python -I probe/probe/windows.py
