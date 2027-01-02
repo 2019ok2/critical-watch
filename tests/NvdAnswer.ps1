@@ -35,17 +35,17 @@ function Get-TestNvdFault($Answer, [string]$From, $Known = $null) {
 }
 
 function Get-TestNvdAnswer([string]$Url, [string]$From = '', $Known = $null) {
-    # NVD に聞き、そろった応答だけを返す（From と Known は、Get-TestNvdFault）。そろっていなければ、10回まで聞く。要求の前に、いつも6.5秒空ける。
+    # NVD に聞き、そろった応答だけを返す（From と Known は、Get-TestNvdFault）。そろっていなければ、20回まで聞く。要求の前に、いつも6.5秒空ける。
     # NVD が一時の失敗（HTTP 500 など。約9分続いたことがある。15章の実験 BQ）を返すと、長いテストを、初めからやり直すことになる。それを
     # 避けるため、1回の要求ごとに、合わせて約31分まで待つ。最後まで答えなければ、失敗する。
-    for ($try = 1; $try -le 10; $try++) {
+    for ($try = 1; $try -le 20; $try++) {
         Start-Sleep -Milliseconds 6500
         $answer = Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url $Url -WaitSeconds 10, 30, 60, 120, 240, 480, 900)['Text'])
         $fault = Get-TestNvdFault $answer $From $Known
         if (-not $fault) { $script:nvdAnswers++; return $answer }
         Write-Host ('  テストの要求への、NVD の応答が、そろっていない（' + $fault + '）。もう一度聞く: ' + $Url)
     }
-    throw ('テストの要求への、NVD の応答が、10回続けて、そろわなかった（' + $fault + '）: ' + $Url)
+    throw ('テストの要求への、NVD の応答が、20回続けて、そろわなかった（' + $fault + '）: ' + $Url)
 }
 
 function Read-TestNvdRange([DateTimeOffset]$Start, [DateTimeOffset]$End) {

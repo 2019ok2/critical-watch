@@ -16,7 +16,7 @@
 # 期間の終わりを、調査を始めた時刻の何分前にするか。
 $script:CWNvdWaitSeconds = 6.5
 # そろっていないページを、初めの1回を含めて、何回まで求めるか（7.1 の「そろっていないページ」）。
-$script:CWNvdPageTries = 10
+$script:CWNvdPageTries = 20
 $script:CWNvdWindowDays = 120
 $script:CWNvdRecentDays = 62
 $script:CWNvdLagMinutes = 5
