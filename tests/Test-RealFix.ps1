@@ -3,7 +3,8 @@
 # 5.3、5.5、5.8、7.1 の決まり）。
 # 件数（-Part Count）: 3つの基本の製品を、実際の取得元から、収集のコードで取る。
 #   (1) 監視の開始で数えるものが、テストが応答そのものから数えたものと同じ。製品ごとの修正版の有無も同じ。
-#       すぐに知らせるものは、すべての名前が、監視の開始（分かれていれば、その全部）に、パッケージごとに載る。
+#       すぐに知らせるものは、すべての名前が、監視の開始（分かれていれば、その全部）に、パッケージごとに載る。公開元の評価が
+#       Critical のものは、その件数が行に載り、スコアが低くても、評価もスコアも低いものより前に並ぶ。
 #       同じ一覧が CSV にもある。重要は、次の定期報告に、すべての名前が載り、その次の定期報告には、もう載らない。
 # Red Hat（-Part RedHat -OldRedHat <控えた cvemap.xml の gzip>）: 前のファイル、今のファイルの順に収集する。
 #   (2) その間に RHEL 8 に実際に出た修正版（同じパッケージの、2つ目からの勧告も含む）だけが、「修正版が出た」と
@@ -171,6 +172,44 @@ if ($Part -ceq 'All' -or $Part -ceq 'Count') {
     Assert-TestSame $urgent @($shown | ForEach-Object { $_.Split('|')[3] }) '(1) 監視の開始に、名前の載ったもの。'
     foreach ($name in @('RHEL 8', 'Amazon Linux 2023')) { Assert-TestSame (Get-TestPackages $products $name $urgent) @($shown | Where-Object { $_.StartsWith($name + '|') }) ('(1) ' + $name + ' の、パッケージごとの、更新できるか。') }
     Assert-CWEqual $shown.Count @($shown | Select-Object -Unique).Count '(1) 同じ組を、2回載せない。'
+    # 公開元の評価が Critical のものは、行に件数を書き、スコアが低くても、評価もスコアも低いものより前に置く。評価は、テストが応答から読んだもの。
+    $rated = @{}
+    foreach ($mark in $shown) {
+        $words = $mark.Split('|')
+        $critical = $false
+        if ($words[0] -ceq 'RHEL 8') { $critical = $products['RHEL 8'][$words[3]].Rank -eq 4 }
+        if ($words[0] -ceq 'Amazon Linux 2023' -and $products['Amazon Linux 2023'][$words[3]].ContainsKey('Mark')) { $critical = ([string]$products['Amazon Linux 2023'][$words[3]].Mark).StartsWith('Critical ') }
+        if ($critical) { $rated[$words[0] + '|' + $words[1] + '|' + $words[2]] = 1 + [int]$rated[$words[0] + '|' + $words[1] + '|' + $words[2]] }
+    }
+    Assert-CWTrue ($rated.Count -gt 0) '(1) 公開元の評価が Critical の行がある（確かめが、意味を持つ）。'
+    $wrong = [Collections.Generic.List[string]]::new()
+    # パッケージ -> @{ 最初の行の位置; 悪用の確認か、Critical か、9.0 以上があるか; 評価だけで前に置かれたか; ほかのパッケージと同じ行か }。
+    $places = [ordered]@{}
+    $at = 0
+    foreach ($line in $lines) {
+        $at++
+        if ($line -cnotmatch '^(.+)（(RHEL 8|Amazon Linux 2023|MySQL)）  ([^・]+)・\d+件(?:・最高 ([0-9.]+))?(?:・(?:Red Hat|Amazon Linux|Oracle) の評価 Critical (\d+)件)?[。:]') { continue }
+        $names = $Matches[1].Split([char]'、')
+        $head = $Matches[2]
+        $fix = $Matches[3]
+        $score = [double]0
+        if ($Matches[4]) { $score = [double]::Parse($Matches[4], [Globalization.CultureInfo]::InvariantCulture) }
+        $count = [int]$Matches[5]
+        foreach ($name in $names) {
+            if ($count -ne [int]$rated[$head + '|' + $name + '|' + $fix]) { $wrong.Add($line.Substring(0, [Math]::Min(120, $line.Length)) + ' / テストが数えた Critical ' + [int]$rated[$head + '|' + $name + '|' + $fix] + ' 件') }
+            $key = $head + '|' + $name
+            if (-not $places.Contains($key)) { $places[$key] = @{ At = $at; High = $false; Rated = $false; Shared = $false } }
+            if ($score -ge 9 -or $line.Contains('悪用確認済み')) { $places[$key].High = $true }
+            if ($count -gt 0) { $places[$key].Rated = $true }
+            if ($names.Length -gt 1) { $places[$key].Shared = $true }
+        }
+    }
+    Assert-CWEqual 0 $wrong.Count ('(1) 行に、評価が Critical のものの件数がある。違うもの: ' + (($wrong | Select-Object -First 5) -join '。'))
+    $only = @($places.Keys | Where-Object { $places[$_].Rated -and -not $places[$_].High })
+    $low = @($places.Keys | Where-Object { -not $places[$_].Rated -and -not $places[$_].High -and -not $places[$_].Shared })
+    foreach ($key in $only) { foreach ($other in $low) { Assert-CWTrue ($places[$key].At -lt $places[$other].At) ('(1) 評価が Critical の ' + $key + ' は、' + $other + ' より前にある。') } }
+    Write-Output ('確かめた: (1) 評価が Critical のある行 ' + $rated.Count + ' 行に、件数が載った。9.0 より低いスコアで、評価だけが Critical のパッケージ ' + $only.Count + ' 個（' + (($only | Select-Object -First 5) -join '、') + '）が、評価もスコアも低い ' + $low.Count + ' 個より前にある')
+    if ($only.Count -eq 0 -or $low.Count -eq 0) { Write-Output '確かめていない: (1) 評価だけが Critical のものの並び。比べるパッケージが、今日のデータに無い' }
     Assert-CWTrue ($lines -ccontains ('重要 ' + $light.Count + '件は、次の定期報告に、名前を載せる')) '(1) 監視の開始に、重要の件数がある。'
     Assert-TestQuiet $record '(1)'
     Write-Output ('確かめた: (1) すぐに知らせるもの ' + $urgent.Count + ' 件の名前が、すべて監視の開始に載った（' + $starts.Count + ' 通、' + @($lines | Where-Object { $_ -cmatch '・\d+件' }).Count + ' 行）。定期報告に回るもの ' + $light.Count + ' 件')
