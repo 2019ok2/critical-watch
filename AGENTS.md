@@ -100,4 +100,4 @@ powershell.exe -NoProfile -File Test-CriticalWatch.ps1
 - このシステムは、サーバーでは動かさない。サーバーには、スクリプトも置かない。人が命令を貼り付けて動かし、できたファイルを PC に持ち出す（`docs/design.md` 2章、7.4）。
 - Red Hat は、一括のファイル（`cvemap.xml`）で取る。CVE ごとの照会は、しない。
 - 今できるのは、調査、判定、定期報告、Teams への送信、監視（Windows 通知と、収集の止まり）まで。画面は、まだ作っていない。タスクは、人が画面で登録する。
-- Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。テストで渡すのは、`tests\Test-RealTeams.ps1` だけにする。
+- Teams に送るのは、`Invoke-CWCollection` に秘密のフォルダー（`-SecretDirectory`）を渡したときだけ。本物の Teams の送り先を渡すテストは、`tests\Test-RealTeams.ps1` だけにする。`tests\Test-RealMonitor.ps1` が渡すのは、つながらない宛先（`127.0.0.1`）だけで、送れないときの動きを確かめるため。

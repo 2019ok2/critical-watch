@@ -106,8 +106,8 @@ $fetch = {
     param($Request)
     # たくさんの文書をまとめて頼まれたとき（Amazon Linux の VEX）は、まとめて受け取る部品を使います。
     if ($null -ne $Request['Urls']) { return (Invoke-CWHttpGetMany -Urls $Request['Urls']) }
-    # NVD への要求には、「変更は0件」という、NVD から実際に受け取った応答を返します。スコアは別のテストが取った
-    # 記録を使うので、約260 MB を取り直さないためです。
+    # NVD の API への要求には、「変更は0件」という、NVD から実際に受け取った応答を返します。
+    # スコアは別のテストが取った記録を使うので、約260 MB を取り直さないためです。
     $quiet = Get-TestNvdResponse ([string]$Request['Url'])
     if ($null -ne $quiet) { return $quiet }
     # (5) の1回目の収集の間だけ、前の応答のファイルを返します。
