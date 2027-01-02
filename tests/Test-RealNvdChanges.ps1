@@ -15,6 +15,7 @@
 #   (7) 収集の時計を7時間後にして、どちらにもつながらない回: 観測の無い「取得できず」で終わり、続きの位置は、前のまま。補えなくなったことを知らせる。
 #   (8) 収集の時計を2日後にして、API にだけつながらない回: ファイルが作り直されていないので、補えていないものとする。
 #   (9) 続きの位置が、ファイルのいちばん古い変更より前なら、抜けがあるので、補えていないとする。前の調査がもう読んだ更新日時より前のものは、渡さない。
+#       同じファイルでも、途中までしか読んでいなければ、続きを渡す。読み終えていれば、何も渡さない。
 #   動かし方: tests\Test-RealNvdChanges.ps1 -Online
 param([switch]$Online)
 $ErrorActionPreference = 'Stop'
@@ -262,7 +263,7 @@ $script:shift = [TimeSpan]::Zero
 $passed = [Collections.Generic.List[string]]::new()
 $context = [ordered]@{ Fetch = $fetch; Clock = $clock; Wait = { param($Seconds) Start-Sleep -Seconds $Seconds }; Echo = $true; Log = [IO.StreamWriter]::new([IO.Stream]::Null); Zone = [TimeZoneInfo]::Local }
 # テストのあいだに、新しいファイルが配られることがある。比べるものを、ここで使うファイルから作り直す。下の2つは、同じ応答を使う（Context の NvdChanges）。
-[void](Read-CWNvdChanges -Context $context -From ([DateTimeOffset]::UtcNow) -Each { param([string[]]$Ids, [string[]]$Bodies) })
+$made = (Read-CWNvdChanges -Context $context -From ([DateTimeOffset]::UtcNow) -Each { param([string[]]$Ids, [string[]]$Bodies) }).Made
 $file = ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip $script:changes)))
 $all = @{}
 foreach ($item in $file['vulnerabilities']) { $all[[string]$item['cve']['id']] = ConvertFrom-CWTimeText ([string]$item['cve']['lastModified']) }
@@ -271,12 +272,14 @@ $sorted = [DateTimeOffset[]]@($all.Values)
 $oldest = $sorted[0]
 $newest = $sorted[-1]
 $middle = $sorted[[int]($sorted.Length / 2)]
-foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = $oldest.AddDays(-1) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = $newest.AddMinutes(-$script:CWNvdLagMinutes) })) {
+$end = $newest.AddMinutes(-$script:CWNvdLagMinutes)
+foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = $oldest.AddDays(-1) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = $end }, @{ Name = '同じファイルを読み終えている'; Place = $oldest.AddMilliseconds(1); Read = $end; Covered = $true; Next = $end })) {
     $passed.Clear()
     $was = [ordered]@{ Position = (Format-CWTimeText $case.Place) }
-    if ($null -ne $case.Read) { $was['Reached'] = Format-CWTimeText $case.Read }
+    # 前の調査も、同じファイルを読んでいた。
+    if ($null -ne $case.Read) { $was['Reached'] = Format-CWTimeText $case.Read; $was['Made'] = Format-CWTimeText $made }
     $read = Read-CWNvdNext -Context $context -Previous $was -End ([DateTimeOffset]::UtcNow) -Label $case.Name -Each { param([string[]]$Ids, [string[]]$Bodies) $passed.AddRange($Ids) } -Clear { $passed.Clear() }
-    $want = [string[]]@(foreach ($key in $all.Keys) { if ($null -eq $case.Read -or $all[$key] -ge $case.Read) { $key } })
+    $want = [string[]]@(foreach ($key in $all.Keys) { if ($null -eq $case.Read -or ($case.Read -lt $end -and $all[$key] -ge $case.Read)) { $key } })
     Assert-CWTrue ([Collections.Generic.HashSet[string]]::new($want)).SetEquals($passed) ('(9) 渡したものが、ファイルの ' + $want.Count + ' 件と同じ: ' + $case.Name + '。渡した ' + $passed.Count + ' 件')
     Assert-CWEqual $case.Covered $read.Place['Covered'] ('(9) 補えたか: ' + $case.Name + '。' + $read.Failure)
     $next = ConvertFrom-CWTimeText ([string]$read.Place['Reached'])

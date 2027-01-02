@@ -194,8 +194,9 @@ function Read-CWNvdNext {
     # 位置を進めなかった前の調査が、もう読んだ更新日時より前は、渡さない。ファイルの古い中身に、戻さないため。
     $from = $start
     if (Test-CWKey $Previous 'Reached') { $from = ConvertFrom-CWTimeText ([string]$Previous['Reached']) }
+    # 読み終えたことは、Reached があるときだけ分かる。外した名前があった回は、ファイルを読んでも、Reached を書かない。
     $known = $null
-    if (Test-CWKey $Previous 'Made') { $known = ConvertFrom-CWTimeText ([string]$Previous['Made']) }
+    if ((Test-CWKey $Previous 'Made') -and (Test-CWKey $Previous 'Reached')) { $known = ConvertFrom-CWTimeText ([string]$Previous['Made']) }
     $now = & $Context.Clock
     try { $file = Read-CWNvdChanges -Context $Context -From $from -Each $Each -Known $known }
     catch {
