@@ -201,7 +201,8 @@ mkdir -p /opt/a/node_modules/x
 cd /opt/a/node_modules/x
 npm init -y > /dev/null
 npm install --silent @mysql/xdevapi@8.0.35
-# まとめて入れる道具（pm2）は、ほとんどの部品が、部品の中にある。pnpm は、部品をリンクで並べる。比べる相手は、npm と pnpm の答え
+# まとめて入れる道具（pm2）は、ほとんどの部品が、部品の中にある。pnpm は、部品をリンクで並べる。比べる相手は、npm と pnpm の答え。
+# npm は、pm2 の書き方のために、1つの部品に :INVALID を付けて、終了コード 1 で終わる
 npm install --silent -g --prefix /opt/n pm2@5.4.3
 (cd /opt/n && zip -qr /opt/n.zip lib)
 npm install --silent -g --prefix /srv/pnpm pnpm@9.15.4
@@ -209,7 +210,7 @@ mkdir /opt/p
 cd /opt/p
 npm init -y > /dev/null
 /srv/pnpm/bin/pnpm install --silent --store-dir /srv/pnpm/store express@4.17.1
-{ npm ls -g --prefix /opt/n --all --parseable --long; /srv/pnpm/bin/pnpm ls --depth Infinity --parseable --long; } | grep /node_modules/ > /lists/npm
+{ npm ls -g --prefix /opt/n --all --parseable --long || true; /srv/pnpm/bin/pnpm ls --depth Infinity --parseable --long; } | grep /node_modules/ | sed 's/:[A-Z]*$//' > /lists/npm
 for f in log4j-core log4j-core-agent-1.0; do cp /srv/w/WEB-INF/lib/log4j-core-2.14.1.jar /opt/a/$f.jar; done
 get https://files.pythonhosted.org/packages/64/c2/b80047c7ac2478f9501676c988a5411ed5572f35d1beff9cae07d321512c/PyYAML-5.3.1.tar.gz | tar -xz -C /srv
 (cd /srv/PyYAML-5.3.1 && python3.9 setup.py --without-libyaml install --prefix=/opt/y > /dev/null 2>&1)
