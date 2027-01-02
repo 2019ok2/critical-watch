@@ -1,0 +1,28 @@
+# 一時のもの。rebuild には入れない。NVD が故障している間に、並びと書き方の直しを、前に取れた本物の記録で、直す前と後で比べる。
+name: 試し（評価が Critical のものの並び。直す前と後）
+on:
+  push:
+    branches: [claude/critical-rating]
+permissions: { contents: read, actions: read }
+jobs:
+  count:
+    name: ${{ matrix.name }}
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 直す前（失敗するはず）, ref: f1ecb62bc93cab951f51358b09ee7a17242c49ee }
+          - { name: 直した後, ref: 1ab3bf3d40521a320c961913fc19fccca959a0d4 }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ matrix.ref }}', persist-credentials: false }
+      # rebuild（452e55d）の、2027-01-02 の実行が控えた、NVD のスコアと、Amazon Linux の VEX の記録。
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: records-kept, path: '${{ runner.temp }}\cw\CriticalWatchTests', run-id: 53259486419, github-token: '${{ github.token }}' }
+      - name: 使う記録
+        shell: bash
+        run: cd "$RUNNER_TEMP/cw/CriticalWatchTests" && find . -maxdepth 5 | head -40
+      - uses: ./.github/actions/real-test
+        with: { run: tests/Test-RealFix.ps1 -Online -Part Count }
