@@ -34,7 +34,7 @@ function Read-CWNvdRange {
     # いちばん後ろのページから前へ読み、最後に、先頭のページをもう一度取る。総件数が途中で
     # 減っても、失敗にしない。増えたら、失敗にする。加わった記録に押し出された記録を、取りこぼす
     # ため。そろっていないページは、もう一度求める。何度求めてもそろわなければ、失敗にする。
-    # 読み終えたら、そこまでは読めていると分かる時刻から後の変更を、無くなるまで求める。
+    # 読み終えたら、読み残しがあるかもしれない時刻から後の変更を、無くなるまで求める。
     # 返すもの: 渡した CVE の数。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
@@ -49,7 +49,7 @@ function Read-CWNvdRange {
         $to = $End
         if (($End - $from).TotalDays -gt $script:CWNvdWindowDays) { $to = $from.AddDays($script:CWNvdWindowDays) }
         # index は、要求する位置。upper は、そこから後ろを読み終えた位置（先頭のページを取るまでは $null）。
-        # before は、前の応答の総件数。sure は、そこまでの変更は読めていると分かる時刻。
+        # before は、前の応答の総件数。sure は、それより前の変更は、すべて読めたと分かる時刻。
         $index = 0
         $upper = $null
         $before = $null
@@ -102,8 +102,8 @@ function Read-CWNvdRange {
             $index = [Math]::Max(0, $upper - $script:CWNvdPageSize)
         }
         # 範囲の途中で更新が止まった機械が答えると、止まった後の変更が、前の中身のまま、範囲の中の更新日時で返り、上の確かめでは
-        # 気づけない。そこで、確かに読めた時刻から後を、変更が無くなるまで求める。機械が古くても、総件数は正しい（7.1）。同じ時刻の
-        # 更新の途中で止まっていることもあるので、その時刻も、もう一度求める。そこから進まなければ、1ミリ秒進める。
+        # 気づけない。そこで、sure から後を、変更が無くなるまで求める。機械が古くても、総件数は正しい（7.1）。sure ちょうども求めるのは、
+        # 同じ時刻の更新の途中で止まっていることがあるため。それより新しいものが無ければ、1ミリ秒進める。
         if ($null -eq $sure) { $from = $to }
         elseif ($sure -gt $from) { $from = $sure }
         else { $from = $from.AddMilliseconds(1) }
