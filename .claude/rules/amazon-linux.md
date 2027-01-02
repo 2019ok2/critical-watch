@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/**/Alas*.ps1"
+  - "src/Http.ps1"
   - "tests/Test-RealAlas*.ps1"
 ---
 
