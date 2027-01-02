@@ -2,7 +2,7 @@
 # 初めの回は、NVD のすべての CVE を取って（Nvd.ps1 の Read-CWNvdAll）、その値を、1つの記録に書く（Whole）。同じ収集の NVD の調査が、
 # すべてを取っていれば、初めの回でなくても、それを使う。
 # 2回目からは、前の続きの位置から後に変更された CVE の値だけを書く。判定は、初めの回の記録に、その後の記録を重ねる。
-# 続きの位置、期間の終わり、ページの読み方、調査の間隔は、個別に入れたソフトの調査（Nvd.ps1）と同じ。
+# 続きの位置、期間の終わり、ページの読み方、API から読めないときの読み方、調査の間隔は、個別に入れたソフトの調査（Nvd.ps1）と同じ。
 # src/Investigate.ps1、src/investigations/Nvd.ps1、src/sources/NvdScores.ps1 が要る。
 
 # 初めの回の記録から、この日数がたったら、すべて取り直す。重ねる記録が、増え続けないようにするため。
@@ -31,6 +31,7 @@ function Invoke-CWNvdScoreInvestigation {
         }
         if (-not $whole -and (Test-CWNvdTooSoon -Context $Context -Previous $previous -Started $started -Label 'NVD のスコアの調査')) { return $null }
         $end = $started.AddMinutes(-$script:CWNvdLagMinutes)
+        $failure = $null
         if ($whole) {
             if ($null -ne $all) { Write-CWProgress $Context 'NVD のスコアの調査: この収集の NVD の調査が取った、すべての CVE のスコアを使う' }
             else {
@@ -46,8 +47,10 @@ function Invoke-CWNvdScoreInvestigation {
         else {
             $start = ConvertFrom-CWTimeText ([string]$previous['Position'])
             $table = [ordered]@{}
-            $changed = Read-CWNvdRange -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table }
-            $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $changed) + ' 件'
+            $changed = Read-CWNvdNext -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table }
+            $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $changed.Total) + ' 件'
+            $failure = $changed.Failure
+            if ($failure) { $end = $changed.Newest }
         }
         # すべてを書く記録では、スコアの無い CVE は書かない。変更分の記録では、無くなったことが分かるように、番号だけを書く。
         # kernel の CVE の、直したファイルの名前は、別に書く。
@@ -66,13 +69,18 @@ function Invoke-CWNvdScoreInvestigation {
         $record['End'] = Format-CWTimeText $end
         # 時計が戻って、範囲が空だった回は、位置を戻さない。
         $record['Position'] = $record['Start']
-        if ($end -gt $start) { $record['Position'] = $record['End'] }
+        if ($end -gt $start -and -not $failure) { $record['Position'] = $record['End'] }
         $record['Whole'] = $whole
         $record['Base'] = $base
         $record['Count'] = $lines.Count
         $record['Table'] = $lines.ToArray() -join "`n"
         $record['Files'] = $named.ToArray() -join "`n"
         $line = '最後まで読めた。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録'
+        if ($failure) {
+            $record['Result'] = 'Partial'
+            $record['Failure'] = $failure
+            $line = '一部を読めず。API から読めず、変更分のファイルで補った。' + $range + 'から、' + (Format-CWCount $lines.Count) + ' 件を記録。続きの位置は進めない'
+        }
     }
     catch {
         $record = New-CWSiteRecord -Context $Context -Source 'NVDScore' -Id $id -Started $started

@@ -43,7 +43,8 @@ function Get-CWNvdUrl {
 function Read-CWNvdTimes {
     # API の応答（Text。記録は Count 件）の、更新日時を読む。Start は、求めた期間の始め。
     # 更新日時は、世界時で、要求の期間と同じ書き方なので、文字のまま比べる。
-    # 返すもの: @{ Old = 更新日時が、期間の始めより前の記録の数。変わる前の中身で返ったもの; Newest = いちばん新しい更新日時（記録が無ければ $null） }
+    # 返すもの: @{ Old = 更新日時が、期間の始めより前の記録の数。変わる前の中身で返ったもの; Newest = いちばん新しい更新日時（記録が無ければ $null）;
+    # Times = 記録ごとの更新日時の文（記録の並びの順） }
     # （7.1 の「NVD のページの読み方」）。
     param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][DateTimeOffset]$Start)
     $found = $script:CWNvdRecordTime.Matches($Text)
@@ -51,14 +52,16 @@ function Read-CWNvdTimes {
     $from = $Start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $script:CWObservationInvariant)
     $old = 0
     $newest = ''
+    $times = [Collections.Generic.List[string]]::new($Count)
     foreach ($one in $found) {
         $time = $one.Groups[2].Value
+        $times.Add($time)
         if ([string]::CompareOrdinal($time, $from) -lt 0) { $old++ }
         if ([string]::CompareOrdinal($time, $newest) -gt 0) { $newest = $time }
     }
     $last = $null
     if ($newest) { $last = ConvertFrom-CWTimeText $newest }
-    return [ordered]@{ Old = $old; Newest = $last }
+    return [ordered]@{ Old = $old; Newest = $last; Times = $times }
 }
 
 function Read-CWNvdRecords {

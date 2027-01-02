@@ -274,7 +274,7 @@ function Resolve-CWNvdScoreInput {
         if ($null -eq $record) { $unreadable.Add('sites\NVDScore\' + $id + '.json'); continue }
         $result.Newest = $record
         if ([string]$record['Result'] -ceq 'Unused') { $result.Completed = $null; continue }
-        if ([string]$record['Result'] -cne 'Complete') { continue }
+        if (@('Complete', 'Partial') -cnotcontains [string]$record['Result']) { continue }
         $result.Completed = $id
         if ([int]$record['Count'] -gt 0) { $result.Changed = $true }
     }
@@ -304,7 +304,7 @@ function Read-CWNvdScoreTable {
         if ([string]::CompareOrdinal($one, $base) -lt 0 -or [string]::CompareOrdinal($one, $Id) -gt 0) { continue }
         $record = $last
         if ($one -cne $Id) { $record = & $read $one }
-        if ($null -eq $record -or [string]$record['Result'] -cne 'Complete' -or [string]$record['Base'] -cne $base) { continue }
+        if ($null -eq $record -or @('Complete', 'Partial') -cnotcontains [string]$record['Result'] -or [string]$record['Base'] -cne $base) { continue }
         if ($one -ceq $base) { $result.Scores = $scores; $result.Files = $files }
         if (-not $record['Table']) { continue }
         foreach ($line in ([string]$record['Table']).Split([char]10)) {
@@ -953,6 +953,8 @@ function Invoke-CWCollection {
                 $unread = Get-CWItems $newest['Unread']
                 if ($unread.Count -gt 0) { $current.Add((Get-CWUnreadProblem -Source $name -Unread $unread)) }
                 if ($name -ceq 'RedHat') { $parts['File'] = Get-CWRedHatFileWarning -Record $newest -Zone $Zone }
+                # NVD の API から読めず、変更分のファイルで補った回（7.1）。時刻を入れないのは、続く間、同じ警告のままにするため（5.6）。
+                if (@('NVD', 'NVDScore') -ccontains $name) { $parts['File'] = $null; if (Test-CWKey $newest 'Failure') { $parts['File'] = 'NVD の API から読めないので、NVD が配る変更分のファイルで補っている。ファイルは約2時間おきに作られるので、知らせが遅れることがある。API から読めるようになったら、同じ範囲を読み直す' } }
             }
             # 判定の知らない状態名（5.2）。判定しなかった回は、前の判定のままにする。
             if ($null -ne $judged) {
