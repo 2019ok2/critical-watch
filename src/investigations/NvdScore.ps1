@@ -47,7 +47,7 @@ function Invoke-CWNvdScoreInvestigation {
         else {
             $start = ConvertFrom-CWTimeText ([string]$previous['Position'])
             $table = [ordered]@{}
-            $changed = Read-CWNvdNext -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table }
+            $changed = Read-CWNvdNext -Context $Context -Start $start -End $end -Label 'NVD のスコアの調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdScores -Ids $Ids -Bodies $Bodies -Table $table } -Clear { $table.Clear() }
             $range = (Format-CWLogTime $Context ([string]$previous['Position'])) + ' からの変更 ' + (Format-CWCount $changed.Total) + ' 件'
             $failure = $changed.Failure
             if ($failure) { $end = $changed.Newest }

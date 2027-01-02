@@ -38,16 +38,16 @@ function Read-CWNvdRange {
     # ため。そろっていないページは、もう一度求める。何度求めてもそろわなければ、失敗にする。
     # 読み終えたら、読み残しがあるかもしれない時刻から後の変更を、無くなるまで求める。
     # API が答えないか、何度求めてもそろわなければ、例外の Data['CWNvdDown'] に、印を付ける。
-    # Seen に、渡した CVE の番号と、更新日時の文を入れる。
+    # 返すもの: 渡した CVE の数。
     param(
         [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
-        [Parameter(Mandatory = $true)][DateTimeOffset]$End, [Parameter(Mandatory = $true)][scriptblock]$Each,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.Dictionary[string, string]]$Seen, [Parameter(Mandatory = $true)][string]$Label
+        [Parameter(Mandatory = $true)][DateTimeOffset]$End, [Parameter(Mandatory = $true)][scriptblock]$Each, [Parameter(Mandatory = $true)][string]$Label
     )
     $plan = [ordered]@{ Conditional = $false; Responses = @{} }
     $from = $Start
     # 前の応答を受け取り終えた時刻。同じ収集の中の、もう1つの NVD の調査とも、間を空ける。
     $received = $Context['NvdReceived']
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     while ($from -lt $End) {
         $to = $End
         if (($End - $from).TotalDays -gt $script:CWNvdWindowDays) { $to = $from.AddDays($script:CWNvdWindowDays) }
@@ -94,7 +94,7 @@ function Read-CWNvdRange {
             $tries = 0
             # 答えた機械には、返した中でいちばん新しい更新日時まで、更新が届いている。
             if ($null -ne $times.Newest -and ($null -eq $sure -or $times.Newest -lt $sure)) { $sure = $times.Newest }
-            for ($at = 0; $at -lt $pageIds.Count; $at++) { $Seen[$pageIds[$at]] = $times.Times[$at] }
+            $ids.UnionWith($pageIds)
             if ($page.Count -gt 0) { & $Each $pageIds.ToArray() $pageBodies.ToArray() }
             if ($null -eq $upper) {
                 # 先頭のページだけで全部なら、終わり（ふだんの調査）。
@@ -116,6 +116,7 @@ function Read-CWNvdRange {
         elseif ($sure -gt $from) { $from = $sure }
         else { $from = $from.AddMilliseconds(1) }
     }
+    return $ids.Count
 }
 
 function New-CWNvdFeedReader {
@@ -126,15 +127,13 @@ function New-CWNvdFeedReader {
 
 function Read-CWNvdChanges {
     # NVD の変更分のファイル（直近の約8日に変更された CVE。7.1 の「API から読めないとき」）から、Start から後に変更された CVE を、Each に渡す
-    # （Read-CWNvdRange と同じ形）。Seen = API から先に読めた CVE の番号 -> 更新日時の文。それより古いものは渡さず、渡したものを加える。
-    # 同じ収集の中の2つの NVD の調査は、同じ応答を使う。返すもの: ファイルにある、いちばん新しい更新日時。
-    param(
-        [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start, [Parameter(Mandatory = $true)][scriptblock]$Each,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.Dictionary[string, string]]$Seen
-    )
+    # （Read-CWNvdRange と同じ形）。同じ収集の中の2つの NVD の調査は、同じ応答を使う。
+    # 返すもの: @{ Total = 渡した CVE の数; Newest = ファイルにある、いちばん新しい更新日時 }。
+    param([Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start, [Parameter(Mandatory = $true)][scriptblock]$Each)
     if ($null -eq $Context['NvdChanges']) {
         $Context['NvdChanges'] = (Get-CWSiteResponse -Context $Context -Plan ([ordered]@{ Conditional = $false; Responses = @{} }) -Url ($script:CWNvdFeedUrl + 'modified.json.gz') -Packed -LimitSeconds $script:CWNvdChangesLimitSeconds).Bytes
     }
+    # 更新日時は、世界時で、いつも同じ書き方なので、文字のまま比べる（Read-CWNvdTimes と同じ）。
     $from = $Start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $script:CWInvestigateInvariant)
     # 下のブロックは、Read-CWNvdRecords の中から呼ばれる。その関数の変数と、名前を重ねない。
     $fileIds = [Collections.Generic.List[string]]::new()
@@ -150,34 +149,27 @@ function Read-CWNvdChanges {
         $time = $script:CWNvdRecordTime.Match($fileBodies[$at]).Groups[2].Value
         if (-not $time) { throw ('NVD の変更分のファイルの、' + $fileIds[$at] + ' の更新日時を読めません。') }
         if ([string]::CompareOrdinal($time, $newest) -gt 0) { $newest = $time }
-        $known = $from
-        if ($Seen.ContainsKey($fileIds[$at])) { $known = $Seen[$fileIds[$at]] }
-        if ([string]::CompareOrdinal($time, $known) -lt 0) { continue }
-        $Seen[$fileIds[$at]] = $time
+        if ([string]::CompareOrdinal($time, $from) -lt 0) { continue }
         $newIds.Add($fileIds[$at])
         $newBodies.Add($fileBodies[$at])
     }
     if ($newIds.Count -gt 0) { & $Each $newIds.ToArray() $newBodies.ToArray() }
-    return ConvertFrom-CWTimeText $newest
+    return [ordered]@{ Total = $newIds.Count; Newest = (ConvertFrom-CWTimeText $newest) }
 }
 
 function Read-CWNvdNext {
-    # 続きの位置（Start）から End までの変更を、Each に渡す（Read-CWNvdRange）。API から読めなければ、かわりに、変更分のファイルで読めるところまでを渡す
-    # （7.1 の「API から読めないとき」）。どちらも読めなければ、例外を投げる。
+    # 続きの位置（Start）から End までの変更を、Each に渡す（Read-CWNvdRange）。API から読めなければ、Clear で、先に渡した分を捨てさせて、かわりに、
+    # 変更分のファイルで読めるところまでを渡す（7.1 の「API から読めないとき」）。どちらも読めなければ、例外を投げる。
     # 返すもの: @{ Total = 渡した CVE の数; Failure = API から読めなかった理由。すべて読めたら $null; Newest = ファイルを使ったら、そこにある、いちばん新しい
     # 更新日時 }。Failure があるときは、読み残しがあるかもしれないので、呼び出し側は、続きの位置を進めない。
     param(
-        [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
-        [Parameter(Mandatory = $true)][DateTimeOffset]$End, [Parameter(Mandatory = $true)][scriptblock]$Each, [Parameter(Mandatory = $true)][string]$Label
+        [Parameter(Mandatory = $true)]$Context, [Parameter(Mandatory = $true)][DateTimeOffset]$Start, [Parameter(Mandatory = $true)][DateTimeOffset]$End,
+        [Parameter(Mandatory = $true)][scriptblock]$Each, [Parameter(Mandatory = $true)][scriptblock]$Clear, [Parameter(Mandatory = $true)][string]$Label
     )
-    $seen = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
     # 同じ収集の、前の NVD の調査が、API から読めなかったときは、もう一度は待たない。
     $down = [string]$Context['NvdDown']
     if (-not $down) {
-        try {
-            Read-CWNvdRange -Context $Context -Start $Start -End $End -Each $Each -Seen $seen -Label $Label
-            return [ordered]@{ Total = $seen.Count; Failure = $null; Newest = $null }
-        }
+        try { return [ordered]@{ Total = (Read-CWNvdRange -Context $Context -Start $Start -End $End -Each $Each -Label $Label); Failure = $null; Newest = $null } }
         catch {
             if (-not $_.Exception.GetBaseException().Data['CWNvdDown']) { throw }
             $down = $_.Exception.Message
@@ -185,10 +177,11 @@ function Read-CWNvdNext {
         }
     }
     Write-CWProgress $Context ($Label + ': API から読めないので、かわりに、変更分のファイルを読む。理由: ' + $down)
-    try { $newest = Read-CWNvdChanges -Context $Context -Start $Start -Each $Each -Seen $seen }
+    & $Clear
+    try { $file = Read-CWNvdChanges -Context $Context -Start $Start -Each $Each }
     catch { throw ($down + '。変更分のファイルも読めない: ' + $_.Exception.Message) }
-    Write-CWProgress $Context ($Label + ': 変更分のファイルで、' + (Format-CWLogTime $Context (Format-CWTimeText $newest)) + ' までの変更を読んだ')
-    return [ordered]@{ Total = $seen.Count; Failure = $down; Newest = $newest }
+    Write-CWProgress $Context ($Label + ': 変更分のファイルで、' + (Format-CWLogTime $Context (Format-CWTimeText $file.Newest)) + ' までの変更を読んだ')
+    return [ordered]@{ Total = $file.Total; Failure = $down; Newest = $file.Newest }
 }
 
 function Read-CWNvdFeeds {
@@ -246,9 +239,8 @@ function Read-CWNvdAll {
     $start = Read-CWNvdFeeds -Context $Context -Each $nvdTake -Label $Label
     $range = '年ごとのファイルの ' + (Format-CWCount $nvdAll.Table.Count) + ' 件と、' + (Format-CWLogTime $Context (Format-CWTimeText $start)) + ' からの変更 '
     # 変更は、後から入れるので、ファイルの内容を置き換える。
-    $changed = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-    Read-CWNvdRange -Context $Context -Start $start -End $End -Label $Label -Each $nvdTake -Seen $changed
-    return [ordered]@{ Start = $start; End = $End; Table = $nvdAll.Table; Records = $nvdAll.Records; Unread = [object[]]@($nvdAll.Unread.Values); Range = ($range + (Format-CWCount $changed.Count) + ' 件') }
+    $changed = Read-CWNvdRange -Context $Context -Start $start -End $End -Label $Label -Each $nvdTake
+    return [ordered]@{ Start = $start; End = $End; Table = $nvdAll.Table; Records = $nvdAll.Records; Unread = [object[]]@($nvdAll.Unread.Values); Range = ($range + (Format-CWCount $changed) + ' 件') }
 }
 
 function Test-CWNvdTooSoon {
@@ -312,7 +304,7 @@ function Invoke-CWNvdInvestigation {
             # ブロックは、ほかの関数の中から呼ばれる。その関数の変数と、名前を重ねない。
             $nvdSearch = New-CWNvdSearch $names.ToArray()
             $nvdFound = @{ Records = [ordered]@{}; Unread = [ordered]@{} }
-            $changed = Read-CWNvdNext -Context $Context -Start $start -End $end -Label 'NVD の調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdNamed -Ids $Ids -Bodies $Bodies -Search $nvdSearch -Found $nvdFound }
+            $changed = Read-CWNvdNext -Context $Context -Start $start -End $end -Label 'NVD の調査' -Each { param([string[]]$Ids, [string[]]$Bodies) Read-CWNvdNamed -Ids $Ids -Bodies $Bodies -Search $nvdSearch -Found $nvdFound } -Clear { $nvdFound.Records.Clear(); $nvdFound.Unread.Clear() }
             $read = @{ Records = $nvdFound.Records; Unread = [object[]]@($nvdFound.Unread.Values) }
             $range = (Format-CWLogTime $Context $position) + ' からの変更 ' + (Format-CWCount $changed.Total) + ' 件'
             $failure = $changed.Failure
