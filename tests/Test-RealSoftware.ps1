@@ -591,11 +591,9 @@ function Test-TestWanted($Cve) {
 function Test-TestRecent($Cve) { return $script:kev.Contains([string]$Cve['id']) -or [DateTimeOffset]::Parse([string]$Cve['lastModified'], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal) -ge $script:since }
 
 function Read-TestSearch([string]$Cpe) {
-    # NVD の公式の検索: その CPE に影響ありの CVE。要求の間は、6.5秒空ける。多くの CPE を続けて聞くので、その間に NVD が一時の失敗
-    # （HTTP 500 など。約9分続いたことがある。15章の実験 BQ）を返すと、約50分のテストを、初めからやり直すことになる。それを避ける
-    # ため、合わせて約31分まで待って、聞き直す。最後まで答えなければ、失敗する。件数の足りない応答も、聞き直す（tests\NvdAnswer.ps1）。
+    # NVD の公式の検索: その CPE に影響ありの CVE。
     $url = 'https://services.nvd.nist.gov/rest/json/cves/2.0?cpeName=cpe:2.3:' + $Cpe.Replace('\', '%5C') + '&isVulnerable&resultsPerPage=2000&startIndex=0'
-    $found = ConvertFrom-CWJson -Text (Get-TestNvdAnswer -Url $url -WaitSeconds 10, 30, 60, 120, 240, 480, 900).Text
+    $found = ConvertFrom-CWJson -Text (Get-TestNvdAnswer $url).Text
     Assert-CWEqual ([int]$found['totalResults']) @($found['vulnerabilities']).Count ('NVD の検索の答えが、1つの応答に収まった: ' + $Cpe)
     return , @(foreach ($item in $found['vulnerabilities']) { $item['cve'] })
 }

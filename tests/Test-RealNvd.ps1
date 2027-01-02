@@ -7,9 +7,9 @@
 #       ページを読むのにかかった時間は、重ねて待たない。
 #   (3) NVD の調査が、「最後まで読めた」で終わる。総件数が途中で増えた回だけは、「取得できず」で
 #       終わり、続きの位置が進まない。
-#   (4) 取りこぼしが無い。収集が終わった後で、テストが、同じ期間を自分で取り直す。1つの応答に
-#       収まる短い期間に分けるので、取っている間に NVD が更新されても、読み飛ばさない。そこに
-#       ある CVE は、すべて、収集が受け取った応答にあり、中身も、変わる前のものではない（更新日時が同じ）。
+#   (4) 取りこぼしが無い。収集は、受け取った中でいちばん新しい更新日時の後に、変更が無いことを確かめて終わる。収集が終わった
+#       後で、テストが、同じ期間を自分で取り直す（tests\NvdAnswer.ps1）。そこにある CVE は、すべて、収集が受け取った応答に
+#       あり、中身も、変わる前のものではない（更新日時が同じ）。
 #   (5) 収集にだけある CVE は、どれも、収集が読んだ後に更新されて、期間から出たもの。期間の
 #       終わりより後の変更分を取って、確かめる。
 #   (6) 名前に当たる CVE を、落としていない。収集は、名前の語がある記録だけを、JSON として読む。
@@ -54,7 +54,7 @@ $invariant = [Globalization.CultureInfo]::InvariantCulture
 # 時刻の差は、PC の時計が直されても変わらない時計で測る。
 $script:watch = [Diagnostics.Stopwatch]::StartNew()
 # 収集が受け取った、そろった応答にあった CVE の ID -> 更新日時（後に読んだほう）、そのすべての更新日時（重なりを含む）、そろった応答の数、
-# 要求ごとの位置、件数、総件数、時刻、そろっていない理由。
+# 要求ごとの期間の始め、位置、件数、総件数、時刻、そろっていない理由。
 $script:seen = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 $script:modified = [Collections.Generic.List[string]]::new()
 $script:wholes = 0
@@ -65,8 +65,6 @@ $script:texts = [Collections.Generic.List[string]]::new()
 $script:feeds = 0
 $script:packed = [Collections.Generic.List[byte[]]]::new()
 $keptYears = @('2012', '2021', [string][DateTime]::UtcNow.Year)
-# 取り直しで読んだ、そろった応答の数。
-$script:checks = 0
 
 function Get-NvdFrom([string]$Url) {
     # 要求の URL の、期間の始め（2027-01-02T08:17:25.123 の形）。
@@ -74,47 +72,8 @@ function Get-NvdFrom([string]$Url) {
     return [Uri]::UnescapeDataString($Matches[1])
 }
 
-function Read-NvdPage {
-    # テストが自分で読む1ページ。
-    param([Parameter(Mandatory = $true)][DateTimeOffset]$Start, [Parameter(Mandatory = $true)][DateTimeOffset]$End, [int]$Index = 0)
-    $url = Get-CWNvdUrl -Start $Start -End $End -StartIndex $Index
-    $page = Get-TestNvdAnswer -Url $url -From (Get-NvdFrom $url)
-    $script:checks++
-    if ($page.Start -ne $Index) { throw ('NVD が、' + $Index + ' 件目からのページとして、' + $page.Start + ' 件目からのページを返しました。') }
-    return $page
-}
-
 function Add-NvdPage($Page, [Collections.Generic.Dictionary[string, string]]$Found) {
     for ($at = 0; $at -lt $Page.Count; $at++) { $Found[$Page.Ids[$at]] = $Page.Times[$at] }
-}
-
-function Add-NvdSlice {
-    # Start から End までに変更された CVE の、ID と更新日時を、Found に加える。1つの応答に収まれば、それで全部。
-    # 収まらなければ、期間を半分に分ける。1ミリ秒に 2,000件を超えていて、分けられなければ、前から
-    # 読み、総件数が最後まで変わらなかった回だけを使う（3回まで）。
-    param([Parameter(Mandatory = $true)][DateTimeOffset]$Start, [Parameter(Mandatory = $true)][DateTimeOffset]$End, [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.Dictionary[string, string]]$Found)
-    $page = Read-NvdPage -Start $Start -End $End
-    if ($page.Total -le $pageSize) { Add-NvdPage $page $Found; return }
-    $span = [long][Math]::Floor(($End - $Start).TotalMilliseconds)
-    if ($span -ge 2) {
-        $middle = $Start.AddMilliseconds([Math]::Floor($span / 2))
-        Add-NvdSlice -Start $Start -End $middle -Found $Found
-        Add-NvdSlice -Start $middle -End $End -Found $Found
-        return
-    }
-    for ($try = 1; $try -le 3; $try++) {
-        $all = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-        $first = $page.Total
-        while ($true) {
-            Add-NvdPage $page $all
-            $next = $page.Start + $page.Count
-            if ($page.Total -ne $first -or $page.Count -eq 0 -or $next -ge $first) { break }
-            $page = Read-NvdPage -Start $Start -End $End -Index $next
-        }
-        if ($page.Total -eq $first -and $all.Count -eq $first) { foreach ($id in $all.Keys) { $Found[$id] = $all[$id] }; return }
-        $page = Read-NvdPage -Start $Start -End $End
-    }
-    throw '1ミリ秒に集まった記録の読み取りが、3回とも、NVD の更新に重なりました。確かめられませんでした。'
 }
 
 function Read-NvdReference {
@@ -134,12 +93,12 @@ function Read-NvdReference {
         if ($times[$i] -ceq $times[$i - $room] -or $times[$i] -ceq $times[[Math]::Min($i + $room, $times.Length - 1)]) { $edges = @($time.AddMilliseconds(-1), $time.AddMilliseconds(2)) }
         foreach ($edge in $edges) {
             if ($edge -le $from.AddMilliseconds(1) -or $edge -ge $End) { continue }
-            Add-NvdSlice -Start $from -End $edge -Found $whole
+            foreach ($page in (Read-TestNvdRange $from $edge)) { Add-NvdPage $page $whole }
             # 区切りの時刻ちょうどの記録を落とさないように、1ミリ秒重ねる。
             $from = $edge.AddMilliseconds(-1)
         }
     }
-    Add-NvdSlice -Start $from -End $End -Found $whole
+    foreach ($page in (Read-TestNvdRange $from $End)) { Add-NvdPage $page $whole }
     return , $whole
 }
 
@@ -155,7 +114,8 @@ $fetch = {
     # 年ごとのファイルは、要求の間隔の決まりが無い。数だけを数え、(6) で使うものを控える。
     if ($arguments['Url'] -cmatch '-([0-9]{4})\.json\.gz$') { $script:feeds++; if ($keptYears -ccontains $Matches[1]) { $script:packed.Add($response['Bytes']) }; return $response }
     $page = Read-TestNvdAnswer ([string]$response['Text'])
-    $fault = Get-TestNvdFault $page (Get-NvdFrom $arguments['Url'])
+    $from = Get-NvdFrom $arguments['Url']
+    $fault = Get-TestNvdFault $page $from
     $again = 0
     if (-not $fault) {
         # すべてを控えると、メモリーが足りなくなる。
@@ -165,7 +125,7 @@ $fetch = {
         Add-NvdPage $page $script:seen
         $script:modified.AddRange($page.Times)
     }
-    $script:requests.Add([pscustomobject]@{ Sent = $sent; Received = $arrived; Returned = $script:watch.Elapsed.TotalSeconds; Start = $page.Start; Count = $page.Count; Total = $page.Total; Again = $again; Fault = $fault })
+    $script:requests.Add([pscustomobject]@{ Sent = $sent; Received = $arrived; Returned = $script:watch.Elapsed.TotalSeconds; From = $from; Start = $page.Start; Count = $page.Count; Total = $page.Total; Again = $again; Fault = $fault })
     $response
 }
 # 収集に渡す待ち方。頼まれた秒数を控えて、そのとおりに待つ。
@@ -212,16 +172,19 @@ $fewer = 0
 $more = 0
 for ($i = 0; $i -lt $script:requests.Count; $i++) {
     $again += $script:requests[$i].Again
-    if ($i -eq 0) { continue }
+    # 総件数を比べるのは、同じ期間の要求どうしだけ。
+    if ($i -eq 0 -or $script:requests[$i].From -cne $script:requests[$i - 1].From) { continue }
     if ($script:requests[$i].Total -lt $script:requests[$i - 1].Total) { $fewer++ }
     if ($script:requests[$i].Total -gt $script:requests[$i - 1].Total) { $more++ }
 }
 Assert-CWTrue ($script:requests.Count -gt 0) '収集が、NVD の応答を受け取った。'
 Assert-CWTrue ($script:feeds -ge [DateTime]::UtcNow.Year - 2002) ('年ごとのファイルを、1回ずつ取った。取った数: ' + $script:feeds)
 $last = $script:requests[$script:requests.Count - 1]
+$total = $script:requests[0].Total
 $minutes = ($last.Returned - $script:requests[0].Sent) / 60
-Write-Output ('年ごとのファイル ' + $script:feeds + ' 個。その後の変更分の要求 ' + $script:requests.Count + ' 回、' + $minutes.ToString('0.0', $invariant) + ' 分。総件数は、最初 ' + $script:requests[0].Total + '、最後 ' + $last.Total + '（減った回数 ' + $fewer + '、増えた回数 ' + $more + '）。受け取った CVE ' + $script:seen.Count + ' 件（重ねて返った ' + $again + ' 件）')
+Write-Output ('年ごとのファイル ' + $script:feeds + ' 個。その後の変更分の要求 ' + $script:requests.Count + ' 回、' + $minutes.ToString('0.0', $invariant) + ' 分。最初の総件数 ' + $total + '（減った回数 ' + $fewer + '、増えた回数 ' + $more + '）。受け取った CVE ' + $script:seen.Count + ' 件（重ねて返った ' + $again + ' 件）')
 if ($fewer + $more -eq 0) { Write-Output '注意: 収集の間に、総件数が変わらなかった。NVD の更新を、またいでいない' }
+if ($total -le $pageSize) { Write-Output '確かめていない: 2ページ以上に分かれた一覧の読み取り。変更分が1ページに収まった（1月から10月は、ふつう、こうなる）' }
 
 # (2) 要求の間。
 $least = [double]::MaxValue
@@ -242,27 +205,29 @@ foreach ($wait in $script:waits) {
 }
 $extras.Sort()
 $reads.Sort()
-if ($script:requests.Count -gt 1) {
-    $shown = $least.ToString('0.00', $invariant)
-    Assert-CWTrue ($least -ge $waitSeconds - 0.05) ('(2) 応答を受け取り終えてから次の要求まで、' + $waitSeconds + ' 秒以上空く。いちばん短い間: ' + $shown + ' 秒')
-    Assert-CWTrue ($most -le 5) ('(2) どの30秒の間にも、要求が5回まで。いちばん多いとき: ' + $most + ' 回')
-    # 重ねて待つ誤りがあれば、どの回も、ページを読む時間だけ余分に待つ。そこで、余分に待った時間が、読む時間の半分より短いことを、
-    # 真ん中の値で見る。決まった秒数では見ない。PC が混んでいると、正しく動いていても、0.1秒を超えて遅れるため（2027-01-01 に 0.16秒）。
-    Assert-CWTrue ($extras.Count -gt 0) '(2) 待った回がある（確かめが、意味を持つ）。'
-    $over = $extras[[int][Math]::Floor($extras.Count / 2)]
-    $worst = $extras[$extras.Count - 1].ToString('0.00', $invariant)
-    $spent = $reads[[int][Math]::Floor($reads.Count / 2)]
-    Assert-CWTrue ($over -lt $spent / 2) ('(2) ページを読むのにかかった時間を、重ねて待たない。真ん中の値で、余分に待った秒数: ' + $over.ToString('0.00', $invariant) + '、読んだ秒数: ' + $spent.ToString('0.00', $invariant) + '。余分に待った、いちばん長い回: ' + $worst)
-    Write-Output ('確かめた: (2) 要求の間は、いちばん短くて ' + $shown + ' 秒。30秒の間の要求は、いちばん多くて ' + $most + ' 回。余分に待ったのは、' + $extras.Count + ' 回の真ん中の値で ' + $over.ToString('0.00', $invariant) + ' 秒（ページを読んだ時間は ' + $spent.ToString('0.00', $invariant) + ' 秒）、いちばん長い回で ' + $worst + ' 秒')
+$shown = $least.ToString('0.00', $invariant)
+Assert-CWTrue ($script:requests.Count -gt 1 -and $extras.Count -gt 0) '(2) 待ってから送った要求がある（確かめが、意味を持つ）。'
+Assert-CWTrue ($least -ge $waitSeconds - 0.05) ('(2) 応答を受け取り終えてから次の要求まで、' + $waitSeconds + ' 秒以上空く。いちばん短い間: ' + $shown + ' 秒')
+Assert-CWTrue ($most -le 5) ('(2) どの30秒の間にも、要求が5回まで。いちばん多いとき: ' + $most + ' 回')
+Write-Output ('確かめた: (2) 要求の間は、いちばん短くて ' + $shown + ' 秒。30秒の間の要求は、いちばん多くて ' + $most + ' 回')
+# 重ねて待つ誤りがあれば、どの回も、ページを読む時間だけ余分に待つ。そこで、余分に待った時間が、読む時間の半分より短いことを、
+# 真ん中の値で見る。決まった秒数では見ない。PC が混んでいると、正しく動いていても、0.1秒を超えて遅れるため（2027-01-01 に 0.16秒）。
+$over = $extras[[int][Math]::Floor($extras.Count / 2)]
+$worst = $extras[$extras.Count - 1].ToString('0.00', $invariant)
+$spent = $reads[[int][Math]::Floor($reads.Count / 2)]
+$shown = '余分に待ったのは、' + $extras.Count + ' 回の真ん中の値で ' + $over.ToString('0.00', $invariant) + ' 秒（ページを読んだ時間は ' + $spent.ToString('0.00', $invariant) + ' 秒）、いちばん長い回で ' + $worst + ' 秒'
+if ($spent -lt 0.5) { Write-Output ('確かめていない: (2) ページを読む時間を、重ねて待たないこと。読む時間が短くて、見分けられない。' + $shown) }
+else {
+    Assert-CWTrue ($over -lt $spent / 2) ('(2) ページを読むのにかかった時間を、重ねて待たない。' + $shown)
+    Write-Output ('確かめた: (2) ページを読む時間を、重ねて待たない。' + $shown)
 }
-else { Write-Output '確かめていない: (2) 要求の間と、2つ以上の応答に分かれた一覧の読み取り。変更分が1つの応答に収まり、要求が1回だった（1月から10月は、ふつう、こうなる）' }
 
 # (8) そろっていない応答の後。
 $partial = [Collections.Generic.List[string]]::new()
 for ($i = 0; $i -lt $script:requests.Count; $i++) {
     if (-not $script:requests[$i].Fault) { continue }
     $partial.Add($script:requests[$i].Fault)
-    Assert-CWTrue ($i + 1 -lt $script:requests.Count -and $script:requests[$i + 1].Start -eq $script:requests[$i].Start) ('(8) そろっていない応答の次に、同じ位置を、もう一度求める。' + ($i + 1) + ' 回目の要求: ' + $script:requests[$i].Fault + '。調査の失敗の理由: ' + $failure)
+    Assert-CWTrue ($i + 1 -lt $script:requests.Count -and $script:requests[$i + 1].From -ceq $script:requests[$i].From -and $script:requests[$i + 1].Start -eq $script:requests[$i].Start) ('(8) そろっていない応答の次に、同じ位置を、もう一度求める。' + ($i + 1) + ' 回目の要求: ' + $script:requests[$i].Fault + '。調査の失敗の理由: ' + $failure)
 }
 if ($partial.Count -eq 0) { Write-Output '確かめていない: (8) そろっていない応答の後の、聞き直し。NVD の応答は、どれも、そろっていた' }
 else { Write-Output ('確かめた: (8) そろっていない応答 ' + $partial.Count + ' 回の後に、同じ位置を、もう一度求めた（' + ($partial.ToArray() -join '、') + '）') }
@@ -344,8 +309,11 @@ if ($twice -eq 0) { Write-Output '確かめていない: (7) 大文字と小文�
 else { Write-Output ('確かめた: (7) 監視の開始の ' + $begun.Count + ' 件のうち、2つの書き方で載る ' + $twice + ' 件も、1回ずつ数えた') }
 
 # (4) 取りこぼしが無い。
+$times = $script:modified.ToArray()
+[Array]::Sort($times, [StringComparer]::Ordinal)
+Assert-CWTrue ($last.Total -eq 0 -and [string]::CompareOrdinal($last.From, $times[-1]) -gt 0) ('(4) 収集は、受け取った中でいちばん新しい更新日時の後に、変更が無いことを確かめて終わる。いちばん新しい更新日時: ' + $times[-1] + '、最後の要求の期間の始め: ' + $last.From + '、総件数: ' + $last.Total)
 $reference = Read-NvdReference -Start $start -End $end
-$used = $script:checks
+$used = $script:nvdAnswers
 $missing = [Collections.Generic.List[string]]::new()
 $stale = [Collections.Generic.List[string]]::new()
 $named = 0
@@ -371,7 +339,7 @@ $unexplained = $extra
 $later = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
 for ($try = 1; $try -le 3 -and $unexplained.Count -gt 0; $try++) {
     Start-Sleep -Seconds 60
-    Add-NvdSlice -Start $end -End ([DateTimeOffset]::UtcNow) -Found $later
+    foreach ($page in (Read-TestNvdRange $end ([DateTimeOffset]::UtcNow))) { Add-NvdPage $page $later }
     $unexplained = [Collections.Generic.List[string]]::new()
     foreach ($id in $extra) { if (-not $later.ContainsKey($id)) { $unexplained.Add($id) } }
 }

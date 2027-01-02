@@ -1,9 +1,11 @@
-﻿# NVD の API に、テストが自分で聞くときの、応答の読み方と、そろった応答が返るまでの聞き直し（docs/design.md 7.1 の「そろっていないページ」）。
-# 収集のコードは使わない。同じコードで読むと、収集の読み落としが、テストの側にも入り、見えないため。使うのは、通信の部品だけ。
+﻿# NVD の API に、テストが自分で聞くときの、応答の読み方と、もれの無い読み方（docs/design.md 7.1 の「NVD のページの読み方」）。
+# 収集の読み方は使わない。同じコードで読むと、収集の読み落としが、テストの側にも入り、見えないため。使うのは、URL の組み立てと、通信の部品だけ。
 
 # 応答の先頭（返った件数、位置、総件数）と、1つの CVE の記録の始まり（ID、更新日時）。
 $script:nvdHead = [regex]::new('^\{"resultsPerPage":([0-9]+),"startIndex":([0-9]+),"totalResults":([0-9]+),')
 $script:nvdItem = [regex]::new('\{"cve":\{"id":"(CVE-[0-9]{4}-[0-9]+)"(?:,"sourceIdentifier":"[^"]*")?,"published":"[^"]*","lastModified":"([0-9T:.-]+)"')
+# 受け取った、そろった応答の数。
+$script:nvdAnswers = 0
 
 function Read-TestNvdAnswer([string]$Text) {
     # 応答の文から、返った件数、位置、総件数、CVE の ID と更新日時を読む。形が想定と違えば、テストを止める。
@@ -26,14 +28,47 @@ function Get-TestNvdFault($Answer, [string]$From) {
     return ''
 }
 
-function Get-TestNvdAnswer([string]$Url, [string]$From = '', [int[]]$WaitSeconds = @(5, 10)) {
+function Get-TestNvdAnswer([string]$Url, [string]$From = '') {
     # NVD に聞き、そろった応答だけを返す。そろっていなければ、10回まで聞く。要求の前に、いつも6.5秒空ける。
+    # NVD が一時の失敗（HTTP 500 など。約9分続いたことがある。15章の実験 BQ）を返すと、長いテストを、初めからやり直すことになる。それを
+    # 避けるため、1回の要求ごとに、合わせて約31分まで待つ。最後まで答えなければ、失敗する。
     for ($try = 1; $try -le 10; $try++) {
         Start-Sleep -Milliseconds 6500
-        $answer = Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url $Url -WaitSeconds $WaitSeconds)['Text'])
+        $answer = Read-TestNvdAnswer ([string](Invoke-CWHttpGet -Url $Url -WaitSeconds 10, 30, 60, 120, 240, 480, 900)['Text'])
         $fault = Get-TestNvdFault $answer $From
-        if (-not $fault) { return $answer }
+        if (-not $fault) { $script:nvdAnswers++; return $answer }
         Write-Host ('  テストの要求への、NVD の応答が、そろっていない（' + $fault + '）。もう一度聞く: ' + $Url)
     }
     throw ('テストの要求への、NVD の応答が、10回続けて、そろわなかった（' + $fault + '）: ' + $Url)
+}
+
+function Read-TestNvdRange([DateTimeOffset]$Start, [DateTimeOffset]$End) {
+    # Start から End までに変わった CVE の応答を、もれなく返す。同じ CVE が2回返ることがあり、後のもののほうが新しい。
+    # 1つの応答に収まるまで、期間を半分ずつに分ける。1つの応答は、その時点の一覧の写しなので、間に NVD が更新されても、読み飛ばさない。
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $from = $Start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $invariant)
+    $pages = @(Get-TestNvdAnswer -Url (Get-CWNvdUrl -Start $Start -End $End -StartIndex 0) -From $from)
+    $total = $pages[0].Total
+    $span = [long][Math]::Floor(($End - $Start).TotalMilliseconds)
+    if ($total -gt 2000 -and $span -ge 2) {
+        $middle = $Start.AddMilliseconds([Math]::Floor($span / 2))
+        Read-TestNvdRange $Start $middle
+        Read-TestNvdRange $middle $End
+        return
+    }
+    # 1ミリ秒に 2,000件を超えていて、分けられなければ、前から読み、総件数が最後まで変わらなかった回だけを使う。
+    for ($try = 1; $total -gt 2000; $try++) {
+        if ($try -gt 3) { throw '1ミリ秒に集まった記録の読み取りが、3回とも、NVD の更新に重なりました。確かめられませんでした。' }
+        $pages = @(for ($index = 0; $index -lt $total; $index += 2000) { Get-TestNvdAnswer -Url (Get-CWNvdUrl -Start $Start -End $End -StartIndex $index) -From $from })
+        if (@($pages | Where-Object { $_.Total -ne $pages[0].Total }).Count -eq 0) { break }
+    }
+    $pages = @($pages | Where-Object { $_.Count -gt 0 })
+    if ($pages.Count -eq 0) { return }
+    $pages
+    # 期間の途中で更新が止まった機械が答えると、止まった後の変更は、そろった応答にも、前の中身で入っている。返った中でいちばん新しい更新日時の
+    # 後を、0件になるまで聞く。
+    $newest = [string[]]@(foreach ($page in $pages) { $times = $page.Times.ToArray(); [Array]::Sort($times, [StringComparer]::Ordinal); $times[-1] })
+    [Array]::Sort($newest, [StringComparer]::Ordinal)
+    $rest = [DateTimeOffset]::Parse($newest[0], $invariant, [Globalization.DateTimeStyles]::AssumeUniversal).AddMilliseconds(1)
+    if ($rest -le $End) { Read-TestNvdRange $rest $End }
 }

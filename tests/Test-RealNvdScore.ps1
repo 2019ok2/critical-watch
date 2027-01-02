@@ -106,17 +106,6 @@ function Get-TestTold([string]$Key) {
     return ($parts -join '|')
 }
 
-function Read-TestChanges([DateTimeOffset]$From, [DateTimeOffset]$To) {
-    # From から To までに変わった CVE を、NVD に聞いて、JSON として読む。一覧が縮んでも読み飛ばさないように、後ろのページから読む。
-    $start = $From.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture)
-    $first = Get-TestNvdAnswer -Url (Get-CWNvdUrl -Start $From -End $To -StartIndex 0) -From $start
-    for ($index = 2000 * [int][Math]::Floor([Math]::Max(0, $first.Total - 1) / 2000); $index -ge 0; $index -= 2000) {
-        $page = $first
-        if ($first.Total -gt 2000) { $page = Get-TestNvdAnswer -Url (Get-CWNvdUrl -Start $From -End $To -StartIndex $index) -From $start }
-        foreach ($item in (ConvertFrom-CWJson -Text $page.Text)['vulnerabilities']) { $item['cve'] }
-    }
-}
-
 function Read-TestFeed([byte[]]$Bytes) { return (ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip $Bytes)))) }
 
 $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -177,10 +166,10 @@ foreach ($item in $recent['vulnerabilities']) {
 }
 Assert-CWTrue ($used -gt 1000) '(4) 直近8日の変更がある（確かめが、意味を持つ）。'
 # 変更のファイルが作られた後の変更。作られた時刻は、米国東部時間で、世界時として読むと、4〜5時間早くなる。
-$late = 0
-foreach ($cve in (Read-TestChanges (ConvertFrom-CWTimeText ([string]$recent['timestamp'])) $end)) {
-    $expected[[string]$cve['id']] = (Get-TestScore $cve) + '|' + (Get-TestFiles $cve)
-    $late++
+$late = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+foreach ($page in (Read-TestNvdRange (ConvertFrom-CWTimeText ([string]$recent['timestamp'])) $end)) {
+    foreach ($item in (ConvertFrom-CWJson -Text $page.Text)['vulnerabilities']) { $cve = $item['cve']; $expected[[string]$cve['id']] = (Get-TestScore $cve) + '|' + (Get-TestFiles $cve) }
+    $late.UnionWith($page.Ids)
 }
 Assert-CWTrue ($named -gt 0 -and $files.Count -gt 15000) ('(4) 直したファイルの名前のある CVE が、直近8日の変更にある: ' + $named + ' 件。すべてで ' + $files.Count + ' 件')
 $different = [Collections.Generic.List[string]]::new()
@@ -191,13 +180,13 @@ foreach ($key in $expected.Keys) {
 }
 if ($different.Count -gt 0) {
     # 調査の後に、また変わったものは、調査のときの中身を、もう聞けないので、比べられない。
-    $after = [string[]]@(foreach ($cve in (Read-TestChanges $end ([DateTimeOffset]::UtcNow))) { [string]$cve['id'] })
+    $after = [string[]]@(foreach ($page in (Read-TestNvdRange $end ([DateTimeOffset]::UtcNow))) { $page.Ids })
     foreach ($key in $different.ToArray()) { if ($after -ccontains $key) { Write-Output ('  比べられない（調査の後に、また変わった）: ' + $key); [void]$different.Remove($key) } }
 }
 $shown = @(foreach ($key in ($different | Select-Object -First 5)) { $key + '（収集 ' + (Get-TestTold $key) + '、テスト ' + $expected[$key] + '）' }) -join '、'
 Assert-CWEqual 0 $different.Count ('(4) 重ねた値が、テストが JSON として読んだものと同じ。違うもの: ' + $shown)
 Assert-CWTrue ($script:raised -gt 100) '(4) 基本値が、NVD の値より高い CVSS 4.0 の採点がある（確かめが、意味を持つ）。'
-Write-Output ('確かめた: (4) ' + ($expected.Count - $unsure) + ' 件（うち、直近8日の変更 ' + $used + ' 件。名前のあるもの ' + $named + ' 件）のスコアと、直したファイルの名前が同じ。変更のファイルが作られた後の変更 ' + $late + ' 件も比べた。基本値が NVD の値より高い採点 ' + $script:raised + ' 件。同じ基本の指標の採点が無く、比べられないもの ' + $unsure + ' 件')
+Write-Output ('確かめた: (4) ' + ($expected.Count - $unsure) + ' 件（うち、直近8日の変更 ' + $used + ' 件。名前のあるもの ' + $named + ' 件）のスコアと、直したファイルの名前が同じ。変更のファイルが作られた後の変更 ' + $late.Count + ' 件も比べた。基本値が NVD の値より高い採点 ' + $script:raised + ' 件。同じ基本の指標の採点が無く、比べられないもの ' + $unsure + ' 件')
 
 $script:cut = $true
 $script:shift = [TimeSpan]::FromHours(2)

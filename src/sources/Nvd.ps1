@@ -40,16 +40,29 @@ function Get-CWNvdUrl {
     return $script:CWNvdUrl + '?lastModStartDate=' + $from + '&lastModEndDate=' + $to + '&startIndex=' + $StartIndex + '&resultsPerPage=' + $script:CWNvdPageSize
 }
 
-function Get-CWNvdOldCount {
-    # API の応答（Text。記録は Count 件）のうち、更新日時が、求めた期間の始め（Start）より前の記録の数。期間に入る CVE の記録が、変わる前の
-    # 中身で返ったもの（7.1 の「そろっていないページ」）。更新日時は、世界時で、要求の期間と同じ書き方なので、文字のまま比べる。
-    param([Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][DateTimeOffset]$Start)
-    $times = $script:CWNvdRecordTime.Matches($Text)
-    if ($times.Count -ne $Count) { throw ('NVD の応答に、更新日時を読めない記録があります（' + $Count + ' 件のうち、読めたのは ' + $times.Count + ' 件）。') }
+function Read-CWNvdTimes {
+    # API の応答（Text。記録は Count 件）の、CVE の ID と更新日時を読む。Start は、求めた期間の始め。ID は、Ids に加える。
+    # 更新日時は、世界時で、要求の期間と同じ書き方なので、文字のまま比べる。
+    # 返すもの: @{ Old = 更新日時が、期間の始めより前の記録の数。変わる前の中身で返ったもの; Newest = いちばん新しい更新日時（記録が無ければ $null） }
+    # （7.1 の「NVD のページの読み方」）。
+    param(
+        [Parameter(Mandatory = $true)][string]$Text, [Parameter(Mandatory = $true)][int]$Count, [Parameter(Mandatory = $true)][DateTimeOffset]$Start,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][Collections.Generic.HashSet[string]]$Ids
+    )
+    $found = $script:CWNvdRecordTime.Matches($Text)
+    if ($found.Count -ne $Count) { throw ('NVD の応答に、更新日時を読めない記録があります（' + $Count + ' 件のうち、読めたのは ' + $found.Count + ' 件）。') }
     $from = $Start.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ss.fff', $script:CWObservationInvariant)
     $old = 0
-    foreach ($time in $times) { if ([string]::CompareOrdinal($time.Groups[2].Value, $from) -lt 0) { $old++ } }
-    return $old
+    $newest = ''
+    foreach ($one in $found) {
+        [void]$Ids.Add($one.Groups[1].Value)
+        $time = $one.Groups[2].Value
+        if ([string]::CompareOrdinal($time, $from) -lt 0) { $old++ }
+        if ([string]::CompareOrdinal($time, $newest) -gt 0) { $newest = $time }
+    }
+    $last = $null
+    if ($newest) { $last = ConvertFrom-CWTimeText $newest }
+    return [ordered]@{ Old = $old; Newest = $last }
 }
 
 function Read-CWNvdRecords {
