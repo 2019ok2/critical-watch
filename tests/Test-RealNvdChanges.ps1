@@ -249,6 +249,15 @@ Write-Output ('確かめた: (8) ファイルも古い回。理由: ' + $reason)
 $script:shift = [TimeSpan]::Zero
 $passed = [Collections.Generic.List[string]]::new()
 $context = [ordered]@{ Fetch = $fetch; Clock = $clock; Wait = { param($Seconds) Start-Sleep -Seconds $Seconds }; Echo = $true; Log = [IO.StreamWriter]::new([IO.Stream]::Null); Zone = [TimeZoneInfo]::Local }
+# テストのあいだに、新しいファイルが配られることがある。比べるものを、ここで使うファイルから作り直す。下の2つは、同じ応答を使う（Context の NvdChanges）。
+[void](Read-CWNvdChanges -Context $context -From ([DateTimeOffset]::UtcNow) -Each { param([string[]]$Ids, [string[]]$Bodies) })
+$file = ConvertFrom-CWJson -Text ([Text.Encoding]::UTF8.GetString((Expand-CWHttpGzip $script:changes)))
+$all = @{}
+foreach ($item in $file['vulnerabilities']) { $all[[string]$item['cve']['id']] = ConvertFrom-CWTimeText ([string]$item['cve']['lastModified']) }
+$sorted = [DateTimeOffset[]]@($all.Values)
+[Array]::Sort($sorted)
+$oldest = $sorted[0]
+$newest = $sorted[-1]
 $middle = $sorted[[int]($sorted.Length / 2)]
 foreach ($case in @(@{ Name = '抜けがある'; Place = $oldest.AddDays(-1); Read = $null; Covered = $false; Next = $oldest.AddDays(-1) }, @{ Name = 'もう読んだものがある'; Place = $oldest.AddMilliseconds(1); Read = $middle; Covered = $true; Next = $newest.AddMinutes(-$script:CWNvdLagMinutes) })) {
     $passed.Clear()
