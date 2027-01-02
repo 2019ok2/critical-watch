@@ -199,13 +199,14 @@ function Invoke-CWHttpGetMany {
     # 小さな文書の多い取得元（Amazon Linux の VEX）から、Urls の文書を、同時に CWHttpParallel 個ずつ取る。
     # 1回目で受け取れなかったものだけを、Invoke-CWHttpGet で、1つずつ取り直す（待ち時間と回数も同じ）。
     # 返すもの: Items = 終えた文書ごとに @{ Url; Text; Refused = 3回とも失敗の応答だったときの、その結果の文 }。
-    # Stopped = 応答が無く、続きをやめたときの理由（無ければ $null）。Items に無い Url は、取っていない。
+    # Stopped = 応答が無く、続きをやめたときの理由（無ければ $null）。$null なら、すべての Url が Items にある。あれば、Items に無い Url は、取っていない。
     param([Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Urls, [ValidateRange(1, 600)][int]$TimeoutSeconds = 60)
     $items = [Collections.Generic.List[object]]::new()
     $again = [Collections.Generic.List[string]]::new()
     $running = [Collections.Generic.List[object]]::new()
     $next = 0
-    while ($next -lt $Urls.Length -or $running.Count -gt 0) {
+    # 試し直しを待つもの（$again）が残っている間も、続ける。最後のほうで始めたものが失敗したときに、黙って抜けないようにするため。
+    while ($next -lt $Urls.Length -or $running.Count -gt 0 -or $again.Count -gt 0) {
         # 1つでも受け取れなければ、新しく始めない。取得元が止まっているときに、すべてを試し続けないため。
         while ($next -lt $Urls.Length -and $running.Count -lt $script:CWHttpParallel -and $again.Count -eq 0) {
             $uri = [Uri]$Urls[$next]
